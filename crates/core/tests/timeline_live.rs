@@ -56,6 +56,21 @@ async fn apply_until(
     items: &mut Vec<TimelineItem>,
     done: impl Fn(&[TimelineItem]) -> bool,
 ) {
+    assert!(
+        try_apply_until(core, room_id, items, done).await,
+        "timed out waiting for the timeline"
+    );
+}
+
+/// Like [`apply_until`], but says whether `done` held within
+/// `common::DEFAULT_TIMEOUT` instead of failing, so the caller can say which
+/// wait it was and why.
+async fn try_apply_until(
+    core: &mut CoreHandle,
+    room_id: &str,
+    items: &mut Vec<TimelineItem>,
+    done: impl Fn(&[TimelineItem]) -> bool,
+) -> bool {
     let wait = async {
         let mut reached = done(items);
         while !reached {
@@ -78,7 +93,7 @@ async fn apply_until(
     };
     tokio::time::timeout(common::DEFAULT_TIMEOUT, wait)
         .await
-        .expect("timed out waiting for the timeline");
+        .is_ok()
 }
 
 /// The plain bodies of the messages, in timeline order.
@@ -260,10 +275,17 @@ impl Pair {
 async fn a_read_receipt_reaches_the_sender() {
     let mut p = pair().await;
     let carol_id = TestEnv::load().user_id(3);
-    send_text(&p.alice_raw, &p.room_id, "read me").await;
+    alice_hears_carol_type(&mut p).await;
+    let read_me = send_text(&p.alice_raw, &p.room_id, "read me").await;
     let has_message = |items: &[TimelineItem]| bodies(items).contains(&"read me");
-    apply_until(&mut p.carol, &p.room, &mut p.carol_items, has_message).await;
-    apply_until(&mut p.alice, &p.room, &mut p.alice_items, has_message).await;
+    assert!(
+        try_apply_until(&mut p.carol, &p.room, &mut p.carol_items, has_message).await,
+        "carol never saw alice's message"
+    );
+    assert!(
+        try_apply_until(&mut p.alice, &p.room, &mut p.alice_items, has_message).await,
+        "alice never saw her own message"
+    );
 
     p.carol
         .commands
@@ -282,8 +304,104 @@ async fn a_read_receipt_reaches_the_sender() {
             _ => None,
         }) == Some(true)
     };
-    apply_until(&mut p.alice, &p.room, &mut p.alice_items, read_by_carol).await;
+    if !try_apply_until(&mut p.alice, &p.room, &mut p.alice_items, read_by_carol).await {
+        // Tell a receipt that was never sent from one alice's sync lost.
+        let on_server = read_receipt_on_server(&p.alice_raw, &p.room_id, &carol_id).await;
+        let cause = match on_server {
+            Some(event) if event == read_me => {
+                "the server has it on the message, so alice's sync did not deliver it"
+            }
+            Some(_) => "the server has it on another event than the message",
+            None => "the server has none from carol in the room, so it was not sent",
+        };
+        panic!("alice never saw carol's read receipt: {cause}");
+    }
     p.finish().await;
+}
+
+/// Waits until alice's sync carries the room's typing notices: then it
+/// carries its read receipts too (the same rooms of a sliding sync
+/// connection get both). Synapse sends the receipts of a room that joins a
+/// connection only for the events of that response's timeline
+/// (`get_receipts_extension_response` in its
+/// `handlers/sliding_sync/extensions.py`), so a receipt sent before the room
+/// is in alice's sync can be lost for good (issue #77). Carol types until
+/// alice hears it; each try ends with a false, as in
+/// `typing_notices_reach_the_other_user`, because the server tells a change
+/// only. Alice's timeline diffs meanwhile are applied, so her list stays the
+/// SDK's list.
+async fn alice_hears_carol_type(p: &mut Pair) {
+    let room = RoomId::from(p.room.as_str());
+    let set = |typing| Command::SetTyping {
+        room_id: room.clone(),
+        typing,
+    };
+    let tries = (common::DEFAULT_TIMEOUT.as_secs() / 3).max(10);
+    for _ in 0..tries {
+        p.carol.commands.send(set(true)).await.unwrap();
+        let (events, items, room_id) = (&mut p.alice.events, &mut p.alice_items, p.room.as_str());
+        let heard = async {
+            while let Some(event) = events.recv().await {
+                match event {
+                    CoreEvent::Typing { room_id: r, users }
+                        if r.as_str() == room_id && !users.is_empty() =>
+                    {
+                        return true;
+                    }
+                    CoreEvent::TimelineDiff { room_id: r, diffs } if r.as_str() == room_id => {
+                        for diff in diffs {
+                            ListDiff::apply(&diff, items);
+                        }
+                    }
+                    CoreEvent::ActionFailed { action, error, .. } => {
+                        panic!("action {action:?} failed: {error:?}")
+                    }
+                    _ => {}
+                }
+            }
+            false
+        };
+        let heard = matches!(
+            tokio::time::timeout(Duration::from_secs(3), heard).await,
+            Ok(true)
+        );
+        p.carol.commands.send(set(false)).await.unwrap();
+        if heard {
+            return;
+        }
+    }
+    panic!("alice never heard carol type, so the room is not in her sync");
+}
+
+/// The event `user`'s public read receipt in `room` points to, as the server
+/// has it: an initial sync of that room alone carries all of its receipts.
+async fn read_receipt_on_server(
+    client: &matrix_sdk::Client,
+    room: &matrix_sdk::ruma::RoomId,
+    user: &str,
+) -> Option<matrix_sdk::ruma::OwnedEventId> {
+    use matrix_sdk::ruma::api::client::filter::{Filter, FilterDefinition};
+    use matrix_sdk::ruma::api::client::sync::sync_events::v3::Request;
+    let mut filter = FilterDefinition::default();
+    filter.room.rooms = Some(vec![room.to_owned()]);
+    filter.room.timeline.limit = Some(1u32.into());
+    filter.presence = Filter::ignore_all();
+    filter.account_data = Filter::ignore_all();
+    let mut request = Request::new();
+    request.filter = Some(filter.into());
+    let response = client.send(request).await.ok()?;
+    let joined = response.rooms.join.get(room)?;
+    joined.ephemeral.events.iter().find_map(|raw| {
+        let event: serde_json::Value = serde_json::from_str(raw.json().get()).ok()?;
+        if event["type"] != "m.receipt" {
+            return None;
+        }
+        let content = event["content"].as_object()?;
+        content
+            .iter()
+            .find(|(_, receipts)| receipts["m.read"].get(user).is_some())
+            .and_then(|(event_id, _)| event_id.parse().ok())
+    })
 }
 
 /// The event alice's fully-read marker of `room` points to, as the server
