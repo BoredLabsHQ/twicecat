@@ -20,7 +20,7 @@
 //!
 //! Frames are never logged.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -179,17 +179,40 @@ impl Drop for Track {
 
 #[derive(Default)]
 struct State {
+    /// Our own LiveKit identity.
+    own: String,
     /// Active members by LiveKit identity.
     members: HashMap<String, Member>,
+    /// The identities expected on each SFU connection (call service URL),
+    /// as for audio: a member's own public SFU lets anyone announce any
+    /// identity, so a remote track counts only where its sender is expected.
+    expected: HashMap<String, BTreeSet<String>>,
     tracks: BTreeMap<VideoTrackId, Track>,
 }
 
 impl State {
+    /// The member a track of `identity`, from `sfu`, may be shown as. Ours
+    /// need only be a member; a remote one must also be expected on the SFU
+    /// it came from, and is never us.
+    fn member_of(&self, sfu: &str, identity: &str, local: bool) -> Option<&Member> {
+        if !local
+            && (identity == self.own
+                || !self
+                    .expected
+                    .get(sfu)
+                    .is_some_and(|ids| ids.contains(identity)))
+        {
+            return None;
+        }
+        self.members.get(identity)
+    }
+
     /// The tracks to show, with their members.
     fn shown(&self) -> impl Iterator<Item = (&VideoTrackId, &Track, &Member)> {
-        self.tracks
-            .iter()
-            .filter_map(|(id, t)| self.members.get(&t.identity).map(|m| (id, t, m)))
+        self.tracks.iter().filter_map(|(id, t)| {
+            self.member_of(&t.sfu, &t.identity, t.local)
+                .map(|m| (id, t, m))
+        })
     }
 }
 
@@ -218,7 +241,10 @@ impl Videos {
             user_id: UserId::from(user_id),
             device_id: DeviceId::from(device_id),
         };
-        let mut state = State::default();
+        let mut state = State {
+            own: identity.clone(),
+            ..State::default()
+        };
         // Our own tracks show before our membership reaches the store.
         state.members.insert(identity.clone(), own.clone());
         Self {
@@ -234,6 +260,24 @@ impl Videos {
         self.changed.notify_one();
     }
 
+    /// Who is expected on which SFU (call service URL): remote tracks of
+    /// anyone else are not shown.
+    pub(crate) fn set_expected(&self, expected: &BTreeMap<String, BTreeSet<String>>) {
+        let mut state = self.state.lock().expect("videos lock");
+        if state.expected.len() != expected.len()
+            || expected
+                .iter()
+                .any(|(sfu, ids)| state.expected.get(sfu) != Some(ids))
+        {
+            state.expected = expected
+                .iter()
+                .map(|(sfu, ids)| (sfu.clone(), ids.clone()))
+                .collect();
+            drop(state);
+            self.changed.notify_one();
+        }
+    }
+
     /// The call's active members (and us).
     pub(crate) fn set_members(&self, active: &[Membership]) {
         let mut members: HashMap<String, Member> = active
@@ -242,7 +286,7 @@ impl Videos {
                 (
                     m.backend_identity.clone(),
                     Member {
-                        participant: ParticipantId::from(m.member_id.as_str()),
+                        participant: ParticipantId::from(m.participant_id()),
                         user_id: UserId::from(m.user_id.as_str()),
                         device_id: DeviceId::from(m.device_id.as_str()),
                     },
@@ -995,6 +1039,51 @@ fn buffer_to_api_frame(buffer: &NV12Buffer, timestamp_us: i64) -> VideoFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn member(user: &str, device: &str) -> Member {
+        Member {
+            participant: ParticipantId::from(format!("{user}:{device}").as_str()),
+            user_id: UserId::from(user),
+            device_id: DeviceId::from(device),
+        }
+    }
+
+    /// Alice (expected on `sfu-a`) and us, both members.
+    fn call_state() -> State {
+        let mut s = State {
+            own: "@me:x:D".into(),
+            ..State::default()
+        };
+        s.members.insert("@me:x:D".into(), member("@me:x", "D"));
+        s.members
+            .insert("@alice:x:A".into(), member("@alice:x", "A"));
+        s.members.insert("@bob:x:B".into(), member("@bob:x", "B"));
+        s.expected
+            .insert("sfu-a".into(), BTreeSet::from(["@alice:x:A".to_owned()]));
+        s
+    }
+
+    #[test]
+    fn a_remote_track_is_shown_only_for_an_identity_expected_on_its_sfu() {
+        let s = call_state();
+        assert!(s.member_of("sfu-a", "@alice:x:A", false).is_some());
+        // Bob is a member, but expected nowhere on this SFU.
+        assert!(s.member_of("sfu-a", "@bob:x:B", false).is_none());
+        // Alice, announced by a different SFU than hers.
+        assert!(s.member_of("sfu-evil", "@alice:x:A", false).is_none());
+        assert!(s.member_of("sfu-a", "@nobody:x:N", false).is_none());
+    }
+
+    #[test]
+    fn our_identity_from_a_remote_sfu_is_not_shown() {
+        let mut s = call_state();
+        s.expected
+            .get_mut("sfu-a")
+            .expect("sfu")
+            .insert("@me:x:D".into());
+        assert!(s.member_of("sfu-a", "@me:x:D", false).is_none());
+        assert!(s.member_of("sfu-a", "@me:x:D", true).is_some());
+    }
 
     fn sending(source_frames: u64, encoded: u64) -> Reading {
         Reading {

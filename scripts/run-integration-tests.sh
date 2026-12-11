@@ -21,6 +21,10 @@ cd "$script_dir/.."
 # limit to the hard one; if that is refused, the limit stays as it is.
 ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
 
+# The multi-SFU call tests use the stack's second call service, on loopback,
+# which the core refuses without this setting (docs/testing.md).
+export TWICECAT_DEV_ALLOW_LOCAL_SFU="${TWICECAT_DEV_ALLOW_LOCAL_SFU-1}"
+
 group=
 no_run=
 if [ "${1:-}" = --group ]; then

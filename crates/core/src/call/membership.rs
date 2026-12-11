@@ -5,16 +5,27 @@
 //!
 //! Built and parsed as plain JSON because the content carries
 //! `membershipID`, which ruma's `SessionMembershipData` does not model.
+//!
+//! Also read here: Matrix 2.0 memberships, sticky `m.rtc.member` events
+//! (MSC4354) in the format of matrix-js-sdk `3821d897` (Element Call
+//! 0.30.1), parsed as JSON too since ruma has no type for them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::CallIntent;
 
 /// The state event type (MSC3401, unstable prefix, as Element sends it).
 pub(crate) const CALL_MEMBER_EVENT: &str = "org.matrix.msc3401.call.member";
+
+/// The Matrix 2.0 membership event type (sticky, MSC4354).
+pub(crate) const RTC_MEMBER_EVENT: &str = "m.rtc.member";
+
+/// The slot an `m.rtc.member` must be in (the room call).
+const RTC_SLOT_ID: &str = super::ringing::SLOT_ID;
 
 /// Delay of the crash-safe leave event, and how often it is restarted
 /// (Element Call `delayed_leave` defaults).
@@ -38,6 +49,30 @@ pub(crate) fn state_key(user_id: &str, device_id: &str, room_version: &str) -> S
     } else {
         format!("_{key}")
     }
+}
+
+/// The longest device ID we accept, in bytes.
+const MAX_DEVICE_ID: usize = 255;
+
+/// Sticky memberships kept per sender, oldest first: a sender can publish
+/// thousands of sticky keys, each a "device".
+pub(crate) const MAX_STICKY_PER_SENDER: usize = 8;
+
+/// Sticky memberships kept in all: each costs a member lookup and, when
+/// active, a place in the call.
+pub(crate) const MAX_STICKY_MEMBERS: usize = 256;
+
+/// Other members' SFUs we connect to at most (oldest members first): each
+/// costs a token request and a connection.
+pub(crate) const MAX_REMOTE_SFUS: usize = 8;
+
+/// Longest `membershipID` / `member.id` taken, in bytes.
+const MAX_MEMBER_ID: usize = 255;
+
+/// Whether `device_id` is usable: non-empty, without `:` (which would make
+/// `user:device` identities ambiguous), at most 255 bytes.
+fn valid_device_id(device_id: &str) -> bool {
+    !device_id.is_empty() && device_id.len() <= MAX_DEVICE_ID && !device_id.contains(':')
 }
 
 /// The member ID (and, for this format, the LiveKit identity) of a device.
@@ -87,9 +122,19 @@ pub(crate) enum FocusSelection {
     OldestMembership,
 }
 
-/// One device's membership, as read from the room state.
+/// Where a membership was read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// An `org.matrix.msc3401.call.member` state event (Compatibility).
+    State,
+    /// A sticky `m.rtc.member` event (Matrix 2.0).
+    Sticky,
+}
+
+/// One device's membership, as read from the room.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Membership {
+    pub kind: Kind,
     pub user_id: String,
     pub device_id: String,
     /// `membershipID`, or `user:device` when absent.
@@ -110,9 +155,22 @@ pub(crate) struct Membership {
 }
 
 impl Membership {
+    /// The API participant ID, and the tag of the member's video tracks:
+    /// the LiveKit identity (`sender:device_id`), unique per device and tied
+    /// to the sender. Never `member_id`, which any sender can set to another
+    /// member's (or our own) and so take their tile.
+    pub(crate) fn participant_id(&self) -> &str {
+        &self.backend_identity
+    }
+
     /// Still valid at `now_ms`.
     pub(crate) fn is_active(&self, now_ms: u64) -> bool {
-        self.joined_ms.saturating_add(self.expires_ms) > now_ms
+        self.expires_at() > now_ms
+    }
+
+    /// When the membership stops being valid, ms since the epoch.
+    pub(crate) fn expires_at(&self) -> u64 {
+        self.joined_ms.saturating_add(self.expires_ms)
     }
 }
 
@@ -128,6 +186,9 @@ pub(crate) fn parse(
     let key = state_key.strip_prefix('_').unwrap_or(state_key);
     let rest = key.strip_prefix(sender)?.strip_prefix('_')?;
     let device_id = content.get("device_id")?.as_str()?;
+    if !valid_device_id(device_id) {
+        return None;
+    }
     if rest != format!("{device_id}_m.call") {
         return None;
     }
@@ -144,10 +205,11 @@ pub(crate) fn parse(
     let expires_ms = content.get("expires")?.as_u64()?;
     let created = content.get("created_ts").and_then(Value::as_u64);
     let joined_ms = created.map_or(origin_server_ts, |c| c.min(origin_server_ts));
-    let member_id = content
-        .get("membershipID")
-        .and_then(Value::as_str)
-        .map_or_else(|| member_id(sender, device_id), str::to_owned);
+    let member_id = match content.get("membershipID").and_then(Value::as_str) {
+        Some(id) if id.len() > MAX_MEMBER_ID => return None,
+        Some(id) => id.to_owned(),
+        None => member_id(sender, device_id),
+    };
     let focus = content
         .get("focus_active")
         .filter(|f| f.get("type").and_then(Value::as_str) == Some("livekit"))
@@ -167,6 +229,7 @@ pub(crate) fn parse(
         .and_then(Value::as_str)
         .map(str::to_owned);
     Some(Membership {
+        kind: Kind::State,
         user_id: sender.to_owned(),
         device_id: device_id.to_owned(),
         member_id,
@@ -176,6 +239,180 @@ pub(crate) fn parse(
         joined_ms,
         expires_ms,
     })
+}
+
+/// Parses one sticky `m.rtc.member` event, by matrix-js-sdk's
+/// `checkRtcMembershipData` rules for the room call: slot `m.call#ROOM`,
+/// `member.user_id` the sender, `member.membership` `join`, an array of
+/// typed `transports.published`, and a sticky key. `None` for a `leave`
+/// (which the SDK keeps as a live entry) and anything else invalid.
+///
+/// `expires_at_ms` is when the event stops being sticky. A member whose
+/// transports have no `livekit_service_url` (MSC4195 `url` ones) is still a
+/// member, but has no SFU we can use.
+pub(crate) fn parse_rtc(
+    sender: &str,
+    event_id: &str,
+    expires_at_ms: u64,
+    event: &RtcEvent,
+) -> Option<Membership> {
+    let parsed = parse_rtc_content(
+        sender,
+        event.origin_server_ts,
+        expires_at_ms,
+        &event.content,
+    );
+    if parsed.is_none() {
+        tracing::debug!(
+            event = event_id,
+            "ignoring an m.rtc.member that is not a join"
+        );
+    }
+    parsed
+}
+
+/// The fields of a sticky `m.rtc.member` event we read, and nothing else:
+/// deserialized straight from the event's JSON, so that what a sender adds
+/// (up to 64 KiB an event) is skipped, not built into a value tree.
+#[derive(Deserialize)]
+pub(crate) struct RtcEvent {
+    origin_server_ts: u64,
+    content: RtcContent,
+}
+
+#[derive(Deserialize)]
+struct RtcContent {
+    application: Option<RtcApplication>,
+    slot_id: Option<String>,
+    member: Option<RtcMember>,
+    msc4354_sticky_key: Option<String>,
+    sticky_key: Option<String>,
+    transports: Option<RtcTransports>,
+}
+
+#[derive(Deserialize)]
+struct RtcApplication {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RtcMember {
+    id: Option<String>,
+    membership: Option<String>,
+    user_id: Option<String>,
+    device_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RtcTransports {
+    published: Option<Vec<RtcTransport>>,
+}
+
+#[derive(Deserialize)]
+struct RtcTransport {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    livekit_service_url: Option<String>,
+}
+
+fn parse_rtc_content(
+    sender: &str,
+    origin_server_ts: u64,
+    expires_at_ms: u64,
+    content: &RtcContent,
+) -> Option<Membership> {
+    let application = content.application.as_ref()?.kind.as_deref()?;
+    if application != "m.call" || content.slot_id.as_deref()? != RTC_SLOT_ID {
+        return None;
+    }
+    let member = content.member.as_ref()?;
+    if member.membership.as_deref()? != "join" || member.user_id.as_deref()? != sender {
+        return None;
+    }
+    let device_id = member.device_id.as_deref()?;
+    if !valid_device_id(device_id) {
+        return None;
+    }
+    let member_id = member
+        .id
+        .as_deref()
+        .filter(|id| id.len() <= MAX_MEMBER_ID)?;
+    // Any sticky key will do: the SDK keys its map by it.
+    content
+        .msc4354_sticky_key
+        .as_deref()
+        .or(content.sticky_key.as_deref())?;
+    let published = content.transports.as_ref()?.published.as_ref()?;
+    if published.iter().any(|t| t.kind.is_none()) {
+        return None;
+    }
+    let service_url = |kind: &str| {
+        published
+            .iter()
+            .filter(|t| t.kind.as_deref() == Some(kind))
+            .find_map(|t| t.livekit_service_url.as_deref())
+    };
+    let livekit_service_url = service_url("m.livekit")
+        .or_else(|| service_url("livekit"))
+        .map(str::to_owned);
+    Some(Membership {
+        kind: Kind::Sticky,
+        user_id: sender.to_owned(),
+        device_id: device_id.to_owned(),
+        member_id: member_id.to_owned(),
+        backend_identity: format!("{sender}:{device_id}"),
+        livekit_service_url,
+        focus: Some(FocusSelection::MultiSfu),
+        joined_ms: origin_server_ts,
+        expires_ms: expires_at_ms.saturating_sub(origin_server_ts),
+    })
+}
+
+/// Merges the state and the sticky memberships, oldest first. Both kinds
+/// are always read, whatever our own mode. Sticky ones count only while the
+/// room call's slot is open (`slot`, as `ringing::slot_open`) and when their
+/// sender is joined to the room (`joined`); a device with both kinds counts
+/// once, as its sticky one (the js-sdk rule). At most [`MAX_STICKY_PER_SENDER`]
+/// sticky ones per sender and [`MAX_STICKY_MEMBERS`] in all are kept, after
+/// those filters: the ones that stay valid longest, as the SDK clamps their
+/// expiry (`joined_ms` is the sender's own timestamp: a backdated event
+/// would otherwise sort first and push real members out).
+pub(crate) fn merge_memberships(
+    state: Vec<Membership>,
+    sticky: Vec<Membership>,
+    slot: Option<&Value>,
+    joined: impl Fn(&str) -> bool,
+) -> Vec<Membership> {
+    let sticky_counts = super::ringing::slot_open(slot);
+    let mut sticky = sticky;
+    sticky.sort_by(|a, b| (a.joined_ms, &a.device_id).cmp(&(b.joined_ms, &b.device_id)));
+    let mut per_sender: BTreeMap<String, usize> = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut sticky: Vec<Membership> = sticky
+        .into_iter()
+        .filter(|m| sticky_counts && joined(&m.user_id))
+        .filter(|m| {
+            let n = per_sender.entry(m.user_id.clone()).or_default();
+            *n += 1;
+            *n <= MAX_STICKY_PER_SENDER
+        })
+        .collect();
+    if sticky.len() > MAX_STICKY_MEMBERS {
+        sticky.sort_by(|a, b| {
+            b.expires_at()
+                .cmp(&a.expires_at())
+                .then_with(|| (&a.user_id, &a.device_id).cmp(&(&b.user_id, &b.device_id)))
+        });
+        sticky.truncate(MAX_STICKY_MEMBERS);
+    }
+    let mut merged: Vec<Membership> = sticky
+        .into_iter()
+        .chain(state)
+        .filter(|m| seen.insert((m.user_id.clone(), m.device_id.clone())))
+        .collect();
+    merged.sort_by(|a, b| (a.joined_ms, &a.member_id).cmp(&(b.joined_ms, &b.member_id)));
+    merged
 }
 
 /// The SFU (call service URL) `member` publishes to, as matrix-js-sdk's
@@ -192,27 +429,136 @@ pub(crate) fn transport_of<'a>(member: &'a Membership, oldest: &'a Membership) -
     }
 }
 
+/// Whether we may send our OpenID token to another member's call service
+/// `url`. It must be a usable service URL (`https`, or `http` to loopback),
+/// a plain base (no query, fragment or userinfo: `jwt::plain_base`), and
+/// not point into the local machine or network: loopback only when
+/// `allow_local` (the explicit developer setting for the local
+/// development stack, see `allow_local_sfu`), never private, link-local or
+/// `.local`/`.internal` addresses. A name that merely resolves to a private
+/// address is not caught.
+pub(crate) fn remote_service_allowed(url: &str, allow_local: bool) -> bool {
+    super::jwt::service_url_allowed(url)
+        && super::jwt::plain_base(url)
+        && remote_host_allowed(url, allow_local)
+}
+
+/// The address half of [`remote_service_allowed`], for any URL.
+fn remote_host_allowed(url: &str, allow_local: bool) -> bool {
+    let Ok(parsed) = url::Url::parse(url) else {
+        return false;
+    };
+    match parsed.host() {
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            if d == "localhost" || d.ends_with(".localhost") {
+                allow_local
+            } else {
+                !d.ends_with(".local") && !d.ends_with(".internal")
+            }
+        }
+        Some(url::Host::Ipv4(ip)) => ipv4_allowed(ip, allow_local),
+        Some(url::Host::Ipv6(ip)) => ipv6_allowed(ip, allow_local),
+        None => false,
+    }
+}
+
+/// A public unicast IPv4 address (loopback only when `allow_local`).
+fn ipv4_allowed(ip: std::net::Ipv4Addr, allow_local: bool) -> bool {
+    if ip.is_loopback() {
+        return allow_local;
+    }
+    let o = ip.octets();
+    !(o[0] == 0 // 0.0.0.0/8
+        || ip.is_private()
+        || ip.is_link_local()
+        || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64/10, CGNAT
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24
+        || (o[0] == 198 && (o[1] & 0xfe) == 18) // 198.18/15, benchmarking
+        || o[0] >= 224) // multicast, reserved, broadcast
+}
+
+/// A public unicast IPv6 address (loopback only when `allow_local`). The
+/// forms that embed an IPv4 address (IPv4-mapped, IPv4-compatible, NAT64,
+/// 6to4) are judged by it, never as loopback.
+fn ipv6_allowed(ip: std::net::Ipv6Addr, allow_local: bool) -> bool {
+    if ip.is_loopback() {
+        return allow_local;
+    }
+    let s = ip.segments();
+    let v4 = |hi: u16, lo: u16| {
+        let [a, b] = hi.to_be_bytes();
+        let [c, d] = lo.to_be_bytes();
+        ipv4_allowed(std::net::Ipv4Addr::new(a, b, c, d), false)
+    };
+    if ip.is_unspecified()
+        || (s[0] & 0xfe00) == 0xfc00 // fc00::/7, unique local
+        || (s[0] & 0xffc0) == 0xfe80 // fe80::/10, link-local
+        || (s[0] & 0xffc0) == 0xfec0 // fec0::/10, site-local
+        || (s[0] & 0xff00) == 0xff00
+    // ff00::/8, multicast
+    {
+        return false;
+    }
+    match s {
+        // ::ffff:a.b.c.d (mapped) and ::a.b.c.d (compatible)
+        [0, 0, 0, 0, 0, 0xffff | 0, hi, lo] => v4(hi, lo),
+        // 64:ff9b::/96 (NAT64)
+        [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] => v4(hi, lo),
+        // 2002::/16 (6to4): the IPv4 address is in the next 32 bits
+        [0x2002, hi, lo, ..] => v4(hi, lo),
+        _ => true,
+    }
+}
+
+/// Whether we may open the LiveKit URL another member's service gave us:
+/// the same address rule as [`remote_service_allowed`], with `wss`
+/// (or `ws` to loopback when `allow_local`).
+pub(crate) fn remote_livekit_url_allowed(url: &str, allow_local: bool) -> bool {
+    super::jwt::livekit_url_allowed(url) && remote_host_allowed(url, allow_local)
+}
+
 /// For each SFU, the LiveKit identities of the members publishing there,
 /// for every active member but `own_identity` (`active` oldest first). Our
-/// own service is always present, maybe empty: we publish there.
+/// own service is always present, maybe empty: we publish there. Other
+/// members' services must pass [`remote_service_allowed`], each sender may
+/// bring one new one, and only the first [`MAX_REMOTE_SFUS`] of them (by
+/// oldest member) are kept.
 pub(crate) fn expected_by_sfu(
     active: &[Membership],
     own_identity: &str,
     own_service: &str,
+    allow_local: bool,
 ) -> BTreeMap<String, BTreeSet<String>> {
     let mut out = BTreeMap::from([(own_service.to_owned(), BTreeSet::new())]);
     let Some(oldest) = active.first() else {
         return out;
     };
+    let mut remotes = 0;
+    // Senders that already brought a new remote SFU: one each, whatever
+    // their (sender-chosen) timestamps say, so that one account cannot
+    // fill the slots with several devices.
+    let mut brought: BTreeSet<&str> = BTreeSet::new();
     for m in active {
         if m.backend_identity == own_identity {
             continue;
         }
-        if let Some(url) = transport_of(m, oldest) {
-            out.entry(url.to_owned())
-                .or_default()
-                .insert(m.backend_identity.clone());
+        let Some(url) = transport_of(m, oldest) else {
+            continue;
+        };
+        if url != own_service && !out.contains_key(url) {
+            if remotes >= MAX_REMOTE_SFUS
+                || brought.contains(m.user_id.as_str())
+                || !remote_service_allowed(url, allow_local)
+            {
+                continue;
+            }
+            brought.insert(m.user_id.as_str());
+            remotes += 1;
         }
+        out.entry(url.to_owned())
+            .or_default()
+            .insert(m.backend_identity.clone());
     }
     out
 }
@@ -328,6 +674,7 @@ mod tests {
 
     fn member(user: &str, url: &str, focus: Option<FocusSelection>) -> Membership {
         Membership {
+            kind: Kind::State,
             user_id: user.into(),
             device_id: "D".into(),
             member_id: format!("{user}:D"),
@@ -361,7 +708,7 @@ mod tests {
         let near = member("@near:x", "https://own", Some(MultiSfu));
         let far = member("@far:y", "https://far", Some(MultiSfu));
         let lost = member("@lost:z", "https://lost", None);
-        let got = expected_by_sfu(&[us, near, far, lost], "@us:x:D", "https://own");
+        let got = expected_by_sfu(&[us, near, far, lost], "@us:x:D", "https://own", false);
         let ids = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
         assert_eq!(
             got,
@@ -371,7 +718,7 @@ mod tests {
             ])
         );
         assert_eq!(
-            expected_by_sfu(&[], "@us:x:D", "https://own"),
+            expected_by_sfu(&[], "@us:x:D", "https://own", false),
             BTreeMap::from([("https://own".to_owned(), BTreeSet::new())])
         );
     }
@@ -424,5 +771,480 @@ mod tests {
         let mut no_expiry = good;
         no_expiry.as_object_mut().unwrap().remove("expires");
         assert!(parse(ALICE, &key, 0, &no_expiry).is_none());
+    }
+
+    #[test]
+    fn device_ids_that_could_collide_or_flood_are_rejected() {
+        let with = |d: &str| {
+            let mut c = ec_join();
+            c["member"]["device_id"] = json!(d);
+            c
+        };
+        assert!(rtc(&with("")).is_none(), "empty");
+        assert!(rtc(&with("A:B")).is_none(), "colon");
+        assert!(rtc(&with(&"x".repeat(256))).is_none(), "too long");
+        assert!(rtc(&with(&"x".repeat(255))).is_some(), "255 bytes is fine");
+        let key = state_key(ALICE, "A:B", "11");
+        let mut c = join_content(
+            ALICE,
+            "A:B",
+            "u",
+            "!r:x",
+            None,
+            MEMBERSHIP_EXPIRES,
+            CallIntent::Audio,
+        );
+        assert!(parse(ALICE, &key, 0, &c).is_none(), "state: colon");
+        c["device_id"] = json!("");
+        assert!(parse(ALICE, &state_key(ALICE, "", "11"), 0, &c).is_none());
+    }
+
+    #[test]
+    fn backdated_senders_cannot_push_real_members_out_of_the_cap() {
+        let backdated = |i: usize| {
+            let mut m = sticky_member(&format!("@bad{:02}:x", i / 8), &format!("D{}", i % 8), 1);
+            m.expires_ms = 1_000;
+            m
+        };
+        let mut sticky: Vec<Membership> = (0..MAX_STICKY_MEMBERS).map(backdated).collect();
+        let honest: Vec<Membership> = (0..10)
+            .map(|i| {
+                let mut m = sticky_member(&format!("@ok{i}:x"), "D", 5_000_000 + i);
+                m.expires_ms = 3_600_000;
+                m
+            })
+            .collect();
+        sticky.extend(honest);
+        let merged = merge_memberships(Vec::new(), sticky, None, |_| true);
+        assert_eq!(merged.len(), MAX_STICKY_MEMBERS);
+        assert_eq!(
+            merged
+                .iter()
+                .filter(|m| m.user_id.starts_with("@ok"))
+                .count(),
+            10,
+            "every honest member stays"
+        );
+        // Still oldest first.
+        assert!(merged.windows(2).all(|w| w[0].joined_ms <= w[1].joined_ms));
+    }
+
+    #[test]
+    fn service_urls_with_a_query_fragment_or_userinfo_are_refused() {
+        for bad in [
+            "https://rtc.example.org/jwt?x=1",
+            "https://rtc.example.org?",
+            "https://rtc.example.org/jwt#frag",
+            "https://user@rtc.example.org",
+            "https://user:pw@rtc.example.org/jwt",
+            "http://127.0.0.1:8081/?path=",
+        ] {
+            assert!(!remote_service_allowed(bad, true), "{bad}");
+            assert!(!remote_service_allowed(bad, false), "{bad}");
+        }
+        assert!(remote_service_allowed(
+            "https://rtc.example.org/jwt/",
+            false
+        ));
+    }
+
+    #[test]
+    fn a_sender_keeps_only_its_oldest_sticky_devices() {
+        let sticky: Vec<Membership> = (0..20)
+            .map(|i| sticky_member("@a:x", &format!("D{i:02}"), 100 - i))
+            .chain([sticky_member("@b:x", "D", 500)])
+            .collect();
+        let merged = merge_memberships(Vec::new(), sticky, None, |_| true);
+        let a: Vec<&str> = merged
+            .iter()
+            .filter(|m| m.user_id == "@a:x")
+            .map(|m| m.device_id.as_str())
+            .collect();
+        assert_eq!(a.len(), MAX_STICKY_PER_SENDER);
+        assert!(a.contains(&"D19"), "the oldest are kept: {a:?}");
+        assert!(!a.contains(&"D00"));
+        assert!(merged.iter().any(|m| m.user_id == "@b:x"));
+    }
+
+    #[test]
+    fn only_so_many_remote_sfus_are_expected() {
+        use FocusSelection::MultiSfu;
+        let active: Vec<Membership> = (0..30)
+            .map(|i| {
+                let mut m = member(
+                    &format!("@u{i:02}:y"),
+                    &format!("https://sfu{i:02}.example"),
+                    Some(MultiSfu),
+                );
+                m.joined_ms = i;
+                m
+            })
+            .collect();
+        let got = expected_by_sfu(&active, "@us:x:D", "https://own", false);
+        assert_eq!(got.len(), MAX_REMOTE_SFUS + 1, "plus our own");
+        assert!(got.contains_key("https://sfu00.example"), "oldest first");
+        assert!(!got.contains_key("https://sfu29.example"));
+        // Members of an SFU we already follow still count.
+        let mut more = active.clone();
+        more.push(member("@late:y", "https://sfu00.example", Some(MultiSfu)));
+        more.last_mut().unwrap().joined_ms = 99;
+        let got = expected_by_sfu(&more, "@us:x:D", "https://own", false);
+        assert!(got["https://sfu00.example"].contains("@late:y:D"));
+    }
+
+    #[test]
+    fn other_members_cannot_point_our_token_at_internal_addresses() {
+        for bad in [
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            "http://[::1]:8080",
+            "https://10.0.0.5",
+            "https://192.168.1.1/x",
+            "https://169.254.169.254",
+            "https://[fd00::1]",
+            "https://[fe80::1]",
+            "https://0.0.0.0",
+            "https://100.64.0.1",
+            "https://printer.local",
+            "https://db.internal",
+            "https://localhost",
+            "https://foo.localhost",
+            "http://rtc.example.org",
+            "ftp://x",
+        ] {
+            assert!(!remote_service_allowed(bad, false), "{bad}");
+        }
+        assert!(remote_service_allowed(
+            "https://rtc.example.org/livekit/jwt",
+            false
+        ));
+        assert!(remote_service_allowed("http://127.0.0.1:8081", true));
+        assert!(remote_service_allowed("http://localhost:8081", true));
+        assert!(!remote_service_allowed("https://10.0.0.5", true));
+        // Unusable URLs are not connected to.
+        use FocusSelection::MultiSfu;
+        let evil = member("@e:y", "http://127.0.0.1:1", Some(MultiSfu));
+        let got = expected_by_sfu(std::slice::from_ref(&evil), "@us:x:D", "https://own", false);
+        assert_eq!(got.len(), 1);
+        let got = expected_by_sfu(&[evil], "@us:x:D", "https://own", true);
+        assert_eq!(got.len(), 2);
+    }
+
+    const EC_JOIN: &str = include_str!("../../tests/fixtures/ec_rtc_member_join.json");
+    const CAROL: &str = "@carol:example.org";
+
+    fn ec_join() -> Value {
+        serde_json::from_str(EC_JOIN).expect("fixture is JSON")
+    }
+
+    fn rtc(content: &Value) -> Option<Membership> {
+        let event: RtcEvent =
+            serde_json::from_value(json!({ "origin_server_ts": 1_000, "content": content }))
+                .ok()?;
+        parse_rtc(CAROL, "$e", 3_601_000, &event)
+    }
+
+    #[test]
+    fn element_calls_sticky_join_parses() {
+        let m = rtc(&ec_join()).expect("valid");
+        assert_eq!(m.kind, Kind::Sticky);
+        assert_eq!(m.user_id, CAROL);
+        assert_eq!(m.device_id, "ECDEVICE");
+        assert_eq!(m.member_id, "5c1f3f0e-6f6e-4a53-9a58-1f3a1c1f2f11");
+        assert_eq!(m.backend_identity, "@carol:example.org:ECDEVICE");
+        assert_eq!(m.focus, Some(FocusSelection::MultiSfu));
+        assert_eq!(
+            m.livekit_service_url.as_deref(),
+            Some("https://rtc.example.org/livekit/jwt")
+        );
+        assert_eq!(m.joined_ms, 1_000);
+        assert!(m.is_active(3_600_999));
+        assert!(!m.is_active(3_601_000));
+    }
+
+    #[test]
+    fn invalid_sticky_memberships_are_ignored() {
+        let mut leave = ec_join();
+        leave["member"] = json!({ "id": "x", "membership": "leave" });
+        assert!(rtc(&leave).is_none(), "leave");
+        let mut wrong_slot = ec_join();
+        wrong_slot["slot_id"] = json!("m.call#OTHER");
+        assert!(rtc(&wrong_slot).is_none(), "slot");
+        let mut other_app = ec_join();
+        other_app["application"]["type"] = json!("m.whiteboard");
+        other_app["slot_id"] = json!("m.whiteboard#ROOM");
+        assert!(rtc(&other_app).is_none(), "application");
+        let mut spoof = ec_join();
+        spoof["member"]["user_id"] = json!("@mallory:example.org");
+        assert!(rtc(&spoof).is_none(), "user_id is not the sender");
+        let mut no_key = ec_join();
+        no_key.as_object_mut().unwrap().remove("msc4354_sticky_key");
+        assert!(rtc(&no_key).is_none(), "sticky key");
+        let mut stable_key = no_key;
+        stable_key["sticky_key"] = json!("k");
+        assert!(rtc(&stable_key).is_some(), "the stable key name counts");
+        let mut bad_transports = ec_join();
+        bad_transports["transports"]["published"] = json!([{ "no": "type" }]);
+        assert!(rtc(&bad_transports).is_none(), "transport without a type");
+        let mut no_transports = ec_join();
+        no_transports.as_object_mut().unwrap().remove("transports");
+        assert!(rtc(&no_transports).is_none(), "transports");
+        let mut no_device = ec_join();
+        no_device["member"]
+            .as_object_mut()
+            .unwrap()
+            .remove("device_id");
+        assert!(rtc(&no_device).is_none(), "device");
+    }
+
+    #[test]
+    fn a_url_only_transport_is_a_member_without_an_sfu_we_can_use() {
+        let mut c = ec_join();
+        c["transports"]["published"] =
+            json!([{ "type": "m.livekit", "url": "https://hs.example.org/rtc" }]);
+        let m = rtc(&c).expect("still a member");
+        assert_eq!(m.livekit_service_url, None);
+        assert_eq!(m.focus, Some(FocusSelection::MultiSfu));
+    }
+
+    #[test]
+    fn the_stable_livekit_transport_wins_over_the_legacy_one() {
+        let mut c = ec_join();
+        c["transports"]["published"] = json!([
+            { "type": "livekit", "livekit_service_url": "https://legacy" },
+            { "type": "other", "livekit_service_url": "https://other" },
+            { "type": "m.livekit", "livekit_service_url": "https://stable" },
+        ]);
+        assert_eq!(
+            rtc(&c).unwrap().livekit_service_url.as_deref(),
+            Some("https://stable")
+        );
+        c["transports"]["published"] = json!([
+            { "type": "other", "livekit_service_url": "https://other" },
+            { "type": "livekit", "livekit_service_url": "https://legacy" },
+        ]);
+        assert_eq!(
+            rtc(&c).unwrap().livekit_service_url.as_deref(),
+            Some("https://legacy")
+        );
+    }
+
+    fn sticky_member(user: &str, device: &str, joined_ms: u64) -> Membership {
+        Membership {
+            device_id: device.into(),
+            member_id: format!("uuid-{user}-{device}"),
+            joined_ms,
+            kind: Kind::Sticky,
+            ..member(user, "https://sfu", Some(FocusSelection::MultiSfu))
+        }
+    }
+
+    fn state_member(user: &str, device: &str, joined_ms: u64) -> Membership {
+        Membership {
+            device_id: device.into(),
+            member_id: format!("{user}:{device}"),
+            joined_ms,
+            ..member(user, "https://sfu", Some(FocusSelection::MultiSfu))
+        }
+    }
+
+    #[test]
+    fn merging_puts_sticky_first_per_device_and_oldest_first() {
+        let state = vec![
+            state_member("@a:x", "D1", 30),
+            state_member("@b:x", "D1", 10),
+        ];
+        let sticky = vec![
+            sticky_member("@a:x", "D1", 40),
+            sticky_member("@c:x", "D1", 20),
+        ];
+        let merged = merge_memberships(state, sticky, None, |_| true);
+        let got: Vec<(&str, Kind)> = merged
+            .iter()
+            .map(|m| (m.user_id.as_str(), m.kind))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("@b:x", Kind::State),
+                ("@c:x", Kind::Sticky),
+                ("@a:x", Kind::Sticky),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_closed_slot_or_a_sender_who_left_hides_sticky_members_only() {
+        let state = vec![state_member("@a:x", "D1", 10)];
+        let sticky = vec![
+            sticky_member("@b:x", "D1", 20),
+            sticky_member("@gone:x", "D1", 30),
+        ];
+        let open = json!({ "status": "open", "application": { "type": "m.call" } });
+        let merged = merge_memberships(state.clone(), sticky.clone(), Some(&open), |u| {
+            u != "@gone:x"
+        });
+        let users: Vec<&str> = merged.iter().map(|m| m.user_id.as_str()).collect();
+        assert_eq!(users, ["@a:x", "@b:x"]);
+        let closed = json!({ "status": "closed", "application": { "type": "m.call" } });
+        let merged = merge_memberships(state, sticky, Some(&closed), |_| true);
+        let users: Vec<&str> = merged.iter().map(|m| m.user_id.as_str()).collect();
+        assert_eq!(users, ["@a:x"]);
+    }
+
+    #[test]
+    fn more_internal_ranges_are_refused() {
+        for bad in [
+            "https://0.1.2.3",
+            "https://198.18.0.1",
+            "https://198.19.255.255",
+            "https://192.0.0.8",
+            "https://224.0.0.1",
+            "https://239.1.2.3",
+            "https://240.0.0.1",
+            "https://255.255.255.255",
+            "https://[::10.0.0.1]",
+            "https://[::127.0.0.1]",
+            "https://[::a00:1]",
+            "https://[64:ff9b::a00:1]",
+            "https://[64:ff9b::7f00:1]",
+            "https://[64:ff9b::a9fe:a9fe]",
+            "https://[2002:a00:1::]",
+            "https://[2002:7f00:1::1]",
+            "https://[2002:a9fe:a9fe::]",
+            "https://[fec0::1]",
+            "https://[feff::1]",
+            "https://[ff02::1]",
+            "https://[ff00::]",
+            "https://[::ffff:10.0.0.1]",
+        ] {
+            assert!(!remote_service_allowed(bad, true), "{bad}");
+        }
+        for good in [
+            "https://8.8.8.8",
+            "https://198.17.0.1",
+            "https://198.20.0.1",
+            "https://192.0.2.1",
+            "https://[2001:db8::1]",
+            "https://[64:ff9b::808:808]",
+            "https://[2002:808:808::]",
+            "https://[2606:4700::1111]",
+        ] {
+            assert!(remote_service_allowed(good, false), "{good}");
+        }
+    }
+
+    #[test]
+    fn the_livekit_url_another_service_gives_follows_the_address_rule() {
+        for bad in [
+            "wss://10.0.0.5",
+            "wss://169.254.169.254",
+            "wss://[fd00::1]",
+            "wss://printer.local",
+            "wss://127.0.0.1:7880",
+            "ws://127.0.0.1:7880",
+            "ws://localhost:7880",
+            "ws://[::1]:7880",
+            "ws://sfu.example.org",
+            "https://sfu.example.org",
+        ] {
+            assert!(!remote_livekit_url_allowed(bad, false), "{bad}");
+        }
+        assert!(remote_livekit_url_allowed("wss://sfu.example.org", false));
+        assert!(remote_livekit_url_allowed("ws://127.0.0.1:7880", true));
+        assert!(remote_livekit_url_allowed("wss://localhost:7880", true));
+        assert!(!remote_livekit_url_allowed("wss://10.0.0.5", true));
+        assert!(!remote_livekit_url_allowed("ws://sfu.example.org", true));
+    }
+
+    #[test]
+    fn one_sender_cannot_take_the_remote_sfu_slots_by_backdating() {
+        use FocusSelection::MultiSfu;
+        // Mallory: 8 devices on 8 SFUs, all backdated before everyone.
+        let mut active: Vec<Membership> = (0..8u64)
+            .map(|i| {
+                let mut m = member(
+                    "@mallory:evil",
+                    &format!("https://evil{i}.example"),
+                    Some(MultiSfu),
+                );
+                m.device_id = format!("D{i}");
+                m.backend_identity = format!("@mallory:evil:D{i}");
+                m.joined_ms = i;
+                m
+            })
+            .collect();
+        for i in 0..3u64 {
+            let mut m = member(
+                &format!("@honest{i}:y"),
+                &format!("https://honest{i}.example"),
+                Some(MultiSfu),
+            );
+            m.joined_ms = 100 + i;
+            active.push(m);
+        }
+        let got = expected_by_sfu(&active, "@us:x:D", "https://own", false);
+        for i in 0..3 {
+            assert!(
+                got.contains_key(&format!("https://honest{i}.example")),
+                "honest {i} is connected"
+            );
+        }
+        let evil = got.keys().filter(|u| u.contains("evil")).count();
+        assert_eq!(evil, 1, "one new remote SFU per sender");
+    }
+
+    #[test]
+    fn a_copied_member_id_cannot_take_another_participants_id() {
+        let alice = rtc_for("@alice:example.org", "same-id").expect("valid");
+        let mallory = rtc_for("@mallory:evil.org", "same-id").expect("valid");
+        assert_eq!(alice.member_id, mallory.member_id, "the sender chose it");
+        assert_ne!(alice.participant_id(), mallory.participant_id());
+        assert_eq!(alice.participant_id(), "@alice:example.org:ECDEVICE");
+        assert_eq!(mallory.participant_id(), "@mallory:evil.org:ECDEVICE");
+    }
+
+    #[test]
+    fn our_own_participant_id_cannot_be_taken() {
+        let own = member_id("@me:example.org", "OWN");
+        let mallory = rtc_for("@mallory:evil.org", &own).expect("valid");
+        assert_ne!(mallory.participant_id(), own);
+        // And through merging: every participant ID is distinct.
+        let mut state = state_member("@me:example.org", "OWN", 5);
+        state.backend_identity = own.clone();
+        let merged = merge_memberships(vec![state], vec![mallory], None, |_| true);
+        let ids: BTreeSet<&str> = merged.iter().map(Membership::participant_id).collect();
+        assert_eq!(ids.len(), merged.len());
+        assert!(ids.contains(own.as_str()));
+        assert_eq!(merged.len(), 2);
+    }
+
+    #[test]
+    fn a_member_id_longer_than_255_bytes_is_refused() {
+        assert!(rtc_for(CAROL, &"i".repeat(255)).is_some());
+        assert!(rtc_for(CAROL, &"i".repeat(256)).is_none());
+        let key = state_key(ALICE, "DEV", "11");
+        let mut c = join_content(
+            ALICE,
+            "DEV",
+            "https://sfu",
+            "!r:x",
+            None,
+            MEMBERSHIP_EXPIRES,
+            CallIntent::Audio,
+        );
+        c["membershipID"] = json!("i".repeat(255));
+        assert!(parse(ALICE, &key, 1_000, &c).is_some());
+        c["membershipID"] = json!("i".repeat(256));
+        assert!(parse(ALICE, &key, 1_000, &c).is_none());
+    }
+
+    fn rtc_for(sender: &str, id: &str) -> Option<Membership> {
+        let mut c = ec_join();
+        c["member"]["id"] = json!(id);
+        c["member"]["user_id"] = json!(sender);
+        let event: RtcEvent =
+            serde_json::from_value(json!({ "origin_server_ts": 1_000, "content": c })).ok()?;
+        parse_rtc(sender, "$e", 3_601_000, &event)
     }
 }

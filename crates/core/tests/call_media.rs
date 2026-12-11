@@ -436,6 +436,7 @@ async fn a_mic_test_during_a_call_leaves_the_call_playing() {
 #[tokio::test]
 #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
 async fn members_on_different_sfus_hear_each_other() {
+    common::require_local_sfu_flag();
     const ALICE_HZ: f32 = 1000.0;
     const CAROL_HZ: f32 = 600.0;
     let env = TestEnv::load();

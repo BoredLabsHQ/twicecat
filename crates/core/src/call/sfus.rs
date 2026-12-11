@@ -30,6 +30,8 @@ pub(super) struct SfuManager {
     pub(super) own_service: String,
     pub(super) shared: ConnectionShared,
     pub(super) remotes: Remotes,
+    /// Whether other members' services on loopback may be used.
+    pub(super) allow_local: bool,
 }
 
 /// One other member's SFU we want.
@@ -102,15 +104,17 @@ pub(super) async fn manage_sfus(
                 let client = m.client.clone();
                 let room_id = m.room_id.clone();
                 let url = url.clone();
+                let allow_local = m.allow_local;
                 let rx = remote.expected.subscribe();
                 let shared = m.shared.clone();
                 remote.connecting = Some(attempts.spawn(async move {
-                    let result = match jwt::subscribe_access(&client, &url, &room_id).await {
-                        Ok(sfu) => {
-                            SfuConnection::connect(url.clone(), &sfu, None, rx, &shared).await
-                        }
-                        Err(e) => Err(e),
-                    };
+                    let result =
+                        match jwt::subscribe_access(&client, &url, &room_id, allow_local).await {
+                            Ok(sfu) => {
+                                SfuConnection::connect(url.clone(), &sfu, None, rx, &shared).await
+                            }
+                            Err(e) => Err(e),
+                        };
                     (url, result)
                 }));
             }
