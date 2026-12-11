@@ -202,7 +202,12 @@ async fn own_livekit_service(
     transports
         .into_iter()
         .find_map(|t| match t {
-            RtcTransport::LiveKit(lk) => Some(lk.service_url),
+            // The service URL is optional now; a transport without one
+            // (the `url` form) cannot mint a token, so it is skipped.
+            #[allow(deprecated)] // `service_url` is the field we still need.
+            RtcTransport::LiveKit(lk) => lk.service_url,
+            #[allow(deprecated)] // the pre-MSC4195-final `livekit` type.
+            RtcTransport::LegacyLiveKit(lk) => lk.service_url,
             _ => None,
         })
         .ok_or_else(|| CoreError::Call("this homeserver offers no call service".into()))

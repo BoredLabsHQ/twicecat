@@ -338,8 +338,13 @@ pub(crate) async fn map_batch(
             let id = room.room_id();
             if registered.first_sight(&RoomId::from(id.to_string())) {
                 let client = room.client();
-                let latest = client.latest_events().await;
-                if latest.listen_to_room(id).await.is_err() {
+                // `None` when the client has no event cache: then there is no
+                // latest event to follow, and the room is not registered.
+                let listened = match client.latest_events().await {
+                    Some(latest) => latest.listen_to_room(id).await.is_ok(),
+                    None => false,
+                };
+                if !listened {
                     registered.forget(&RoomId::from(id.to_string()));
                     warn!("could not register a room for latest events");
                 }

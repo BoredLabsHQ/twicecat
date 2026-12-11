@@ -9,7 +9,7 @@
 //! the cap, so the memory used never passes the cap (an encrypted file is
 //! decrypted into a second buffer, so up to twice that while decrypting).
 //! The request, the URL building and the endpoint choice follow the SDK's
-//! `DefaultMediaFetcher` (matrix-sdk 0.19.1, `src/media.rs`); the SDK media
+//! `DefaultMediaFetcher` (matrix-sdk 0.20.0, `src/media.rs`); the SDK media
 //! cache still sits in front of this (`Media::get_media_content`).
 //!
 //! Nothing here logs, and the errors carry no server text: they can quote
@@ -21,6 +21,7 @@ use std::future::Future;
 use std::io::{Cursor, Read};
 
 use futures_util::future::BoxFuture;
+use matrix_sdk::config::RequestConfig;
 use matrix_sdk::media::{MediaFetcher, MediaFormat, MediaRequestParameters};
 use matrix_sdk::reqwest;
 use matrix_sdk::ruma::api::auth_scheme::SendAccessToken;
@@ -221,6 +222,7 @@ async fn download(
         let http = http_request(request, &base, &token, &versions)?;
         let response = client
             .http_client()
+            .raw()
             .execute(http)
             .await
             .map_err(|_| Fail::Network)?;
@@ -265,6 +267,18 @@ impl MediaFetcher for CappedMediaFetcher {
             let cap = CAP.try_with(|cap| *cap).unwrap_or(MAX_THUMBNAIL_BYTES);
             Ok(download(client, request, cap).await?)
         })
+    }
+
+    /// The SDK's request config (timeouts, retries) is not used: the cap
+    /// and the token refresh above are this fetcher's own limits, and they
+    /// were the same before the config variant existed.
+    fn fetch_media_content_with_config<'a>(
+        &'a self,
+        client: &'a Client,
+        request: &'a MediaRequestParameters,
+        _request_config: RequestConfig,
+    ) -> BoxFuture<'a, Result<Vec<u8>, Error>> {
+        self.fetch_media_content(client, request)
     }
 }
 

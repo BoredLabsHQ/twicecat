@@ -575,7 +575,7 @@ async fn reset_to_b0(n: u8) -> (matrix_sdk::Client, usize) {
     {
         match handle.auth_type() {
             CrossSigningResetAuthType::Uiaa(info) => handle
-                .reset(Some(password_auth(&env, n, info.session.clone())))
+                .reset(password_auth(&env, n, Some(info.session().to_owned())))
                 .await
                 .expect("reset identity with the password"),
             _ => panic!("the local homeserver asked for a non-password reset"),

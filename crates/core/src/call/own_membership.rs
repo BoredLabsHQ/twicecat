@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::UpdateAction;
 use matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::{
-    unstable_v1 as update_delayed_v1, unstable_v2 as update_delayed,
+    msc4140_v1 as update_delayed_v1, msc4140_v2 as update_delayed,
 };
 use matrix_sdk::ruma::api::client::delayed_events::{DelayParameters, delayed_state_event};
 use matrix_sdk::ruma::api::error::ErrorKind;
@@ -60,7 +60,7 @@ async fn try_schedule_delayed_leave(
     let empty: Raw<_> = Raw::new(&json!({}))
         .expect("an empty object serializes")
         .cast_unchecked();
-    let request = delayed_state_event::unstable::Request::new_raw(
+    let request = delayed_state_event::msc4140::Request::new_raw(
         room.room_id().to_owned(),
         state_key.to_owned(),
         StateEventType::from(CALL_MEMBER_EVENT),

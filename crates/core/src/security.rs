@@ -14,7 +14,9 @@ use matrix_sdk::encryption::recovery::{
     EnableProgress, IdentityResetHandle, RecoveryError, RecoveryState,
 };
 use matrix_sdk::encryption::secret_storage::SecretStorageError;
-use matrix_sdk::encryption::{CrossSigningResetAuthType, CrossSigningStatus, VerificationState};
+use matrix_sdk::encryption::{
+    CrossSigningResetAuthType, CrossSigningStatus, OAuthCrossSigningResetInfo, VerificationState,
+};
 use matrix_sdk::ruma::api::client::discovery::get_authorization_server_metadata::v1::{
     AccountManagementActionData, AuthorizationServerMetadata, DeviceDeleteData,
 };
@@ -91,8 +93,9 @@ pub(crate) enum ResetStep {
     NeedPassword,
     /// Retry with this authentication data.
     Retry(AuthData),
-    /// The user must approve the reset at this URL; then poll.
-    Approve(url::Url),
+    /// The user must approve the reset at this URL; then poll with this
+    /// authentication data.
+    Approve(url::Url, AuthData),
     /// The homeserver offers no way this core can authenticate with.
     Unsupported,
 }
@@ -124,18 +127,39 @@ fn uia_step(info: &UiaaInfo, user: &UserId, password: Option<&Password>) -> Rese
     }
 }
 
+/// What an identity reset asks for: the part of the SDK's
+/// `CrossSigningResetAuthType` that [`reset_outcome`] reads. The SDK's own
+/// UIA info type cannot be built outside the SDK, so the decision works on
+/// this view of it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ResetAuth<'a> {
+    /// User-interactive authentication, with the server's answer.
+    Uiaa(&'a UiaaInfo),
+    /// OAuth: the user approves at this URL.
+    OAuth(&'a OAuthCrossSigningResetInfo),
+}
+
+impl<'a> From<&'a CrossSigningResetAuthType> for ResetAuth<'a> {
+    fn from(auth: &'a CrossSigningResetAuthType) -> Self {
+        match auth {
+            CrossSigningResetAuthType::Uiaa(info) => Self::Uiaa(info.auth_info()),
+            CrossSigningResetAuthType::OAuth(info) => Self::OAuth(info),
+        }
+    }
+}
+
 /// Decides what to do after `reset_identity` returned `auth` (`None`: the
 /// reset finished without authentication).
 pub(crate) fn reset_outcome(
-    auth: Option<&CrossSigningResetAuthType>,
+    auth: Option<ResetAuth<'_>>,
     user: &UserId,
     password: Option<&Password>,
 ) -> ResetStep {
     match auth {
         None => ResetStep::Done,
-        Some(CrossSigningResetAuthType::Uiaa(info)) => uia_step(info, user, password),
-        Some(CrossSigningResetAuthType::OAuth(info)) => {
-            ResetStep::Approve(info.approval_url.clone())
+        Some(ResetAuth::Uiaa(info)) => uia_step(info, user, password),
+        Some(ResetAuth::OAuth(info)) => {
+            ResetStep::Approve(info.approval_url.clone(), info.as_auth_data())
         }
     }
 }
@@ -251,16 +275,38 @@ enum ResetEnd {
 }
 
 /// Classifies the end of `handle.reset(None)`: `ok` is its result,
-/// `cancelled` whether a cancel came, `uploaded` whether the server now holds
-/// the master key of the local private identity (`None`: could not be checked). After a cancel the SDK's
-/// `auth` also returns `Ok` (matrix-sdk-0.19.1 `encryption/mod.rs:386-389`),
-/// so only the server tells an approval that raced the cancel from a cancel.
+/// `cancelled` whether a cancel came, `uploaded` whether a new identity was
+/// uploaded (see [`reset_uploaded`]; `None`: could not be checked). After a
+/// cancel the SDK's `auth` also returns `Ok` without committing anything
+/// (matrix-sdk-0.20.0 `encryption/mod.rs:390-445`), so only the server and
+/// the changed identity tell an approval that raced the cancel from a cancel.
 fn reset_end(ok: bool, cancelled: bool, uploaded: Option<bool>) -> ResetEnd {
     match (ok, cancelled) {
         (true, false) => ResetEnd::Success,
         (false, false) => ResetEnd::Failed,
         (true, true) if uploaded == Some(true) => ResetEnd::Success,
         (_, true) => ResetEnd::Cancelled,
+    }
+}
+
+/// Whether a cancelled reset still uploaded the new identity: the server
+/// holds the local master key, the private keys are complete, and the master
+/// key is not the one from before the reset (`before`). In matrix-sdk-0.20.0
+/// the new private identity is only committed locally once the upload
+/// succeeded (`encryption/mod.rs:390-445`), so after a real cancel the old
+/// identity can be complete and equal on both sides. `None`: could not be
+/// checked.
+fn reset_uploaded(
+    complete: bool,
+    server: Option<Option<String>>,
+    local: Option<String>,
+    before: Option<&str>,
+) -> Option<bool> {
+    match (server, local) {
+        (Some(Some(server)), Some(local)) => {
+            Some(complete && server == local && before != Some(local.as_str()))
+        }
+        _ => None,
     }
 }
 
@@ -1128,7 +1174,7 @@ async fn bootstrap_flow<A: BootstrapApi>(
                 AttemptError::Failed(error) => Stop::Failed(error),
             })
         }
-        ResetStep::Done | ResetStep::Approve(_) | ResetStep::Unsupported => {
+        ResetStep::Done | ResetStep::Approve(..) | ResetStep::Unsupported => {
             Err(CoreError::Internal(BOOTSTRAP_FAILED.into()).into())
         }
     }
@@ -1227,6 +1273,8 @@ async fn reset_task(
     // made (and before they are uploaded) makes the SDK drop the new private
     // keys. Asking first leaves nothing pending, so the window is one upload.
     let _ = client.encryption().request_user_identity(me).await;
+    // The identity to tell the new one from after a cancel.
+    let before = local_master_key(client, me).await;
     let handle = client
         .encryption()
         .recovery()
@@ -1234,7 +1282,9 @@ async fn reset_task(
         .await
         .map_err(|e| Stop::Failed(map_recovery_error(&e, FAILED)))?;
     let step = reset_outcome(
-        handle.as_ref().map(IdentityResetHandle::auth_type),
+        handle
+            .as_ref()
+            .map(|handle| ResetAuth::from(handle.auth_type())),
         me,
         password,
     );
@@ -1242,10 +1292,10 @@ async fn reset_task(
         (ResetStep::Done, _) | (_, None) => Ok(()),
         (ResetStep::NeedPassword, _) => Err(Stop::Reauth(ReauthAction::ResetIdentity)),
         (ResetStep::Retry(auth), Some(handle)) => handle
-            .reset(Some(auth))
+            .reset(auth)
             .await
             .map_err(|e| Stop::Failed(map_recovery_error(&e, FAILED))),
-        (ResetStep::Approve(url), Some(handle)) => {
+        (ResetStep::Approve(url, poll_auth), Some(handle)) => {
             // The URL comes from the server and the front end opens it.
             let url = approval_url(&url)?;
             let handle = Arc::new(handle);
@@ -1260,25 +1310,27 @@ async fn reset_task(
             let _ = events.send(CoreEvent::OpenAccountManagement(url)).await;
             // Polls until the approval arrives, the 2 minutes are up, or the
             // reset is cancelled.
-            let result = handle.reset(None).await;
+            // The OAuth stage carries only the session, which `reset` sends
+            // while it polls.
+            let result = handle.reset(poll_auth).await;
             *op.waiting.lock().await = None;
             let cancelled = op.cancelled.load(Ordering::Acquire);
             let uploaded = if result.is_ok() && cancelled {
-                // The private keys must be there too: a public identity alone
-                // can be the old one put back by a sync-driven query, which
-                // would make a cancelled reset look like a success.
+                // The private keys must be there too, and the identity must
+                // differ from the one before: a public identity alone can be
+                // the old one put back by a sync-driven query, and after a
+                // real cancel the old one is complete on both sides.
                 let complete = client
                     .encryption()
                     .cross_signing_status()
                     .await
                     .is_some_and(|status| status.is_complete());
-                match (
+                reset_uploaded(
+                    complete,
                     server_master_key(client, me).await,
                     local_master_key(client, me).await,
-                ) {
-                    (Some(Some(server)), Some(local)) => Some(complete && server == local),
-                    _ => None,
-                }
+                    before.as_deref(),
+                )
             } else {
                 None
             };
@@ -1520,7 +1572,7 @@ async fn delete_flow<A: DeleteApi>(
             DeleteError::Uia(_) => Stop::Failed(CoreError::Internal(SIGN_OUT_FAILED.into())),
             DeleteError::Failed(error) => Stop::Failed(error),
         }),
-        ResetStep::Done | ResetStep::Approve(_) | ResetStep::Unsupported => {
+        ResetStep::Done | ResetStep::Approve(..) | ResetStep::Unsupported => {
             Err(CoreError::Internal(SIGN_OUT_FAILED.into()).into())
         }
     }
@@ -1651,7 +1703,6 @@ async fn watch_devices(client: Client, events: mpsc::Sender<CoreEvent>) {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::encryption::OAuthCrossSigningResetInfo;
     use matrix_sdk::ruma::api::client::uiaa::{AuthFlow, AuthType, UiaaInfo, UserIdentifier};
     use matrix_sdk::ruma::owned_user_id;
 
@@ -2035,10 +2086,10 @@ mod tests {
         assert_eq!(p.session, None);
     }
 
-    fn uiaa(stages: Vec<Vec<AuthType>>, session: Option<&str>) -> CrossSigningResetAuthType {
+    fn uiaa(stages: Vec<Vec<AuthType>>, session: Option<&str>) -> UiaaInfo {
         let mut info = UiaaInfo::new(stages.into_iter().map(AuthFlow::new).collect());
         info.session = session.map(str::to_owned);
-        CrossSigningResetAuthType::Uiaa(info)
+        info
     }
 
     #[test]
@@ -2056,10 +2107,10 @@ mod tests {
         // UIA with the password stage.
         let auth = uiaa(vec![vec![AuthType::Password]], Some("s1"));
         assert!(matches!(
-            reset_outcome(Some(&auth), &user, None),
+            reset_outcome(Some(ResetAuth::Uiaa(&auth)), &user, None),
             ResetStep::NeedPassword
         ));
-        match reset_outcome(Some(&auth), &user, Some(&pw)) {
+        match reset_outcome(Some(ResetAuth::Uiaa(&auth)), &user, Some(&pw)) {
             ResetStep::Retry(AuthData::Password(p)) => {
                 assert_eq!(p.session.as_deref(), Some("s1"));
                 assert_eq!(p.password, "secret-pw-x");
@@ -2073,35 +2124,35 @@ mod tests {
             Some("s2"),
         );
         assert!(matches!(
-            reset_outcome(Some(&auth), &user, Some(&pw)),
+            reset_outcome(Some(ResetAuth::Uiaa(&auth)), &user, Some(&pw)),
             ResetStep::Retry(_)
         ));
 
         // No flow this core can complete: asking for a password is pointless.
         let auth = uiaa(vec![vec![AuthType::Sso]], Some("s3"));
         assert!(matches!(
-            reset_outcome(Some(&auth), &user, Some(&pw)),
+            reset_outcome(Some(ResetAuth::Uiaa(&auth)), &user, Some(&pw)),
             ResetStep::Unsupported
         ));
         assert!(matches!(
-            reset_outcome(Some(&auth), &user, None),
+            reset_outcome(Some(ResetAuth::Uiaa(&auth)), &user, None),
             ResetStep::Unsupported
         ));
         let auth = uiaa(vec![vec![AuthType::Password, AuthType::Sso]], None);
         assert!(matches!(
-            reset_outcome(Some(&auth), &user, None),
+            reset_outcome(Some(ResetAuth::Uiaa(&auth)), &user, None),
             ResetStep::Unsupported
         ));
 
         // OAuth: approve in the browser, whatever the password.
         let url = url::Url::parse("https://account.example.org/reset?s=1").unwrap();
-        let auth = CrossSigningResetAuthType::OAuth(OAuthCrossSigningResetInfo {
+        let info = OAuthCrossSigningResetInfo {
             approval_url: url.clone(),
-            session: Some("s4".into()),
-        });
+            session: "s".to_owned(),
+        };
         for password in [None, Some(&pw)] {
-            match reset_outcome(Some(&auth), &user, password) {
-                ResetStep::Approve(got) => assert_eq!(got, url),
+            match reset_outcome(Some(ResetAuth::OAuth(&info)), &user, password) {
+                ResetStep::Approve(got, _) => assert_eq!(got, url.clone()),
                 other => panic!("unexpected {other:?}"),
             }
         }
@@ -2365,6 +2416,39 @@ mod tests {
         ] {
             assert!(reset_complete(status).is_err());
         }
+    }
+
+    #[test]
+    fn reset_uploaded_needs_a_changed_identity() {
+        let key = |k: &str| Some(Some(k.to_owned()));
+        let own = |k: &str| Some(k.to_owned());
+        // The new identity is on both sides and complete: uploaded.
+        assert_eq!(
+            reset_uploaded(true, key("new"), own("new"), Some("old")),
+            Some(true)
+        );
+        // Cancelled: the old identity is complete on both sides.
+        assert_eq!(
+            reset_uploaded(true, key("old"), own("old"), Some("old")),
+            Some(false)
+        );
+        // No identity before: any identity now is new.
+        assert_eq!(
+            reset_uploaded(true, key("new"), own("new"), None),
+            Some(true)
+        );
+        // Incomplete private keys, or the sides differ.
+        assert_eq!(
+            reset_uploaded(false, key("new"), own("new"), Some("old")),
+            Some(false)
+        );
+        assert_eq!(
+            reset_uploaded(true, key("new"), own("other"), Some("old")),
+            Some(false)
+        );
+        // Could not be checked.
+        assert_eq!(reset_uploaded(true, None, own("new"), Some("old")), None);
+        assert_eq!(reset_uploaded(true, key("new"), None, Some("old")), None);
     }
 
     #[test]
