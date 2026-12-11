@@ -350,13 +350,19 @@ mod matrix2 {
     }
 
     /// A room for alice and carol where members may publish call memberships.
-    async fn room_for_alice_and_carol() -> (matrix_sdk::Client, matrix_sdk::Client, String) {
+    async fn room_for_alice_and_carol(
+        encrypted: bool,
+    ) -> (matrix_sdk::Client, matrix_sdk::Client, String) {
         let env = TestEnv::load();
         let alice_raw = raw_login(1).await;
         let carol_raw = raw_login(3).await;
-        let room_id = create_room(&alice_raw, &unique_room_name(), Some(&env.user_id(3)))
-            .await
-            .to_string();
+        let (name, carol_id) = (unique_room_name(), env.user_id(3));
+        let room_id = if encrypted {
+            create_encrypted_room(&alice_raw, &name, Some(&carol_id)).await
+        } else {
+            create_room(&alice_raw, &name, Some(&carol_id)).await
+        }
+        .to_string();
         allow_calls(&alice_raw, &room_id).await;
         carol_raw
             .join_room_by_id(room_id.as_str().try_into().unwrap())
@@ -383,7 +389,7 @@ mod matrix2 {
     async fn alices_sticky_membership_is_kept_alive_and_replaced_by_a_leave() {
         let env = TestEnv::load();
         let alice_id = env.user_id(1);
-        let (_alice_raw, carol_raw, room_id) = room_for_alice_and_carol().await;
+        let (_alice_raw, carol_raw, room_id) = room_for_alice_and_carol(false).await;
         let dir = tempfile::tempdir().unwrap();
         let mut alice = logged_in_core(dir.path(), 1).await;
         wait_for_room(&mut alice, &room_id).await;
@@ -456,7 +462,7 @@ mod matrix2 {
     async fn a_matrix2_member_whose_core_dies_is_removed_by_the_delayed_leave() {
         let env = TestEnv::load();
         let alice_id = env.user_id(1);
-        let (_alice_raw, carol_raw, room_id) = room_for_alice_and_carol().await;
+        let (_alice_raw, carol_raw, room_id) = room_for_alice_and_carol(false).await;
         // Alice's core runs on a runtime of its own, which is dropped
         // without her leaving: a crash.
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -584,10 +590,119 @@ mod matrix2 {
     #[tokio::test]
     #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
     async fn a_matrix2_member_and_a_compatibility_member_see_and_hear_each_other() {
+        mixed_call(false).await;
+    }
+
+    /// The same call in an encrypted room: alice's sticky membership and her
+    /// `m.rtc.encryption_key` reach carol (who reads it as a sticky member),
+    /// carol's legacy key reaches alice, and a listener with a valid SFU
+    /// token but no keys gets noise only.
+    #[tokio::test]
+    #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+    async fn a_matrix2_member_and_a_compatibility_member_hear_each_other_with_call_encryption() {
+        mixed_call(true).await;
+    }
+
+    /// A LiveKit listener with a token for the room's SFU and no call keys:
+    /// what it decodes of `alice`'s audio, and the encryption type of the
+    /// publication (as in `call_media`).
+    async fn eavesdrop(
+        client: &matrix_sdk::Client,
+        room_id: &str,
+        alice: &str,
+    ) -> (
+        livekit::prelude::Room,
+        Arc<Mutex<Vec<f32>>>,
+        Arc<Mutex<Option<String>>>,
+    ) {
+        use futures_util::StreamExt as _;
+        use livekit::prelude::{RemoteTrack, Room, RoomEvent, RoomOptions};
+        use livekit::webrtc::audio_stream::native::NativeAudioStream;
+        use matrix_sdk::ruma::api::client::account::request_openid_token;
+
+        let env = TestEnv::load();
+        let openid = client
+            .send(request_openid_token::v3::Request::new(
+                client.user_id().unwrap().to_owned(),
+            ))
+            .await
+            .unwrap();
+        let body = json!({
+            "room": room_id,
+            "openid_token": {
+                "access_token": openid.access_token,
+                "token_type": openid.token_type,
+                "matrix_server_name": openid.matrix_server_name,
+                "expires_in": openid.expires_in.as_secs(),
+            },
+            "device_id": "LISTENER",
+        });
+        let reply = matrix_sdk::reqwest::Client::new()
+            .post(format!("{}/sfu/get", env.get("LK_JWT_URL")))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        let (room, mut events) = Room::connect(
+            reply["url"].as_str().unwrap(),
+            reply["jwt"].as_str().unwrap(),
+            RoomOptions::default(),
+        )
+        .await
+        .expect("the listener connects");
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let encryption = Arc::new(Mutex::new(None));
+        let (heard_tx, encryption_tx, alice) =
+            (heard.clone(), encryption.clone(), alice.to_owned());
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if let RoomEvent::TrackSubscribed {
+                    track: RemoteTrack::Audio(track),
+                    publication,
+                    participant,
+                } = event
+                {
+                    if !participant.identity().as_str().starts_with(&alice) {
+                        continue;
+                    }
+                    *encryption_tx.lock().unwrap() =
+                        Some(format!("{:?}", publication.encryption_type()));
+                    let mut stream = NativeAudioStream::new(track.rtc_track(), 48_000, 1);
+                    let heard = heard_tx.clone();
+                    tokio::spawn(async move {
+                        while let Some(frame) = stream.next().await {
+                            heard
+                                .lock()
+                                .unwrap()
+                                .extend(frame.data.iter().map(|s| f32::from(*s) / 32768.0));
+                        }
+                    });
+                }
+            }
+        });
+        (room, heard, encryption)
+    }
+
+    /// The median tone level of the last `seconds` of `samples`.
+    fn level_of(samples: &[f32], hz: f32, seconds: f32) -> f32 {
+        let recorder = Duplex::new(0.0);
+        let mut frames = samples.chunks_exact(AUDIO_FRAME_LEN);
+        for frame in &mut frames {
+            recorder.playback(frame.try_into().expect("a whole frame"));
+        }
+        recorder.level(hz, seconds)
+    }
+
+    async fn mixed_call(encrypted: bool) {
         const ALICE_HZ: f32 = 1000.0;
         const CAROL_HZ: f32 = 600.0;
         let env = TestEnv::load();
-        let (alice_raw, _carol_raw, room_id) = room_for_alice_and_carol().await;
+        let (alice_raw, carol_raw, room_id) = room_for_alice_and_carol(encrypted).await;
         let (alice_audio, carol_audio) = (Duplex::new(ALICE_HZ), Duplex::new(CAROL_HZ));
         let (dir_a, dir_c) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let mut alice = login(
@@ -615,6 +730,13 @@ mod matrix2 {
 
         join(&mut alice, &room_id).await;
         join(&mut carol, &room_id).await;
+        // The calls are encrypted exactly in an encrypted room.
+        let (listener, overheard, encryption) = if encrypted {
+            let (l, o, e) = eavesdrop(&carol_raw, &room_id, &env.user_id(1)).await;
+            (Some(l), o, e)
+        } else {
+            (None, Arc::default(), Arc::default())
+        };
         // Each is the other's participant, whichever format they sent.
         let mut seen_by_alice = Seen::default();
         let mut seen_by_carol = Seen::default();
@@ -649,6 +771,19 @@ mod matrix2 {
         eprintln!("alice hears carol: {alice_hears:.4}; carol hears alice: {carol_hears:.4}");
         assert!(alice_hears > HEARD, "alice hears carol: {alice_hears:.4}");
         assert!(carol_hears > HEARD, "carol hears alice: {carol_hears:.4}");
+        if let Some(listener) = listener {
+            let stranger = level_of(&overheard.lock().unwrap(), ALICE_HZ, 2.0);
+            let encryption = encryption.lock().unwrap().clone();
+            eprintln!("listener without keys: {stranger:.5}, publication {encryption:?}");
+            assert_eq!(
+                encryption.as_deref(),
+                Some("Gcm"),
+                "alice publishes encrypted"
+            );
+            // Decoding ciphertext gives some noise (up to 0.008), not the tone.
+            assert!(stranger < 0.03, "listener without keys: {stranger:.4}");
+            let _ = listener.close().await;
+        }
 
         for core in [&alice, &carol] {
             core.commands.send(Command::LeaveCall).await.unwrap();

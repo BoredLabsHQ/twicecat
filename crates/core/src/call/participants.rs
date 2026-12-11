@@ -374,6 +374,7 @@ pub(super) async fn watch_participants(
                 user_id: m.user_id.clone(),
                 device_id: m.device_id.clone(),
                 since: m.joined_ms,
+                kind: m.kind,
             })
             .collect();
         ours.recipients.send_if_modified(|r| {

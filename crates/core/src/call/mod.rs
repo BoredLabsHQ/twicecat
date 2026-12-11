@@ -454,7 +454,10 @@ impl CallSession {
             session.tasks.push(tokio::spawn(e2ee::distribute_keys(
                 client.clone(),
                 room_id.as_str().to_owned(),
-                own_identity.clone(),
+                e2ee::OwnKeys {
+                    identity: own_identity.clone(),
+                    format: session.format.clone(),
+                },
                 planner,
                 provider,
                 key_index,

@@ -56,6 +56,12 @@ impl Format {
         Self::Sticky(Arc::new(StdMutex::new(membership::new_member_id())))
     }
 
+    /// The member ID our call keys carry: the current sticky join's, or
+    /// `own_identity` (`user:device`) in Compatibility mode.
+    pub(super) fn key_member_id(&self, own_identity: &str) -> String {
+        self.member_id().unwrap_or_else(|| own_identity.to_owned())
+    }
+
     /// The member ID of the current sticky join (`None` for state).
     fn member_id(&self) -> Option<String> {
         match self {
