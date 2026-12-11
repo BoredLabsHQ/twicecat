@@ -18,6 +18,9 @@ Every test has a tier. The tier says what a failure means, where the test runs a
 - **R4. Performance is measured alone.** `scripts/run-perf-tests.sh` runs one `perf_` test at a time. A rate measured in the middle of a parallel run measures the contention, not the code.
 - **R5. A test that has both a behaviour and a speed to check is split.** The behaviour stays a gate. The speed goes to a `perf_` test that reuses the same setup helper. A human-run test (tier 5, which nothing gates on) may record inline instead.
 
+## Developer settings
+- `TWICECAT_DEV_ALLOW_LOCAL_SFU=1` lets a call use other members' call services on loopback (the second one of the local stack, for the multi-SFU tests). Without it they are refused, because any call member could otherwise make us send our OpenID token to a service on this machine, as a user behind a local proxy or SSH tunnel has. `.cargo/config.toml` sets it for `cargo run` and `cargo test`, and the integration CI jobs set it; a packaged build never has it. It only takes effect when the homeserver is on loopback too (the host is parsed, so `127.0.0.1.evil.example` does not count): `cargo run` against a real homeserver keeps the refusal. Call service URLs of other members with a query, fragment or userinfo are refused whatever the setting. `TWICECAT_DEV_ALLOW_LOCAL_SFU=0` in the environment turns it off.
+
 ## Naming
 The prefix is the selector, as `hardware_` already is.
 - `perf_`: tier 4. The gates skip it: `cargo test --workspace -- --skip perf_`. The tests never fail on a value, so the plain `cargo test --workspace` of the agent gate runs them harmlessly.

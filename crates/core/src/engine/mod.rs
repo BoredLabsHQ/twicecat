@@ -3310,6 +3310,10 @@ impl Engine {
             return;
         };
         active.stop_tasks().await;
+        // The parsed call memberships of its rooms belong to the session.
+        if let Some(user_id) = active.client.user_id() {
+            crate::call::forget_sticky_memberships(user_id.as_str());
+        }
         if active.client.logout().await.is_err() {
             warn!("server logout failed; deleting local session anyway");
         }

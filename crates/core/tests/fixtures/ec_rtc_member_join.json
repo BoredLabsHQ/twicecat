@@ -1,0 +1,21 @@
+{
+  "application": { "type": "m.call", "intent": "video" },
+  "slot_id": "m.call#ROOM",
+  "transports": {
+    "published": [
+      {
+        "type": "m.livekit",
+        "livekit_service_url": "https://rtc.example.org/livekit/jwt",
+        "livekit_alias": "!room:example.org"
+      }
+    ],
+    "can_subscribe": ["m.livekit"]
+  },
+  "member": {
+    "device_id": "ECDEVICE",
+    "user_id": "@carol:example.org",
+    "id": "5c1f3f0e-6f6e-4a53-9a58-1f3a1c1f2f11",
+    "membership": "join"
+  },
+  "msc4354_sticky_key": "5c1f3f0e-6f6e-4a53-9a58-1f3a1c1f2f11"
+}

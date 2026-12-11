@@ -4,18 +4,23 @@
 //! key distribution (whom to send our key) and the video tracks (whose are
 //! shown).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use matrix_sdk::Room;
 use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
+use matrix_sdk::ruma::api::client::state::get_state_event_for_key;
+use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::StateEventType;
+use matrix_sdk::ruma::events::room::member::MembershipState;
 use serde_json::Value;
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, broadcast, mpsc, watch};
 
 use super::e2ee::Recipient;
 use super::media::SharedFlags;
-use super::membership::{self, CALL_MEMBER_EVENT, Membership};
+use super::membership::{self, CALL_MEMBER_EVENT, Membership, RTC_MEMBER_EVENT};
+use super::ringing::{SLOT_EVENT, SLOT_ID};
 use super::sfus::Expected;
 use super::video::Videos;
 use super::{UserVolumes, now_ms, user_volume};
@@ -50,16 +55,207 @@ async fn read_memberships(room: &Room) -> Vec<Membership> {
         .collect()
 }
 
-/// Active memberships, oldest first.
+/// The content of the room call's slot state event, if there is one.
+pub(crate) async fn slot_content(room: &Room) -> Option<Value> {
+    match room
+        .get_state_event(StateEventType::from(SLOT_EVENT), SLOT_ID)
+        .await
+    {
+        Ok(Some(RawAnySyncOrStrippedState::Sync(raw))) => raw
+            .deserialize_as::<Value>()
+            .ok()
+            .and_then(|e| e.get("content").cloned()),
+        _ => None,
+    }
+}
+
+/// How long a slot read from the server stays valid.
+const SLOT_FETCH_TTL: Duration = Duration::from_secs(4);
+/// How long a room's missing slot (`M_NOT_FOUND`) stays believed. This is
+/// also how late a slot that gets closed is noticed (sliding sync never
+/// delivers it), so it stays well under the half minute a call can take
+/// to react.
+const SLOT_MISSING_TTL: Duration = Duration::from_secs(15);
+/// How long before asking again after a failed request.
+const SLOT_ERROR_TTL: Duration = Duration::from_secs(15);
+/// The longest a slot request may hold up the participants.
+const SLOT_FETCH_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What asking the server for the slot came to.
+#[derive(Debug)]
+enum SlotFetch {
+    Found(Value),
+    /// `M_NOT_FOUND`: there is no slot.
+    NotFound,
+    /// Timeout, other errors, an unreadable reply: nothing is known.
+    Failed,
+}
+
+/// The slot to believe, and for how long, given what we knew (`prev`) and
+/// what the server just said. A failure keeps what we knew.
+fn settle_slot(prev: Option<&Value>, fetch: SlotFetch) -> (Option<Value>, Duration) {
+    match fetch {
+        SlotFetch::Found(slot) => (Some(slot), SLOT_FETCH_TTL),
+        SlotFetch::NotFound => (None, SLOT_MISSING_TTL),
+        SlotFetch::Failed => (prev.cloned(), SLOT_ERROR_TTL),
+    }
+}
+
+/// A cached slot. Cached per client (own user) and room: several accounts
+/// can live in one process.
+struct SlotEntry {
+    at: Instant,
+    ttl: Duration,
+    slot: Option<Value>,
+    /// When the request in flight started, if any (a request whose future
+    /// was dropped does not block the room for ever).
+    fetching: Option<Instant>,
+}
+
+type SlotCache = std::sync::Mutex<BTreeMap<(String, String), SlotEntry>>;
+
+fn slot_cache() -> &'static SlotCache {
+    static CACHE: SlotCache = std::sync::Mutex::new(BTreeMap::new());
+    &CACHE
+}
+
+fn slot_cache_key(room: &Room) -> (String, String) {
+    (room.own_user_id().to_string(), room.room_id().to_string())
+}
+
+async fn request_slot(room: &Room) -> SlotFetch {
+    let request = get_state_event_for_key::v3::Request::new(
+        room.room_id().to_owned(),
+        StateEventType::from(SLOT_EVENT),
+        SLOT_ID.to_owned(),
+    );
+    match tokio::time::timeout(SLOT_FETCH_TIMEOUT, room.client().send(request)).await {
+        Ok(Ok(reply)) => serde_json::from_str::<Value>(reply.event_or_content.get())
+            .map_or(SlotFetch::Failed, SlotFetch::Found),
+        Ok(Err(e)) if e.client_api_error_kind() == Some(&ErrorKind::NotFound) => {
+            SlotFetch::NotFound
+        }
+        _ => SlotFetch::Failed,
+    }
+}
+
+/// Asks the server and records the answer, ending the in-flight mark.
+async fn refresh_slot(room: &Room) -> Option<Value> {
+    let key = slot_cache_key(room);
+    let prev = slot_cache()
+        .lock()
+        .ok()
+        .and_then(|c| c.get(&key).and_then(|e| e.slot.clone()));
+    let (slot, ttl) = settle_slot(prev.as_ref(), request_slot(room).await);
+    if let Ok(mut cache) = slot_cache().lock() {
+        cache.insert(
+            key,
+            SlotEntry {
+                at: Instant::now(),
+                ttl,
+                slot: slot.clone(),
+                fetching: None,
+            },
+        );
+    }
+    slot
+}
+
+/// The room call's slot as the server has it. One request at a time per
+/// room; a missing slot is believed for [`SLOT_MISSING_TTL`], a failure
+/// keeps the last known value. Once a value is known a stale one is
+/// returned at once and refreshed in the background, so the caller never
+/// waits on the network again. `None` when there is none or it is not
+/// known yet (a missing slot counts as open).
+async fn fetch_slot(room: &Room) -> Option<Value> {
+    let key = slot_cache_key(room);
+    let stale = {
+        let mut cache = slot_cache().lock().ok()?;
+        match cache.get_mut(&key) {
+            Some(entry) if entry.at.elapsed() < entry.ttl => return entry.slot.clone(),
+            Some(entry)
+                if entry
+                    .fetching
+                    .is_some_and(|t| t.elapsed() < SLOT_FETCH_TIMEOUT * 2) =>
+            {
+                return entry.slot.clone();
+            }
+            Some(entry) => {
+                entry.fetching = Some(Instant::now());
+                Some(entry.slot.clone())
+            }
+            None => {
+                cache.retain(|_, e| e.at.elapsed() < SLOT_MISSING_TTL.saturating_mul(8));
+                cache.insert(
+                    key,
+                    SlotEntry {
+                        at: Instant::now(),
+                        ttl: Duration::ZERO,
+                        slot: None,
+                        fetching: Some(Instant::now()),
+                    },
+                );
+                None
+            }
+        }
+    };
+    match stale {
+        Some(slot) => {
+            let room = room.clone();
+            tokio::spawn(async move { refresh_slot(&room).await });
+            slot
+        }
+        None => refresh_slot(room).await,
+    }
+}
+
+/// The slot the sticky memberships are judged by. Sliding sync does not
+/// deliver `org.matrix.msc4143.rtc.slot` (it is not in the SDK's fixed
+/// `required_state`), so when the store has none, the server is asked.
+async fn slot_for_sticky(room: &Room) -> Option<Value> {
+    match slot_content(room).await {
+        Some(slot) => Some(slot),
+        None => fetch_slot(room).await,
+    }
+}
+
+/// Whether `user_id` is not known to have left the room. A sender whose
+/// member event has not been loaded counts as joined: its sticky event is
+/// proof enough that it was in the room.
+async fn not_known_gone(room: &Room, user_id: &str) -> bool {
+    let Ok(uid) = matrix_sdk::ruma::UserId::parse(user_id) else {
+        return false;
+    };
+    match room.get_member_no_sync(&uid).await {
+        Ok(Some(member)) => *member.membership() == MembershipState::Join,
+        _ => true,
+    }
+}
+
+/// Active memberships, oldest first: the state ones and the sticky ones,
+/// merged by [`membership::merge_memberships`].
 pub(crate) async fn active_memberships(room: &Room) -> Vec<Membership> {
     let now = now_ms();
-    let mut active: Vec<Membership> = read_memberships(room)
+    let state: Vec<Membership> = read_memberships(room)
         .await
         .into_iter()
         .filter(|m| m.is_active(now))
         .collect();
-    active.sort_by(|a, b| (a.joined_ms, &a.member_id).cmp(&(b.joined_ms, &b.member_id)));
-    active
+    let sticky: Vec<Membership> = super::sticky::memberships(room)
+        .into_iter()
+        .filter(|m| m.is_active(now))
+        .collect();
+    if sticky.is_empty() {
+        return membership::merge_memberships(state, sticky, None, |_| true);
+    }
+    let slot = slot_for_sticky(room).await;
+    let mut joined = std::collections::BTreeSet::new();
+    for m in &sticky {
+        if !joined.contains(&m.user_id) && not_known_gone(room, &m.user_id).await {
+            joined.insert(m.user_id.clone());
+        }
+    }
+    membership::merge_memberships(state, sticky, slot.as_ref(), |user| joined.contains(user))
 }
 
 /// Active memberships (oldest first) as API participants.
@@ -104,7 +300,7 @@ async fn participants(
             })
             .unwrap_or_default();
         out.push(Participant {
-            id: ParticipantId::from(m.member_id.as_str()),
+            id: ParticipantId::from(m.participant_id()),
             is_local: m.user_id == own_user && m.device_id == own_device,
             user_id,
             device_id: DeviceId::from(m.device_id.as_str()),
@@ -127,6 +323,9 @@ pub(super) struct Ours {
     pub(super) expected: watch::Sender<Expected>,
     /// The other members' devices, for our key (`distribute_keys`).
     pub(super) recipients: watch::Sender<Vec<Recipient>>,
+    /// Whether other members' services on loopback may be used (the
+    /// developer setting `TWICECAT_DEV_ALLOW_LOCAL_SFU`).
+    pub(super) allow_local: bool,
     /// Told when our membership, once seen, is gone (`keep_membership`).
     pub(super) gone: Arc<Notify>,
 }
@@ -143,6 +342,8 @@ pub(super) async fn watch_participants(
     ours: Ours,
 ) {
     let mut info = room.subscribe_info();
+    let mut sticky = room.sticky_events().subscribe();
+    let mut sticky_open = true;
     let mut ticker = tokio::time::interval(PARTICIPANT_RECHECK);
     let mut last: Option<Vec<Participant>> = None;
     // Our membership reaches the store some time after we send it: only its
@@ -158,7 +359,9 @@ pub(super) async fn watch_participants(
             ours.gone.notify_one();
         }
         videos.set_members(&active);
-        let expected = membership::expected_by_sfu(&active, &ours.identity, &ours.service);
+        let expected =
+            membership::expected_by_sfu(&active, &ours.identity, &ours.service, ours.allow_local);
+        videos.set_expected(&expected);
         ours.expected.send_if_modified(|e| {
             let changed = *e != expected;
             *e = expected;
@@ -191,10 +394,65 @@ pub(super) async fn watch_participants(
             }
             last = Some(now);
         }
-        tokio::select! {
-            changed = info.next() => if changed.is_none() { return },
-            () = flags.changed.notified() => {}
-            _ = ticker.tick() => {}
+        // Sticky updates of other event types do not re-read.
+        loop {
+            tokio::select! {
+                changed = info.next() => if changed.is_none() { return },
+                () = flags.changed.notified() => {}
+                // Any sticky change re-reads; after `Lagged` the next read
+                // is the reconciliation with the live map.
+                update = sticky.recv(), if sticky_open => match update {
+                    Ok(update) => {
+                        let rtc = |t: &matrix_sdk::ruma::events::TimelineEventType| {
+                            t.to_string() == RTC_MEMBER_EVENT
+                        };
+                        let touched = update
+                            .added
+                            .iter()
+                            .chain(&update.updated)
+                            .any(|e| rtc(&e.key.event_type))
+                            || update.removed.iter().any(|r| rtc(&r.key.event_type));
+                        if !touched {
+                            continue;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => sticky_open = false,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                },
+                _ = ticker.tick() => {}
+            }
+            break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_slot_is_believed_for_long_and_forgets_what_was_known() {
+        let known = serde_json::json!({ "status": "closed" });
+        let (slot, ttl) = settle_slot(Some(&known), SlotFetch::NotFound);
+        assert_eq!(slot, None);
+        assert!(ttl >= SLOT_FETCH_TTL * 3);
+    }
+
+    #[test]
+    fn a_failed_fetch_keeps_the_last_known_slot() {
+        let known = serde_json::json!({ "status": "closed" });
+        let (slot, ttl) = settle_slot(Some(&known), SlotFetch::Failed);
+        assert_eq!(slot, Some(known));
+        assert!(ttl > SLOT_FETCH_TTL, "a failing server is not hammered");
+        assert_eq!(settle_slot(None, SlotFetch::Failed).0, None);
+    }
+
+    #[test]
+    fn a_fetched_slot_replaces_the_known_one() {
+        let new = serde_json::json!({ "status": "open" });
+        let old = serde_json::json!({ "status": "closed" });
+        let (slot, ttl) = settle_slot(Some(&old), SlotFetch::Found(new.clone()));
+        assert_eq!(slot, Some(new));
+        assert_eq!(ttl, SLOT_FETCH_TTL);
     }
 }

@@ -183,6 +183,9 @@ jobs:
       # debug cores at once; a timeout only ends a wait that has failed, so it
       # costs a passing run nothing. Read when the tests are built.
       TWICECAT_TEST_TIMEOUT_SECS: 90
+      # The multi-SFU call tests use the second call service on loopback
+      # (also set by .cargo/config.toml): refused otherwise.
+      TWICECAT_DEV_ALLOW_LOCAL_SFU: 1
     strategy:
       fail-fast: false
       matrix:

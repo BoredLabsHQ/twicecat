@@ -32,7 +32,7 @@ TIMELINE="twicecat-app:bridge twicecat-core:timeline twicecat-core:timeline_acti
 # Accounts, rooms, media and notifications.
 MATRIX="twicecat-core:login twicecat-core:oauth twicecat-core:log_hygiene twicecat-core:rooms twicecat-core:room_list twicecat-core:media twicecat-core:avatars twicecat-core:notifications"
 E2EE="twicecat-core:e2ee_devices twicecat-core:e2ee_identity twicecat-core:e2ee_recovery twicecat-core:e2ee_rooms twicecat-core:e2ee_verification"
-CALLS="twicecat-core:call_signalling twicecat-core:call_ringing twicecat-core:call_video twicecat-core:call_media twicecat-core:call_log_hygiene twicecat-core:rtc_stack twicecat-core:cli twicecat-app:calls"
+CALLS="twicecat-core:call_signalling twicecat-core:call_sticky twicecat-core:call_ringing twicecat-core:call_video twicecat-core:call_media twicecat-core:call_log_hygiene twicecat-core:rtc_stack twicecat-core:cli twicecat-app:calls"
 # Their ignored tests are all keyring/hardware_ ones (skipped) or none runs;
 # ui_gallery's one writes PNGs for review and needs no homeserver; call_camera's
 # need a PipeWire daemon and session manager, which the runners do not run (run

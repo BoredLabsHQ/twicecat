@@ -18,15 +18,15 @@ use futures_util::StreamExt as _;
 use matrix_sdk::event_handler::EventHandlerHandle;
 use matrix_sdk::ruma::OwnedRoomId;
 use matrix_sdk::ruma::events::room::encrypted::OriginalSyncRoomEncryptedEvent;
-use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncStateEvent, StateEventType};
+use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncStateEvent};
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::{Client, Room};
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use super::membership::CALL_MEMBER_EVENT;
-use super::ringing::{self, Callee, DECLINE_EVENT, NOTIFICATION_EVENT, SLOT_EVENT, SLOT_ID};
+use super::membership::{CALL_MEMBER_EVENT, RTC_MEMBER_EVENT};
+use super::ringing::{self, Callee, DECLINE_EVENT, NOTIFICATION_EVENT};
 use crate::api::{CoreEvent, RoomId, UserId};
 
 /// How often rings are checked for expiry and calls for stale memberships.
@@ -241,6 +241,7 @@ async fn on_event(
     match event.get("type").and_then(Value::as_str) {
         Some(NOTIFICATION_EVENT) => on_notification(room, event, own, state, events).await,
         Some(DECLINE_EVENT) => on_decline(room, event, own, state, events).await,
+        Some(RTC_MEMBER_EVENT) => on_members(room, own, state, events).await,
         _ => {}
     }
 }
@@ -417,16 +418,7 @@ async fn on_notification(
             return;
         }
     }
-    let slot = match room
-        .get_state_event(StateEventType::from(SLOT_EVENT), SLOT_ID)
-        .await
-    {
-        Ok(Some(matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Sync(raw))) => raw
-            .deserialize_as::<Value>()
-            .ok()
-            .and_then(|e| e.get("content").cloned()),
-        _ => None,
-    };
+    let slot = super::participants::slot_content(room).await;
     if !ringing::slot_open(slot.as_ref()) {
         tracing::debug!(room = %room.room_id(), user = own, "call notification for a closed slot");
         return;
@@ -596,6 +588,23 @@ async fn recheck(client: Client, own: String, state: State, events: mpsc::Sender
             st.handled.retain(|_, expires_ms| *expires_ms > now);
             (expired, st.counts.keys().cloned().collect())
         };
+        // Rooms with sticky members that no event told us of (sticky events
+        // arrive in the sync's own extension, not in the timeline).
+        // Each room's sticky memberships are kept up to date from the SDK's
+        // updates (expiry included), so this is a look at what is already
+        // parsed, not a read of the room's live events.
+        let mut rooms = rooms;
+        let joined = client.joined_rooms();
+        super::sticky::retain_rooms(
+            &own,
+            &joined.iter().map(|r| r.room_id().to_string()).collect(),
+        );
+        for room in joined {
+            let id = room.room_id().to_string();
+            if super::sticky::has_active(&room, now) && !rooms.contains(&id) {
+                rooms.push(id);
+            }
+        }
         for room_id in expired {
             let _ = events
                 .send(CoreEvent::RingingStopped {
@@ -603,14 +612,15 @@ async fn recheck(client: Client, own: String, state: State, events: mpsc::Sender
                 })
                 .await;
         }
-        for room_id in rooms {
-            let Ok(id) = matrix_sdk::ruma::OwnedRoomId::try_from(room_id.as_str()) else {
-                continue;
-            };
-            if let Some(room) = client.get_room(&id) {
-                on_members(&room, &own, &state, &events).await;
-            }
-        }
+        // Concurrently: one room's slow server must not hold up the others
+        // (nor the next tick's ring expiry for long).
+        let counts = rooms.iter().filter_map(|room_id| {
+            let id = matrix_sdk::ruma::OwnedRoomId::try_from(room_id.as_str()).ok()?;
+            let room = client.get_room(&id)?;
+            let (own, state, events) = (&own, &state, &events);
+            Some(async move { on_members(&room, own, state, events).await })
+        });
+        futures_util::future::join_all(counts).await;
     }
 }
 

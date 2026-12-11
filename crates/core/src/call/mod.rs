@@ -30,6 +30,7 @@ mod own_membership;
 mod participants;
 pub(crate) mod ringing;
 mod sfus;
+mod sticky;
 mod video;
 pub(crate) mod watcher;
 
@@ -72,6 +73,11 @@ use crate::api::{
     AudioSettings, CallIntent, CoreError, CoreEvent, EncoderBackend, LocalVideo, RemoteCleaning,
     RoomId, SoundSource, UserId, VideoKind, VideoQuality, VideoTrackId, VoiceCleaning,
 };
+
+/// Forgets the parsed sticky call memberships of `own`'s rooms (logout).
+pub(crate) fn forget_sticky_memberships(own: &str) {
+    sticky::forget_user(own);
+}
 
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
@@ -422,6 +428,10 @@ impl CallSession {
         session.tasks.push(tokio::spawn(
             videos.clone().report(room_id.clone(), events.clone()),
         ));
+        let allow_local = allow_local_sfu(
+            std::env::var(DEV_ALLOW_LOCAL_SFU).ok().as_deref(),
+            client.homeserver().as_str(),
+        );
         session.tasks.push(tokio::spawn(watch_participants(
             room,
             room_id.clone(),
@@ -434,6 +444,7 @@ impl CallSession {
                 service: service_url.clone(),
                 expected: expected_tx,
                 recipients,
+                allow_local,
                 gone: own_gone,
             },
         )));
@@ -444,6 +455,7 @@ impl CallSession {
                 own_service: service_url,
                 shared,
                 remotes,
+                allow_local,
             },
             own_expected,
             expected_rx,
@@ -615,6 +627,34 @@ impl CallSession {
     }
 }
 
+/// The developer setting that lets other members' call services on loopback
+/// be used (the local development stack runs two of them). Off otherwise:
+/// inferring it from a loopback homeserver would also enable it for users
+/// behind a local proxy or tunnel, and let any call member make us send our
+/// OpenID token to a service on this machine.
+const DEV_ALLOW_LOCAL_SFU: &str = "TWICECAT_DEV_ALLOW_LOCAL_SFU";
+
+/// The setting's value `1` turns it on, and only against a homeserver on
+/// loopback (the local stack): `cargo run` sets it for every run, and
+/// against a real homeserver it would let any call member make us send
+/// requests to this machine. Anything else, or none, is off. The host is
+/// parsed, not matched as text: `127.0.0.1.evil.example` is a name.
+fn allow_local_sfu(value: Option<&str>, homeserver: &str) -> bool {
+    value == Some("1") && homeserver_is_loopback(homeserver)
+}
+
+fn homeserver_is_loopback(homeserver: &str) -> bool {
+    let Ok(url) = url::Url::parse(homeserver) else {
+        return false;
+    };
+    match url.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -633,5 +673,33 @@ mod tests {
         assert_eq!(started.elapsed(), CALL_STEP_LIMIT);
         // A step that answers in time keeps its result.
         assert_eq!(bounded("x", async { Ok(7) }).await, Ok(7));
+    }
+
+    #[test]
+    fn loopback_services_of_other_members_need_the_explicit_dev_flag() {
+        let local = "http://127.0.0.1:8008";
+        assert!(!allow_local_sfu(None, local));
+        assert!(!allow_local_sfu(Some(""), local));
+        assert!(!allow_local_sfu(Some("0"), local));
+        assert!(!allow_local_sfu(Some("true"), local));
+        assert!(allow_local_sfu(Some("1"), local));
+        assert!(allow_local_sfu(Some("1"), "http://localhost:8008/"));
+        assert!(allow_local_sfu(Some("1"), "http://[::1]:8008"));
+    }
+
+    #[test]
+    fn the_dev_flag_needs_a_loopback_homeserver_too() {
+        for remote in [
+            "https://matrix.example.org",
+            "https://127.0.0.1.evil.example",
+            "http://localhost.evil.example",
+            "https://evil.example/127.0.0.1",
+            "https://127.0.0.1@evil.example",
+            "http://10.0.0.5:8008",
+            "not a url",
+            "",
+        ] {
+            assert!(!allow_local_sfu(Some("1"), remote), "{remote}");
+        }
     }
 }
