@@ -41,3 +41,13 @@ Task 4: complete (bfbc03a..c5c7430, gate ok, security PASS, review PASS, evidenc
   - Review: the shared Arc<StdMutex<String>> member ID in Format::Sticky deserves a comment; the `capabilities` field js-sdk can add to `application` is omitted.
   - Evidence: the mutation check was not re-run; the Matrix2-without-server-support fallback is covered by unit tests only (the local server supports sticky events).
 Task 5: started
+Task 5: complete (c39dd5c..c1f2d82, gate ok, security PASS, review PASS, evidence PROVEN)
+  evidence: docs/plans/matrix2-rtc-mode.evidence/task-5.md
+  notes:
+  - Covers the Task 4 open item: Matrix2 sticky sending in an encrypted room (mixed-mode encrypted test; keyless listener gets noise, Gcm).
+  - Security Low / review: after our own sticky rejoin, our key isn't re-sent under the new member_id. The review found js-sdk peers keep decrypting (LiveKit identity user:device unchanged; applied keys are kept until the session ends). Optional hardening: re-send the current key to all when our member_id changes.
+  - Not covered end to end: stable key from a Matrix2 sender to a Matrix2 recipient (unit tests only); Task 9 human check (encrypted call with Element Call in Matrix 2.0 mode, both directions).
+  - Info: keys are accepted without a matching membership (bound to the sender's own user:device, so harmless; js-sdk holds them back); our legacy content lacks the newer media_key/member_id fields js-sdk also sends (compatible via fallback).
+  - Review: the integration test's doc comment says alice's m.rtc.encryption_key reaches carol, but carol is a state member and gets the legacy event; fix the comment. Add a comment that a missing sender_device skips the device check in parse_key (unchanged behaviour).
+  - Evidence: Olm AllDevices and the key target sender:claimed_device_id are shown end to end (audio decrypts) only.
+Task 6: started
