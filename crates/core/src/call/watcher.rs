@@ -10,7 +10,7 @@
 //! can be handled before the caller's membership reaches our store; it waits
 //! (until it expires) for the membership, and rings then.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -40,6 +40,16 @@ const ENCRYPTED_EVENT: &str = "m.room.encrypted";
 /// (history in rooms whose keys this device never had) are not held at all.
 const HELD_MAX: usize = 64;
 const HELD_FOR_MS: u64 = ringing::MAX_LIFETIME_MS;
+/// How many handled notifications and declines are remembered.
+const HANDLED_MAX: usize = 1024;
+
+/// A notification being or already handled.
+struct Handled {
+    expires_ms: u64,
+    /// It rang, is waiting to ring, or found us in the call: eviction keeps
+    /// it, or a re-delivery would ring again.
+    keep: bool,
+}
 
 struct Ring {
     event_id: String,
@@ -77,7 +87,16 @@ struct WatchState {
     /// starts over (after a restart or an expired position) sends each
     /// room's latest events again, and a ring answered or declined must not
     /// come back.
-    handled: HashMap<String, u64>,
+    handled: HashMap<String, Handled>,
+    /// Notifications we declined on any device, by event ID, until they
+    /// expire: a decline that arrived before its notification (a gappy sync
+    /// brings the notification through the sticky map later) has nothing to
+    /// stop then, so the notification must not ring when it comes.
+    own_declined: HashMap<String, u64>,
+    /// Who declined our notification in each room (told once each, while
+    /// that notification stands: a sticky decline stays live for up to an
+    /// hour and is read again by every rescan).
+    declined: HashMap<String, HashSet<String>>,
     /// Devices in each room's call, as last reported.
     counts: HashMap<String, u32>,
     /// Our own notifications, by room, to tell their declines.
@@ -99,6 +118,127 @@ impl WatchState {
             *now = loud;
             changed
         });
+    }
+
+    /// Notes that `event_id` is being handled until `expires_ms`; `false` if
+    /// it already was. The set is capped at [`HANDLED_MAX`]: when full, the
+    /// entry that expires soonest makes room, entries marked by
+    /// [`WatchState::keep_handled`] last (a flood of events cannot grow the
+    /// set, nor push out a ring that is current or was answered).
+    fn mark_handled(&mut self, event_id: &str, expires_ms: u64) -> bool {
+        if self.handled.contains_key(event_id) {
+            return false;
+        }
+        if self.handled.len() >= HANDLED_MAX {
+            let soonest = self
+                .handled
+                .iter()
+                .min_by_key(|(_, h)| (h.keep, h.expires_ms))
+                .map(|(id, _)| id.clone());
+            if let Some(id) = soonest {
+                self.handled.remove(&id);
+            }
+        }
+        self.handled.insert(
+            event_id.to_owned(),
+            Handled {
+                expires_ms,
+                keep: false,
+            },
+        );
+        true
+    }
+
+    /// Makes eviction spare `event_id` (a ring, answered or not).
+    fn keep_handled(&mut self, event_id: &str) {
+        if let Some(h) = self.handled.get_mut(event_id) {
+            h.keep = true;
+        }
+    }
+
+    /// Remembers that we declined notification `target`, until
+    /// `expires_ms`; capped like `handled`.
+    fn note_own_decline(&mut self, target: &str, expires_ms: u64) {
+        if !self.own_declined.contains_key(target) && self.own_declined.len() >= HANDLED_MAX {
+            let soonest = self
+                .own_declined
+                .iter()
+                .min_by_key(|(_, expires)| **expires)
+                .map(|(id, _)| id.clone());
+            if let Some(id) = soonest {
+                self.own_declined.remove(&id);
+            }
+        }
+        self.own_declined.insert(target.to_owned(), expires_ms);
+    }
+
+    /// Whether we declined notification `event_id`.
+    fn has_declined(&self, event_id: &str) -> bool {
+        self.own_declined.contains_key(event_id)
+    }
+
+    /// Records our decline of `target` (made on another device): remembered
+    /// for the notification's life, whether it rings yet or not. Returns
+    /// whether it was the room's ring, now removed.
+    fn own_decline(&mut self, room_id: &str, target: &str) -> bool {
+        let ring = self.rings.get(room_id).filter(|r| r.event_id == target);
+        let expires = ring.map_or(now_ms().saturating_add(ringing::MAX_LIFETIME_MS), |r| {
+            r.expires_ms
+        });
+        let ours = ring.is_some();
+        self.note_own_decline(target, expires);
+        if self
+            .waiting
+            .get(room_id)
+            .is_some_and(|w| w.event_id == target)
+        {
+            self.waiting.remove(room_id);
+        }
+        if ours {
+            self.remove_ring(room_id);
+        }
+        ours
+    }
+
+    /// Takes the room's waiting notification once its sender is in the call
+    /// (`caller_in`; not for someone else's call), or when we joined. It is
+    /// returned to ring unless we joined meanwhile, it expired or we
+    /// declined it.
+    fn take_waiting(
+        &mut self,
+        room_id: &str,
+        joined: bool,
+        caller_in: impl Fn(&Waiting) -> bool,
+    ) -> Option<Waiting> {
+        let settled = joined || self.waiting.get(room_id).is_some_and(caller_in);
+        let waiting = settled.then(|| self.waiting.remove(room_id)).flatten()?;
+        (!joined && waiting.incoming.expires_ms > now_ms() && !self.has_declined(&waiting.event_id))
+            .then_some(waiting)
+    }
+
+    /// Sets the notification we sent in `room_id`; another one (or none)
+    /// forgets who declined the old one.
+    fn set_sent(&mut self, room_id: &str, event_id: Option<String>) {
+        match event_id {
+            Some(id) => {
+                if self.sent.get(room_id) != Some(&id) {
+                    self.declined.remove(room_id);
+                    self.sent.insert(room_id.to_owned(), id);
+                }
+            }
+            None => {
+                self.declined.remove(room_id);
+                self.sent.remove(room_id);
+            }
+        }
+    }
+
+    /// Whether `user`'s decline of our notification in `room_id` is news
+    /// (not told before). Bounded per room: past [`HANDLED_MAX`] declines
+    /// the rest are not told.
+    fn first_decline(&mut self, room_id: &str, user: &str) -> bool {
+        let seen = self.declined.entry(room_id.to_owned()).or_default();
+        seen.len() < HANDLED_MAX && seen.insert(user.to_owned())
     }
 
     /// Silences the rings sounding now (`SilenceRinging`).
@@ -204,10 +344,7 @@ impl CallWatch {
     /// (`None` when the call ends).
     pub(crate) fn set_sent(&self, room_id: &RoomId, event_id: Option<String>) {
         let mut st = self.state.lock().expect("call watch lock");
-        match event_id {
-            Some(id) => st.sent.insert(room_id.as_str().to_owned(), id),
-            None => st.sent.remove(room_id.as_str()),
-        };
+        st.set_sent(room_id.as_str(), event_id);
     }
 
     pub(crate) async fn stop(self) {
@@ -409,16 +546,19 @@ async fn on_notification(
     };
     {
         let mut st = state.lock().expect("call watch lock");
-        if st
-            .handled
-            .insert(event_id.to_owned(), incoming.expires_ms)
-            .is_some()
-        {
+        if st.has_declined(event_id) {
+            tracing::debug!(room = %room.room_id(), user = own, "call notification declined on another device");
+            return;
+        }
+        if !st.mark_handled(event_id, incoming.expires_ms) {
             tracing::debug!(room = %room.room_id(), user = own, "call notification already handled");
             return;
         }
     }
-    let slot = super::participants::slot_content(room).await;
+    // The same slot the sticky memberships are judged by: the store's, or
+    // else the server's (sliding sync never delivers it), cached and shared,
+    // so a flood of notifications asks the server once, not per event.
+    let slot = super::participants::slot_for_call(room).await;
     if !ringing::slot_open(slot.as_ref()) {
         tracing::debug!(room = %room.room_id(), user = own, "call notification for a closed slot");
         return;
@@ -432,6 +572,10 @@ async fn on_notification(
     let active = super::active_memberships(room).await;
     if active.iter().any(|m| m.user_id == own) {
         // We are already in the call (on any device).
+        state
+            .lock()
+            .expect("call watch lock")
+            .keep_handled(event_id);
         return;
     }
     if active.is_empty() {
@@ -439,6 +583,7 @@ async fn on_notification(
         // our store: `on_members` rings when it does.
         tracing::debug!(room = %room_id, user = own, "call notification waits for the call's membership");
         let mut st = state.lock().expect("call watch lock");
+        st.keep_handled(event_id);
         st.waiting.insert(room_id.to_owned(), waiting);
         return;
     }
@@ -456,6 +601,7 @@ async fn ring(
     tracing::debug!(room = %room_id, user = own, "call notification rings");
     {
         let mut st = state.lock().expect("call watch lock");
+        st.keep_handled(&waiting.event_id);
         st.rings.insert(
             room_id.to_owned(),
             Ring {
@@ -497,20 +643,19 @@ async fn on_decline(
         let mut st = state.lock().expect("call watch lock");
         if sender == own {
             // Declined on another of our devices.
-            let ours = st.rings.get(room_id).is_some_and(|r| r.event_id == target);
-            if ours {
-                st.remove_ring(room_id);
-            }
+            let ours = st.own_decline(room_id, target);
             ours.then(|| CoreEvent::RingingStopped {
                 room_id: RoomId::from(room_id),
             })
-        } else {
-            (st.sent.get(room_id).map(String::as_str) == Some(target)).then(|| {
-                CoreEvent::CallDeclined {
-                    room_id: RoomId::from(room_id),
-                    user_id: UserId::from(sender),
-                }
+        } else if st.sent.get(room_id).map(String::as_str) == Some(target)
+            && st.first_decline(room_id, sender)
+        {
+            Some(CoreEvent::CallDeclined {
+                room_id: RoomId::from(room_id),
+                user_id: UserId::from(sender),
             })
+        } else {
+            None
         }
     };
     if let Some(out) = out {
@@ -533,14 +678,9 @@ async fn on_members(room: &Room, own: &str, state: &State, events: &mpsc::Sender
             st.counts.remove(room_id);
         }
         let ring_stopped = stop_ring && st.remove_ring(room_id).is_some();
-        // A waiting notification rings once its sender is in the call (not
-        // for someone else's call), unless we joined meanwhile.
-        let caller_in = |w: &Waiting| active.iter().any(|m| m.user_id == w.caller);
-        let settled = joined || st.waiting.get(room_id).is_some_and(caller_in);
-        let now_ringing = settled
-            .then(|| st.waiting.remove(room_id))
-            .flatten()
-            .filter(|w| !joined && w.incoming.expires_ms > now_ms());
+        let now_ringing = st.take_waiting(room_id, joined, |w| {
+            active.iter().any(|m| m.user_id == w.caller)
+        });
         (previous != count, ring_stopped, now_ringing)
     };
     if count_changed {
@@ -585,7 +725,8 @@ async fn recheck(client: Client, own: String, state: State, events: mpsc::Sender
             st.held
                 .retain(|h| now.saturating_sub(h.held_at_ms) < HELD_FOR_MS);
             st.waiting.retain(|_, w| w.incoming.expires_ms > now);
-            st.handled.retain(|_, expires_ms| *expires_ms > now);
+            st.handled.retain(|_, h| h.expires_ms > now);
+            st.own_declined.retain(|_, expires_ms| *expires_ms > now);
             (expired, st.counts.keys().cloned().collect())
         };
         // Rooms with sticky members that no event told us of (sticky events
@@ -599,9 +740,9 @@ async fn recheck(client: Client, own: String, state: State, events: mpsc::Sender
             &own,
             &joined.iter().map(|r| r.room_id().to_string()).collect(),
         );
-        for room in joined {
+        for room in &joined {
             let id = room.room_id().to_string();
-            if super::sticky::has_active(&room, now) && !rooms.contains(&id) {
+            if super::sticky::has_active(room, now) && !rooms.contains(&id) {
                 rooms.push(id);
             }
         }
@@ -612,6 +753,22 @@ async fn recheck(client: Client, own: String, state: State, events: mpsc::Sender
                 })
                 .await;
         }
+        // Notifications and declines that came in the sticky extension only.
+        let inboxes = joined.iter().map(|room| {
+            let (own, state, events) = (&own, &state, &events);
+            async move {
+                let sent = state
+                    .lock()
+                    .expect("call watch lock")
+                    .sent
+                    .get(room.room_id().as_str())
+                    .cloned();
+                for event in super::sticky_calls::take(room, sent.as_deref()) {
+                    on_event(room, &event, own, state, events).await;
+                }
+            }
+        });
+        futures_util::future::join_all(inboxes).await;
         // Concurrently: one room's slow server must not hold up the others
         // (nor the next tick's ring expiry for long).
         let counts = rooms.iter().filter_map(|room_id| {
@@ -642,6 +799,45 @@ mod tests {
         st.sync_loud();
     }
 
+    fn waiting(event_id: &str) -> Waiting {
+        Waiting {
+            event_id: event_id.into(),
+            caller: "@bob:x".into(),
+            incoming: ringing::Incoming {
+                ring: true,
+                expires_ms: u64::MAX,
+                intent: crate::api::CallIntent::Audio,
+            },
+        }
+    }
+
+    #[test]
+    fn a_waiting_ring_declined_on_another_device_does_not_ring() {
+        let mut st = WatchState::default();
+        st.waiting.insert("!r:x".into(), waiting("$n"));
+        assert!(!st.own_decline("!r:x", "$n"), "it was not ringing yet");
+        assert!(st.take_waiting("!r:x", false, |_| true).is_none());
+        assert!(st.waiting.is_empty());
+    }
+
+    #[test]
+    fn a_decline_of_another_notification_leaves_the_waiting_one() {
+        let mut st = WatchState::default();
+        st.waiting.insert("!r:x".into(), waiting("$n"));
+        st.own_decline("!r:x", "$old");
+        let w = st.take_waiting("!r:x", false, |_| true);
+        assert_eq!(w.map(|w| w.event_id), Some("$n".into()));
+    }
+
+    #[test]
+    fn a_waiting_ring_declined_after_being_parked_does_not_ring_even_if_kept() {
+        // The decline arrived before the notification was parked.
+        let mut st = WatchState::default();
+        st.own_decline("!r:x", "$n");
+        st.waiting.insert("!r:x".into(), waiting("$n"));
+        assert!(st.take_waiting("!r:x", false, |_| true).is_none());
+    }
+
     #[test]
     fn only_a_loud_ring_sounds() {
         let mut st = WatchState::default();
@@ -670,6 +866,72 @@ mod tests {
         assert!(*rx.borrow_and_update(), "a new ring sounds");
         st.silence();
         assert!(!*rx.borrow_and_update());
+    }
+
+    #[test]
+    fn an_event_is_handled_once() {
+        let mut st = WatchState::default();
+        assert!(st.mark_handled("$a", 10));
+        assert!(!st.mark_handled("$a", 10));
+        assert!(st.mark_handled("$b", 10));
+    }
+
+    #[test]
+    fn a_flood_of_events_cannot_grow_the_handled_set_for_ever() {
+        let mut st = WatchState::default();
+        for i in 0..(HANDLED_MAX as u64 * 3) {
+            assert!(st.mark_handled(&format!("$e{i}"), 1_000 + i));
+            assert!(st.handled.len() <= HANDLED_MAX);
+        }
+        // The ones that expire last are kept, the soonest go.
+        let newest = format!("$e{}", HANDLED_MAX * 3 - 1);
+        assert!(!st.mark_handled(&newest, 1));
+        assert!(st.mark_handled("$e0", 1_000));
+    }
+
+    #[test]
+    fn eviction_cannot_re_ring_an_answered_ring() {
+        let mut st = WatchState::default();
+        // The ring expires soonest of all, and is answered.
+        assert!(st.mark_handled("$ring", 1));
+        st.keep_handled("$ring");
+        for i in 0..(HANDLED_MAX as u64 * 3) {
+            st.mark_handled(&format!("$e{i}"), 1_000 + i);
+            assert!(st.handled.len() <= HANDLED_MAX);
+        }
+        assert!(
+            !st.mark_handled("$ring", 1),
+            "still handled: no second ring"
+        );
+    }
+
+    #[test]
+    fn our_own_decline_is_remembered_until_the_notification_expires() {
+        let mut st = WatchState::default();
+        assert!(!st.has_declined("$n"));
+        st.note_own_decline("$n", 500);
+        assert!(st.has_declined("$n"));
+        for i in 0..(HANDLED_MAX as u64 * 3) {
+            st.note_own_decline(&format!("$d{i}"), 1_000 + i);
+            assert!(st.own_declined.len() <= HANDLED_MAX);
+        }
+        st.own_declined.retain(|_, expires| *expires > 2_000);
+        assert!(!st.has_declined("$n"));
+    }
+
+    #[test]
+    fn a_long_lived_decline_tells_once_while_our_notification_stands() {
+        let mut st = WatchState::default();
+        st.set_sent("!r:x", Some("$n".into()));
+        assert!(st.first_decline("!r:x", "@bob:x"));
+        assert!(!st.first_decline("!r:x", "@bob:x"), "a rescan: not again");
+        assert!(st.first_decline("!r:x", "@carol:x"));
+        st.set_sent("!r:x", Some("$n".into()));
+        assert!(!st.first_decline("!r:x", "@bob:x"), "same notification");
+        st.set_sent("!r:x", Some("$n2".into()));
+        assert!(st.first_decline("!r:x", "@bob:x"), "a new notification");
+        st.set_sent("!r:x", None);
+        assert!(st.declined.is_empty());
     }
 
     #[test]

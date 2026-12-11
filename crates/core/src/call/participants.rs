@@ -56,7 +56,7 @@ async fn read_memberships(room: &Room) -> Vec<Membership> {
 }
 
 /// The content of the room call's slot state event, if there is one.
-pub(crate) async fn slot_content(room: &Room) -> Option<Value> {
+async fn slot_content(room: &Room) -> Option<Value> {
     match room
         .get_state_event(StateEventType::from(SLOT_EVENT), SLOT_ID)
         .await
@@ -209,10 +209,11 @@ async fn fetch_slot(room: &Room) -> Option<Value> {
     }
 }
 
-/// The slot the sticky memberships are judged by. Sliding sync does not
-/// deliver `org.matrix.msc4143.rtc.slot` (it is not in the SDK's fixed
-/// `required_state`), so when the store has none, the server is asked.
-async fn slot_for_sticky(room: &Room) -> Option<Value> {
+/// The slot the sticky memberships and the rings are judged by. Sliding
+/// sync does not deliver `org.matrix.msc4143.rtc.slot` (it is not in the
+/// SDK's fixed `required_state`), so when the store has none, the server is
+/// asked (cached, single flight: see [`fetch_slot`]).
+pub(crate) async fn slot_for_call(room: &Room) -> Option<Value> {
     match slot_content(room).await {
         Some(slot) => Some(slot),
         None => fetch_slot(room).await,
@@ -248,7 +249,7 @@ pub(crate) async fn active_memberships(room: &Room) -> Vec<Membership> {
     if sticky.is_empty() {
         return membership::merge_memberships(state, sticky, None, |_| true);
     }
-    let slot = slot_for_sticky(room).await;
+    let slot = slot_for_call(room).await;
     let mut joined = std::collections::BTreeSet::new();
     for m in &sticky {
         if !joined.contains(&m.user_id) && not_known_gone(room, &m.user_id).await {

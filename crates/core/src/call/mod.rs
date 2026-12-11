@@ -31,6 +31,7 @@ mod participants;
 pub(crate) mod ringing;
 mod sfus;
 mod sticky;
+mod sticky_calls;
 mod video;
 pub(crate) mod watcher;
 
@@ -180,10 +181,21 @@ async fn send_notification(
 ) -> Option<String> {
     let ring = room.is_direct().await.unwrap_or(false);
     let content = ringing::notification_content(membership_event, ring, now_ms(), intent);
-    let sent = tokio::time::timeout(
-        CALL_STEP_LIMIT,
-        room.send_raw(ringing::NOTIFICATION_EVENT, content),
-    )
+    let sent = tokio::time::timeout(CALL_STEP_LIMIT, async {
+        // Sticky where the server supports it (as js-sdk): a device that
+        // syncs late still gets it. Not knowing counts as not supported.
+        let sticky = room
+            .client()
+            .supports_sticky_events()
+            .await
+            .unwrap_or(false);
+        let send = room.send_raw(ringing::NOTIFICATION_EVENT, content);
+        if sticky {
+            send.with_sticky_duration(ringing::sticky_duration()).await
+        } else {
+            send.await
+        }
+    })
     .await;
     match sent {
         Ok(Ok(sent)) => Some(sent.response.event_id.to_string()),
