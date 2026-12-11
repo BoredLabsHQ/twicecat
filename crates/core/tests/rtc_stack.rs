@@ -155,3 +155,57 @@ async fn delayed_state_event_is_sent_by_the_server() {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
+
+#[tokio::test]
+#[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+async fn homeserver_advertises_sticky_events() {
+    let env = TestEnv::load();
+    let body = matrix_sdk::reqwest::Client::new()
+        .get(format!("{}/_matrix/client/versions", env.homeserver_url()))
+        .send()
+        .await
+        .expect("reach the homeserver")
+        .text()
+        .await
+        .expect("read /versions");
+    let versions: serde_json::Value = serde_json::from_str(&body).expect("/versions is JSON");
+    assert_eq!(
+        versions["unstable_features"]["org.matrix.msc4354"],
+        json!(true),
+        "the homeserver must advertise MSC4354 (dev/synapse/start.sh)"
+    );
+    let alice = raw_login(1).await;
+    assert!(
+        alice
+            .supports_sticky_events()
+            .await
+            .expect("read the server features"),
+        "supports_sticky_events"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+async fn sticky_delayed_event_can_be_restarted() {
+    use matrix_sdk::ruma::api::client::delayed_events::update_delayed_event::UpdateAction;
+
+    let alice = raw_login(1).await;
+    let room_id = create_room(&alice, &unique_room_name(), None).await;
+    let room = alice.get_room(&room_id).expect("the room we created");
+    let content = Raw::new(&json!({ "sticky": "delayed" }))
+        .expect("serialise content")
+        .cast_unchecked();
+
+    let reply = room
+        .send_raw("io.github.ga_lep.twicecat.test", content)
+        .with_sticky_duration(Duration::from_secs(60))
+        .into_delayed(Duration::from_secs(18))
+        .await
+        .expect("schedule a sticky delayed event");
+    assert!(!reply.delay_id.is_empty());
+
+    alice
+        .update_delayed_event(reply.delay_id, UpdateAction::Restart, None)
+        .await
+        .expect("restart the delayed event");
+}
