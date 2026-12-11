@@ -17,3 +17,16 @@ Task 2: complete (1249503..a2e6dfd, gate ok, security PASS, review PASS, evidenc
   - Info: the existing-volume sed needs GNU sed (the Synapse Debian image has it); a volume with no `experimental_features:` header gets no flag silently (the new test would catch it).
   - Dev quirk (not this diff): restarting synapse alone or together with livekit/lk-jwt breaks their shared netns; use `up -d --force-recreate --wait`. A fresh volume needs scripts/create-test-users.sh.
 Task 3: started
+Task 3: complete (cd36789..8994104, gate ok, security PASS, review PASS, evidence PROVEN)
+  evidence: docs/plans/matrix2-rtc-mode.evidence/task-3.md
+  notes:
+  - Five security audit rounds, four fix rounds folded into 8994104. The user chose to fix rounds 3 and 4. Fixed: per-sender (8) and remote-SFU (8, one new per sender) caps; remote service URL rule (no private/loopback, no query/fragment/userinfo, no redirects, reply LiveKit URL checked, 64 KiB reply cap); loopback only with TWICECAT_DEV_ALLOW_LOCAL_SFU=1 AND a loopback homeserver; sticky tracker (call/sticky.rs) instead of cloning live() per tick; slot fetch single-flight, only M_NOT_FOUND = no slot, cache per own user; device_id/member.id validation; ParticipantId = user:device (approved deviation from the plan's "UUID is the ParticipantId"); per-SFU video gating like audio; trackers cleared on logout.
+  - Accepted, left on purpose: slot check fails open on an error with nothing known before (15 s retry); DNS names resolving to private addresses; several accounts can each take one SFU slot; a Lagged rescan clones all live events once.
+  - Security Low (round 5): the tracker orders by local expires_at, not the SDK's rank (ots + duration, event ID), so a skewed/out-of-order update can leave a ghost (up to ~1 h) or hide a re-join; fix: rescan on a rejected update, or store (order_ts, event_id).
+  - Security Low: a ghost can survive the post-Lagged rescan (live() has no tombstones); fix: rescan from unexpired() or the same rescan-on-rejection.
+  - Security Low: the SessionChange::UnknownToken path (engine/mod.rs ~3240) doesn't call forget_sticky_memberships.
+  - Info: future-dated origin_server_ts ranks first under the 256 cap; own_livekit_service fails rather than trying the next transport if the first is refused; every joined room holds a broadcast receiver.
+  - Review: the merge_memberships comment says the per-sender cap keeps the longest-valid, but it sorts by joined_ms (the tracker cut uses expires_at); parse_rtc signature differs from the plan (takes &RtcEvent); has_active ignores slot/joined filters (re-count every 2 s, cheap); membership.rs +850 lines, consider a remote-address module; is_rtc allocates per event; the tracker refresh closure has no unit test (integration only).
+  - Evidence: the mutation check was quoted from PROGRESS.md, not re-run; the Lagged and 2 s recheck wake-ups are not forced from outside.
+  - Dev flag: `.cargo/config.toml` sets TWICECAT_DEV_ALLOW_LOCAL_SFU=1 for cargo run/test; it is only effective with a loopback homeserver.
+Task 4: started
