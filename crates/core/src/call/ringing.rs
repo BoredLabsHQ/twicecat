@@ -1,20 +1,32 @@
 //! Ringing (MSC4075 call notifications, MSC4310 declines) in matrix-js-sdk
-//! v43's format, as Element Call 0.26.1 sends them:
+//! v43's format, as Element Call sends them:
 //!
 //! - the first member to join sends `org.matrix.msc4075.rtc.notification`
 //!   (`ring` in a DM, `notification` elsewhere), mentioning the room and
-//!   referencing its membership event, valid for 90 s;
+//!   referencing its membership event (a state or a sticky one), valid for
+//!   90 s. Where the server supports sticky events (MSC4354) it is sent as
+//!   a sticky event for its lifetime and 20 s, as js-sdk does; otherwise as
+//!   a regular event;
 //! - a callee declines with `org.matrix.msc4310.rtc.decline`, referencing
-//!   the notification.
+//!   the notification. Ours is a regular event, never sticky (a decision of
+//!   the Matrix 2.0 plan); declines from other clients may be sticky, keyed
+//!   by the notification's event ID, and are read.
 //!
 //! Receiving follows js-sdk's `parseCallNotificationContent` rules: not our
 //! own, not expired, mentioning us (or the room, if the sender may notify
-//! it), and we are not already in the call. One difference: js-sdk also
-//! requires an open `org.matrix.msc4143.rtc.slot` state event, which
-//! Element Call 0.26.1 never creates for `m.call.member` calls, so a missing
-//! slot event counts as open here (a closed one still stops the ring).
-//! Sticky events (MSC4354) are not used: notifications go out as regular
-//! events, js-sdk's fallback.
+//! it), and we are not already in the call. Notifications and declines come
+//! from the timeline and from the room's sticky map (those that only the
+//! sync's sticky extension carries), each handled once.
+//!
+//! One difference from js-sdk: it requires an open
+//! `org.matrix.msc4143.rtc.slot` state event, which Element Call never
+//! creates (nor do we), so a missing slot counts as open here. A closed one
+//! (`status` not `open`, or another application than `m.call`) stops the
+//! ring, and hides the sticky members of the call. Sliding sync never
+//! delivers the slot event, so it is the one the participants use: the
+//! store's, or else the server's, cached and shared (`slot_for_call`).
+
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -30,11 +42,13 @@ pub(crate) const SLOT_EVENT: &str = "org.matrix.msc4143.rtc.slot";
 pub(crate) const SLOT_ID: &str = "m.call#ROOM";
 /// How long our notification rings (js-sdk `notificationLifetimeMs`).
 const LIFETIME_MS: u64 = 90_000;
+/// How much longer than its lifetime a sticky notification is kept.
+const STICKY_EXTRA_MS: u64 = 20_000;
 /// The longest lifetime a receiver honours (MSC4075).
 pub(crate) const MAX_LIFETIME_MS: u64 = 120_000;
 /// How far `sender_ts` may be ahead of the server's timestamp before the
 /// server's counts instead.
-const MAX_SENDER_TS_AHEAD_MS: u64 = 20_000;
+pub(super) const MAX_SENDER_TS_AHEAD_MS: u64 = 20_000;
 
 /// Our notification for a call we started, referencing our membership.
 pub(crate) fn notification_content(
@@ -177,13 +191,33 @@ pub(crate) fn slot_open(content: Option<&Value>) -> bool {
             == Some("m.call")
 }
 
-/// The notification a decline answers, if it is one.
+/// How long our notification stays sticky: its lifetime and 20 s more
+/// (js-sdk `sendCallNotify`), so a device that syncs late still gets it.
+pub(crate) fn sticky_duration() -> Duration {
+    Duration::from_millis(LIFETIME_MS + STICKY_EXTRA_MS)
+}
+
+/// The notification a decline answers, if it is one: the `m.reference`
+/// relation's target, or else the decline's sticky key (a sticky decline is
+/// keyed by the notification's event ID, which is how js-sdk looks it up).
+/// A decline withdrawn as a sticky event (its key alone) answers nothing.
 pub(crate) fn declined_notification(content: &Value) -> Option<&str> {
-    let relation = content.get("m.relates_to")?;
-    if relation.get("rel_type")?.as_str()? != "m.reference" {
+    let related = content.get("m.relates_to").and_then(|relation| {
+        (relation.get("rel_type")?.as_str()? == "m.reference")
+            .then(|| relation.get("event_id")?.as_str())
+            .flatten()
+    });
+    if related.is_some() {
+        return related;
+    }
+    let object = content.as_object()?;
+    let keys = ["msc4354_sticky_key", "sticky_key"];
+    if object.keys().all(|k| keys.contains(&k.as_str())) {
         return None;
     }
-    relation.get("event_id")?.as_str()
+    keys.iter()
+        .find_map(|k| object.get(*k)?.as_str())
+        .filter(|key| key.starts_with('$'))
 }
 
 #[cfg(test)]
@@ -315,6 +349,41 @@ mod tests {
     }
 
     #[test]
+    fn a_sticky_notification_outlives_its_ring_by_20_seconds() {
+        assert_eq!(sticky_duration(), std::time::Duration::from_millis(110_000));
+    }
+
+    #[test]
+    fn a_decline_names_its_notification_by_relation_or_by_sticky_key() {
+        let related = json!({ "m.relates_to": { "event_id": "$n", "rel_type": "m.reference" } });
+        assert_eq!(declined_notification(&related), Some("$n"));
+        // js-sdk looks sticky declines up by their key alone.
+        let keyed = json!({ "msc4354_sticky_key": "$n", "m.mentions": {} });
+        assert_eq!(declined_notification(&keyed), Some("$n"));
+        let keyed = json!({ "sticky_key": "$n", "reason": "busy" });
+        assert_eq!(declined_notification(&keyed), Some("$n"));
+        // The relation wins when both are there.
+        let both = json!({
+            "msc4354_sticky_key": "$other",
+            "m.relates_to": { "event_id": "$n", "rel_type": "m.reference" },
+        });
+        assert_eq!(declined_notification(&both), Some("$n"));
+        // A withdrawn sticky decline (just its key) declines nothing.
+        assert_eq!(
+            declined_notification(&json!({ "msc4354_sticky_key": "$n" })),
+            None
+        );
+        let other_relation =
+            json!({ "m.relates_to": { "event_id": "$n", "rel_type": "m.annotation" } });
+        assert_eq!(declined_notification(&other_relation), None);
+        // A key that is not an event ID is no notification.
+        assert_eq!(
+            declined_notification(&json!({ "msc4354_sticky_key": "m.call#ROOM", "x": 1 })),
+            None
+        );
+    }
+
+    #[test]
     fn a_missing_slot_is_open_and_a_closed_one_is_not() {
         assert!(slot_open(None));
         assert!(slot_open(Some(
@@ -324,5 +393,22 @@ mod tests {
             &json!({ "status": "closed", "application": { "type": "m.call" } })
         )));
         assert!(!slot_open(Some(&json!({}))));
+        // Anything but `open`, or another application, closes it.
+        for status in ["closed", "Open", ""] {
+            assert!(
+                !slot_open(Some(
+                    &json!({ "status": status, "application": { "type": "m.call" } })
+                )),
+                "{status:?}"
+            );
+        }
+        assert!(!slot_open(Some(
+            &json!({ "status": 1, "application": { "type": "m.call" } })
+        )));
+        assert!(!slot_open(Some(
+            &json!({ "status": "open", "application": { "type": "m.other" } })
+        )));
+        assert!(!slot_open(Some(&json!({ "status": "open" }))));
+        assert!(!slot_open(Some(&json!("open"))));
     }
 }

@@ -342,11 +342,13 @@ pub(super) fn has_active(room: &Room, now: u64) -> bool {
 /// Forgets all of `own`'s trackers (logout).
 pub(super) fn forget_user(own: &str) {
     lock_map(cache()).retain(|(user, _), _| user != own);
+    super::sticky_calls::forget_user(own);
 }
 
 /// Forgets `own`'s trackers for rooms not in `joined`.
 pub(super) fn retain_rooms(own: &str, joined: &BTreeSet<String>) {
     lock_map(cache()).retain(|(user, room), _| user != own || joined.contains(room));
+    super::sticky_calls::retain_rooms(own, joined);
 }
 
 #[cfg(test)]
