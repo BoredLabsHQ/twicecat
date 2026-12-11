@@ -1,5 +1,5 @@
 {
-  "application": { "type": "m.call", "intent": "video" },
+  "application": { "type": "m.call", "intent": "m.video" },
   "slot_id": "m.call#ROOM",
   "transports": {
     "published": [

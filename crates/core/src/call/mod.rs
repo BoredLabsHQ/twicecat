@@ -65,7 +65,8 @@ use self::media::{ConnectionShared, Publish, SfuConnection, SharedFlags};
 pub(crate) use self::media::{MediaNotice, VideoSource};
 use self::membership::MEMBERSHIP_EXPIRES;
 use self::own_membership::{
-    OwnMembership, REJOIN_GIVE_UP, keep_membership, schedule_delayed_leave, send_membership,
+    Format, Join, OwnMembership, REJOIN_GIVE_UP, join_content, keep_membership,
+    schedule_delayed_leave, send_membership, use_sticky,
 };
 pub(crate) use self::participants::active_memberships;
 use self::participants::{Ours, watch_participants};
@@ -73,8 +74,8 @@ use self::sfus::{Expected, Remotes, SfuManager, manage_sfus};
 use self::video::Videos;
 use crate::api::{
     AudioSettings, CallIntent, CallSounds, CoreError, CoreEvent, EncoderBackend, LocalVideo,
-    RemoteCleaning, RoomId, SoundSource, UserId, VideoKind, VideoQuality, VideoTrackId,
-    VoiceCleaning,
+    RemoteCleaning, RoomId, RtcModeChoice, SoundSource, UserId, VideoKind, VideoQuality,
+    VideoTrackId, VoiceCleaning,
 };
 
 /// Forgets the parsed sticky call memberships of `own`'s rooms (logout).
@@ -118,7 +119,8 @@ pub(crate) fn user_volume(volumes: &UserVolumes, user: &UserId, source: SoundSou
 pub(crate) struct CallSession {
     pub room_id: RoomId,
     room: Room,
-    state_key: String,
+    /// How our membership is sent, fixed for this call.
+    format: Format,
     delay_id: Arc<Mutex<Option<String>>>,
     /// Our SFU, where we publish.
     own: Option<SfuConnection>,
@@ -226,6 +228,14 @@ async fn own_livekit_service(
         .ok_or_else(|| CoreError::Call("this homeserver offers no call service".into()))
 }
 
+/// What the engine decides about a join, apart from the room.
+pub(crate) struct JoinOptions<'a> {
+    /// Publish here instead of on our homeserver's call service.
+    pub service_override: Option<&'a str>,
+    /// The user's choice of the membership format.
+    pub rtc_mode: RtcModeChoice,
+}
+
 impl CallSession {
     /// Joins the room's call, publishing on `service_override` or our
     /// homeserver's call service. On failure nothing stays published.
@@ -236,8 +246,12 @@ impl CallSession {
         audio: CallAudio,
         events: mpsc::Sender<CoreEvent>,
         volumes: UserVolumes,
-        service_override: Option<&str>,
+        options: JoinOptions<'_>,
     ) -> Result<Self, CoreError> {
+        let JoinOptions {
+            service_override,
+            rtc_mode,
+        } = options;
         let sdk_id = crate::timeline::parse_room_id(&room_id)?;
         let room = client
             .get_room(&sdk_id)
@@ -263,24 +277,46 @@ impl CallSession {
         let version = room
             .version()
             .map_or_else(|| "1".to_owned(), |v| v.as_str().to_owned());
-        let state_key = membership::state_key(&user_id, &device_id, &version);
+        // Only asked for Matrix 2.0, so a hung lookup cannot fail other joins.
+        let sticky_supported = if rtc_mode == RtcModeChoice::Matrix2 {
+            bounded("checking the homeserver's features", async {
+                Ok(client.supports_sticky_events().await.unwrap_or(false))
+            })
+            .await?
+        } else {
+            false
+        };
+        let sticky = use_sticky(rtc_mode, sticky_supported);
+        if rtc_mode == RtcModeChoice::Matrix2 && !sticky {
+            tracing::warn!("Matrix 2.0 calls need sticky events; joining in compatibility mode");
+        }
+        let format = if sticky {
+            Format::new_sticky()
+        } else {
+            Format::State {
+                state_key: membership::state_key(&user_id, &device_id, &version),
+            }
+        };
 
         // A delayed leave that timed out here but reached the server only
         // clears a membership that was never sent.
         let delay_id = bounded(
             "preparing the call membership",
-            schedule_delayed_leave(client, &room, &state_key),
+            schedule_delayed_leave(client, &room, &format),
         )
         .await?;
         let joined_ms = now_ms();
-        let content = membership::join_content(
-            &user_id,
-            &device_id,
-            &service_url,
-            room_id.as_str(),
+        let content = join_content(
+            &format,
+            &Join {
+                user_id: &user_id,
+                device_id: &device_id,
+                service_url: &service_url,
+                room_id: room_id.as_str(),
+                intent,
+            },
             None,
             MEMBERSHIP_EXPIRES,
-            intent,
         );
         let delay_id = Arc::new(Mutex::new(delay_id));
         let flags = SharedFlags::default();
@@ -303,7 +339,7 @@ impl CallSession {
         let mut session = Self {
             room_id: room_id.clone(),
             room: room.clone(),
-            state_key: state_key.clone(),
+            format: format.clone(),
             delay_id: delay_id.clone(),
             own: None,
             remotes: remotes.clone(),
@@ -326,7 +362,7 @@ impl CallSession {
             OwnMembership {
                 client: client.clone(),
                 room: room.clone(),
-                state_key: state_key.clone(),
+                format,
                 user_id: user_id.clone(),
                 device_id: device_id.clone(),
                 service_url: service_url.clone(),
@@ -369,7 +405,7 @@ impl CallSession {
             .all(|m| m.backend_identity == own_identity);
         let membership_event = match bounded(
             "sending the call membership",
-            send_membership(&room, &state_key, content),
+            send_membership(&room, &session.format, content),
         )
         .await
         {
@@ -645,7 +681,7 @@ impl CallSession {
             remote.close().await;
         }
         let delay_id = self.delay_id.lock().await.take();
-        own_membership::remove(&self.room, &self.state_key, delay_id).await;
+        own_membership::remove(&self.room, &self.format, delay_id).await;
     }
 }
 

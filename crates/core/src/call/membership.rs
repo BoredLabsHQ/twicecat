@@ -113,6 +113,79 @@ pub(crate) fn join_content(
     content
 }
 
+/// How long our sticky membership event lasts (the SDK clamps to one hour):
+/// re-sent before it ends.
+pub(crate) const STICKY_DURATION: Duration = Duration::from_secs(3600);
+
+/// A new member ID for one join of the Matrix 2.0 format: a random UUID v4,
+/// as matrix-js-sdk makes them. It is also the sticky key.
+pub(crate) fn new_member_id() -> String {
+    let mut b = [0u8; 16];
+    rand::fill(&mut b[..]);
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// The stable spelling of the intent, as matrix-js-sdk `toStableCallIntent`
+/// writes it in a sticky membership (the state format keeps `audio`/`video`).
+fn stable_intent(intent: CallIntent) -> &'static str {
+    match intent {
+        CallIntent::Audio => "m.audio",
+        CallIntent::Video => "m.video",
+    }
+}
+
+/// Our Matrix 2.0 join: the content of a sticky `m.rtc.member`, as Element
+/// Call 0.30.1 sends it, with one `m.livekit` transport of our call service.
+/// `member_id` is fresh per join and is the sticky key.
+pub(crate) fn rtc_join_content(
+    user_id: &str,
+    device_id: &str,
+    member_id: &str,
+    livekit_service_url: &str,
+    room_id: &str,
+    intent: CallIntent,
+) -> Value {
+    json!({
+        "slot_id": RTC_SLOT_ID,
+        "application": { "type": "m.call", "intent": stable_intent(intent) },
+        "member": {
+            "user_id": user_id,
+            "device_id": device_id,
+            "id": member_id,
+            "membership": "join",
+        },
+        "transports": {
+            "published": [{
+                "type": "m.livekit",
+                "livekit_service_url": livekit_service_url,
+                "livekit_alias": room_id,
+            }],
+            "can_subscribe": ["m.livekit"],
+        },
+        "msc4354_sticky_key": member_id,
+    })
+}
+
+/// Our Matrix 2.0 leave: the same sticky key, so it replaces the join.
+/// Readers ignore it (it is not a join).
+pub(crate) fn rtc_leave_content(member_id: &str) -> Value {
+    json!({
+        "slot_id": RTC_SLOT_ID,
+        "member": { "id": member_id, "membership": "leave" },
+        "msc4354_sticky_key": member_id,
+    })
+}
+
 /// How a member picks its SFU (`focus_active.focus_selection`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FocusSelection {
@@ -1246,5 +1319,77 @@ mod tests {
         let event: RtcEvent =
             serde_json::from_value(json!({ "origin_server_ts": 1_000, "content": c })).ok()?;
         parse_rtc(sender, "$e", 3_601_000, &event)
+    }
+
+    const ALICE_ID: &str = "0b9f1c52-3d0e-4b57-8a66-7f1d2c3e4a5b";
+
+    fn ours(intent: CallIntent) -> Value {
+        rtc_join_content(
+            CAROL,
+            "ECDEVICE",
+            ALICE_ID,
+            "https://rtc.example.org/livekit/jwt",
+            "!room:example.org",
+            intent,
+        )
+    }
+
+    #[test]
+    fn our_sticky_join_is_a_valid_member_for_our_own_parser() {
+        let m = rtc(&ours(CallIntent::Video)).expect("valid");
+        assert_eq!(m.kind, Kind::Sticky);
+        assert_eq!(m.user_id, CAROL);
+        assert_eq!(m.device_id, "ECDEVICE");
+        assert_eq!(m.member_id, ALICE_ID);
+        assert_eq!(m.backend_identity, "@carol:example.org:ECDEVICE");
+        assert_eq!(m.focus, Some(FocusSelection::MultiSfu));
+        assert_eq!(
+            m.livekit_service_url.as_deref(),
+            Some("https://rtc.example.org/livekit/jwt")
+        );
+    }
+
+    #[test]
+    fn our_sticky_join_has_element_calls_fields() {
+        // Element's content, but for the IDs (the URLs are the same).
+        let mut theirs = ec_join();
+        theirs["member"]["id"] = json!(ALICE_ID);
+        theirs["msc4354_sticky_key"] = json!(ALICE_ID);
+        assert_eq!(ours(CallIntent::Video), theirs);
+        // The stable spelling, as js-sdk `toStableCallIntent` writes it.
+        assert_eq!(
+            ours(CallIntent::Audio)["application"],
+            json!({ "type": "m.call", "intent": "m.audio" })
+        );
+    }
+
+    #[test]
+    fn our_sticky_leave_is_a_tombstone_the_parser_ignores() {
+        let leave = rtc_leave_content(ALICE_ID);
+        assert_eq!(
+            leave,
+            json!({
+                "slot_id": "m.call#ROOM",
+                "member": { "id": ALICE_ID, "membership": "leave" },
+                "msc4354_sticky_key": ALICE_ID,
+            })
+        );
+        assert!(rtc(&leave).is_none());
+    }
+
+    #[test]
+    fn member_ids_are_random_uuid_v4() {
+        let a = new_member_id();
+        let b = new_member_id();
+        assert_ne!(a, b);
+        let parts: Vec<&str> = a.split('-').collect();
+        assert_eq!(
+            parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+            [8, 4, 4, 4, 12]
+        );
+        assert!(a.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
+        assert!(a.chars().all(|c| !c.is_ascii_uppercase()));
+        assert_eq!(parts[2].as_bytes()[0], b'4', "version");
+        assert!(matches!(parts[3].as_bytes()[0], b'8' | b'9' | b'a' | b'b'));
     }
 }

@@ -107,7 +107,7 @@ Provisional until the user approves this revised plan.
 - **D2 Our sticky membership:**
   - EC's content, with a fresh random UUID v4 per join as the member ID (generated with the existing `rand`; no new crate);
   - one transport `{ type: "m.livekit", livekit_service_url, livekit_alias: room_id }`;
-  - `application { type: "m.call", "m.call.intent": <intent> }`;
+  - `application { type: "m.call", intent: <intent> }` (the stable `m.audio` / `m.video`, as js-sdk `toStableCallIntent` writes it);
   - sticky for 60 min, re-sent `REFRESH_MARGIN` (10 min) before the hour ends.
 
   The LiveKit identity stays `user:device`, with the token from `/sfu/get` as today, because our transport has a `livekit_service_url`.
@@ -236,7 +236,7 @@ Acceptance criteria:
 - **Matrix 2.0 join and leave:**
   - joining first schedules a sticky delayed leave (`send_raw(m.rtc.member, leave).with_sticky_duration(60 min).into_delayed(DELAYED_LEAVE)`), then sends the sticky join;
   - `keep_membership` restarts the delayed leave every `DELAYED_LEAVE_RESTART`, and re-sends the join `REFRESH_MARGIN` before the sticky hour ends;
-  - when our membership is gone, it rejoins from scratch: cancel the old delayed leave, schedule a new one, send a new join with a new UUID;
+  - when our membership is gone, it rejoins from scratch: fire the old delayed leave, schedule a new one, send a new join with a new UUID;
   - leaving fires the delayed leave, falling back to sending the sticky `leave` content;
   - the existing `Failure` / `RejoinPolicy`, the bounded steps and the `MediaNotice`s are reused unchanged.
 - **Compatibility mode is unchanged:** it sends byte-for-byte what it sends today, and its unit tests are unchanged.
