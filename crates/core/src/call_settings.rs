@@ -83,7 +83,7 @@ pub(crate) fn save(paths: &DataPaths, settings: &AudioSettings) -> Result<(), Co
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{InputMode, UserId};
+    use crate::api::{InputMode, RtcModeChoice, UserId};
 
     fn paths() -> (tempfile::TempDir, DataPaths) {
         let dir = tempfile::tempdir().unwrap();
@@ -171,5 +171,43 @@ mod tests {
         let loaded = load(&paths);
         assert!(loaded.problem.is_none());
         assert_eq!(loaded.settings.voice_bitrate_kbps, 510);
+    }
+
+    #[test]
+    fn a_file_without_the_call_mode_reads_as_automatic() {
+        let (_dir, paths) = paths();
+        paths
+            .write_call_settings(br#"{"version": 1, "settings": {"voice_bitrate_kbps": 32}}"#)
+            .unwrap();
+        let loaded = load(&paths);
+        assert!(loaded.problem.is_none());
+        assert_eq!(loaded.settings.rtc_mode, RtcModeChoice::Automatic);
+    }
+
+    #[test]
+    fn an_unknown_call_mode_reads_as_automatic_and_the_rest_is_kept() {
+        let (_dir, paths) = paths();
+        paths
+            .write_call_settings(
+                br#"{"version": 1, "settings": {"rtc_mode": "matrix_9", "voice_bitrate_kbps": 32}}"#,
+            )
+            .unwrap();
+        let loaded = load(&paths);
+        assert!(loaded.problem.is_none());
+        assert_eq!(loaded.settings.rtc_mode, RtcModeChoice::Automatic);
+        assert_eq!(loaded.settings.voice_bitrate_kbps, 32);
+    }
+
+    #[test]
+    fn the_call_mode_round_trips() {
+        let (_dir, paths) = paths();
+        for mode in [RtcModeChoice::Compatibility, RtcModeChoice::Matrix2] {
+            let settings = AudioSettings {
+                rtc_mode: mode,
+                ..AudioSettings::default()
+            };
+            save(&paths, &settings).unwrap();
+            assert_eq!(load(&paths).settings.rtc_mode, mode);
+        }
     }
 }

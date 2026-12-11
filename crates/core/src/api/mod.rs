@@ -20,7 +20,7 @@ pub use audio::{
     AUDIO_FRAME_LEN, AudioBackend, AudioDevice, AudioDeviceId, AudioDevices, AudioProcessing,
     AudioSettings, AudioStats, CleaningAnnouncement, EnhancerBackend, GpuBackend, GpuEnhancement,
     InputLevel, InputMode, NoiseSuppression, NsLevel, PushToTalkBindings, RemoteCleaning,
-    SkipCleaned, VirtualAudio, VoiceCleaning, limits,
+    RtcModeChoice, SkipCleaned, VirtualAudio, VoiceCleaning, limits,
 };
 pub use call::{
     CallEndReason, CallIntent, CallState, CleaningStatus, Participant, ParticipantId, SkipReason,

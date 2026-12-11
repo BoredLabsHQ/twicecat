@@ -11,8 +11,8 @@ use common::{expect_event, silence, start_core, start_core_with_audio, start_cor
 use twicecat_core::CoreHandle;
 use twicecat_core::api::{
     AudioSettings, CallIntent, Command, CoreError, CoreEvent, EncoderBackend, EncoderChoice,
-    InputMode, PushToTalkBindings, RoomId, SoundSource, TEST_PATTERN_ID, UserId, VideoBackend,
-    VideoQuality, VideoSettings, VideoTrackId,
+    InputMode, PushToTalkBindings, RoomId, RtcModeChoice, SoundSource, TEST_PATTERN_ID, UserId,
+    VideoBackend, VideoQuality, VideoSettings, VideoTrackId,
 };
 use twicecat_core::paths::DataPaths;
 use twicecat_core::secrets::InMemorySecretStore;
@@ -74,6 +74,29 @@ async fn update_is_validated_saved_and_survives_a_restart() {
     let mut handle = core(dir.path());
     send(&handle, Command::GetAudioSettings).await;
     assert_eq!(settings(&mut handle).await, echoed);
+}
+
+#[tokio::test]
+async fn the_call_mode_is_saved_echoed_and_survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = core(dir.path());
+    send(&handle, Command::GetAudioSettings).await;
+    assert_eq!(
+        settings(&mut handle).await.rtc_mode,
+        RtcModeChoice::Automatic
+    );
+    let wanted = AudioSettings {
+        rtc_mode: RtcModeChoice::Matrix2,
+        ..AudioSettings::default()
+    };
+    send(&handle, Command::UpdateAudioSettings(wanted)).await;
+    assert_eq!(settings(&mut handle).await.rtc_mode, RtcModeChoice::Matrix2);
+    send(&handle, Command::Shutdown).await;
+    drop(handle);
+
+    let mut handle = core(dir.path());
+    send(&handle, Command::GetAudioSettings).await;
+    assert_eq!(settings(&mut handle).await.rtc_mode, RtcModeChoice::Matrix2);
 }
 
 #[tokio::test]

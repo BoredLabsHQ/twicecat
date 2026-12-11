@@ -4,6 +4,11 @@
 //! 2.0 mode would send, from a plain SDK client (carol): in the participants,
 //! in the room's call count, gone when she leaves or when the slot is closed.
 //!
+//! Alice's own membership in Matrix 2.0 mode (`RtcModeChoice::Matrix2`) is a
+//! sticky `m.rtc.member` too: its fields, its delayed leave (kept away while
+//! she lives, fired when her core dies, replaced by the leave when she
+//! leaves), and audio between a Matrix 2.0 member and a Compatibility one.
+//!
 //! Uses alice and carol; bob stays untouched.
 
 mod common;
@@ -11,17 +16,21 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::calls::{allow_calls, membership_of};
 use common::{
     DEFAULT_TIMEOUT, TestEnv, create_encrypted_room, create_room, expect_event, raw_login,
-    start_core, unique_room_name, wait_for_room,
+    start_core, start_core_with_audio, unique_room_name, wait_for_room,
 };
 use matrix_sdk::config::SyncSettings;
+use matrix_sdk::ruma::api::client::message::get_message_events;
 use matrix_sdk::ruma::api::client::state::send_state_event;
 use matrix_sdk::ruma::events::StateEventType;
 use serde_json::{Value, json};
 use twicecat_core::CoreHandle;
 use twicecat_core::api::{
-    CallIntent, CallState, Command, CoreEvent, ListDiff, Participant, RoomId,
+    AUDIO_FRAME_LEN, AudioBackend, AudioProcessing, AudioSettings, CallIntent, CallState, Command,
+    CoreEvent, InputMode, ListDiff, NoiseSuppression, Participant, RoomId, RtcModeChoice,
+    VirtualAudio,
 };
 use twicecat_core::secrets::InMemorySecretStore;
 
@@ -50,8 +59,11 @@ fn ec_leave(member_id: &str) -> Value {
 }
 
 async fn logged_in_core(dir: &std::path::Path, n: u8) -> CoreHandle {
+    login(start_core(dir, Arc::new(InMemorySecretStore::new())), n).await
+}
+
+async fn login(mut core: CoreHandle, n: u8) -> CoreHandle {
     let env = TestEnv::load();
-    let mut core = start_core(dir, Arc::new(InMemorySecretStore::new()));
     core.commands
         .send(Command::LoginPassword {
             username: env.user(n).to_owned(),
@@ -259,4 +271,388 @@ async fn a_sticky_member_is_seen_joining_leaving_and_hidden_by_a_closed_slot() {
 #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
 async fn a_sticky_member_is_seen_in_an_encrypted_room() {
     element_call_member_is_seen(true).await;
+}
+
+mod matrix2 {
+    //! Alice's side: she joins in Matrix 2.0 mode.
+
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    const RATE: f32 = 48_000.0;
+    const HEARD: f32 = 0.15;
+
+    /// The `m.rtc.member` contents `user` sent in `room_id`, newest first
+    /// (read by a plain client, from the timeline: a sticky event is one).
+    async fn rtc_members_of(reader: &matrix_sdk::Client, room_id: &str, user: &str) -> Vec<Value> {
+        let reply = reader
+            .send(get_message_events::v3::Request::backward(
+                room_id.try_into().unwrap(),
+            ))
+            .await
+            .expect("read the timeline");
+        reply
+            .chunk
+            .iter()
+            .filter_map(|raw| raw.deserialize_as::<Value>().ok())
+            .filter(|e| e["type"] == "m.rtc.member" && e["sender"] == user)
+            .map(|e| e["content"].clone())
+            .collect()
+    }
+
+    /// Waits until `user`'s newest `m.rtc.member` satisfies `done`.
+    async fn newest_member(
+        reader: &matrix_sdk::Client,
+        room_id: &str,
+        user: &str,
+        within: Duration,
+        done: impl Fn(&Value) -> bool,
+    ) -> Option<Value> {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            let newest = rtc_members_of(reader, room_id, user)
+                .await
+                .into_iter()
+                .next();
+            if let Some(content) = newest.filter(|c| done(c)) {
+                return Some(content);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    fn is_join(content: &Value) -> bool {
+        content["member"]["membership"] == "join"
+    }
+
+    fn is_leave(content: &Value) -> bool {
+        content["member"]["membership"] == "leave"
+    }
+
+    async fn use_mode(core: &mut CoreHandle, settings: AudioSettings) {
+        core.commands
+            .send(Command::UpdateAudioSettings(settings))
+            .await
+            .unwrap();
+        expect_event(core, |e| matches!(e, CoreEvent::AudioSettings(_))).await;
+    }
+
+    fn matrix2() -> AudioSettings {
+        AudioSettings {
+            rtc_mode: RtcModeChoice::Matrix2,
+            ..AudioSettings::default()
+        }
+    }
+
+    /// A room for alice and carol where members may publish call memberships.
+    async fn room_for_alice_and_carol() -> (matrix_sdk::Client, matrix_sdk::Client, String) {
+        let env = TestEnv::load();
+        let alice_raw = raw_login(1).await;
+        let carol_raw = raw_login(3).await;
+        let room_id = create_room(&alice_raw, &unique_room_name(), Some(&env.user_id(3)))
+            .await
+            .to_string();
+        allow_calls(&alice_raw, &room_id).await;
+        carol_raw
+            .join_room_by_id(room_id.as_str().try_into().unwrap())
+            .await
+            .expect("carol joins");
+        (alice_raw, carol_raw, room_id)
+    }
+
+    /// Alice's local participant, once the core reports it.
+    async fn local_participant(core: &mut CoreHandle, room_id: &str) -> Participant {
+        let mut seen = Seen::default();
+        observe(core, &mut seen, room_id, |s| {
+            s.participants.iter().any(|p| p.is_local)
+        })
+        .await;
+        seen.participants
+            .into_iter()
+            .find(|p| p.is_local)
+            .expect("the local participant")
+    }
+
+    #[tokio::test]
+    #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+    async fn alices_sticky_membership_is_kept_alive_and_replaced_by_a_leave() {
+        let env = TestEnv::load();
+        let alice_id = env.user_id(1);
+        let (_alice_raw, carol_raw, room_id) = room_for_alice_and_carol().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut alice = logged_in_core(dir.path(), 1).await;
+        wait_for_room(&mut alice, &room_id).await;
+        use_mode(&mut alice, matrix2()).await;
+        join(&mut alice, &room_id).await;
+        let local = local_participant(&mut alice, &room_id).await;
+        carol_raw
+            .sync_once(SyncSettings::default())
+            .await
+            .expect("carol syncs");
+
+        let joined = newest_member(&carol_raw, &room_id, &alice_id, DEFAULT_TIMEOUT, is_join)
+            .await
+            .expect("alice's sticky join");
+        let id = joined["member"]["id"].as_str().expect("a member id");
+        assert_eq!(id.len(), 36, "a UUID: {id}");
+        assert_eq!(
+            joined,
+            json!({
+                "slot_id": "m.call#ROOM",
+                "application": { "type": "m.call", "intent": "m.audio" },
+                "member": {
+                    "user_id": alice_id,
+                    "device_id": local.device_id.as_str(),
+                    "id": id,
+                    "membership": "join",
+                },
+                "transports": {
+                    "published": [{
+                        "type": "m.livekit",
+                        "livekit_service_url": env.get("LK_JWT_URL"),
+                        "livekit_alias": room_id,
+                    }],
+                    "can_subscribe": ["m.livekit"],
+                },
+                "msc4354_sticky_key": id,
+            })
+        );
+        assert!(
+            membership_of(&carol_raw, &room_id, &alice_id)
+                .await
+                .is_none(),
+            "no state membership in Matrix 2.0 mode"
+        );
+
+        // Longer than the 18 s delayed leave: only the restarts keep her.
+        tokio::time::sleep(Duration::from_secs(25)).await;
+        let newest = rtc_members_of(&carol_raw, &room_id, &alice_id)
+            .await
+            .into_iter()
+            .next()
+            .expect("her membership");
+        assert!(is_join(&newest), "still joined after 25 s: {newest}");
+        assert_eq!(newest["member"]["id"], id, "the same join");
+
+        alice.commands.send(Command::LeaveCall).await.unwrap();
+        expect_event(&mut alice, |e| {
+            matches!(e, CoreEvent::CallState(CallState::Left { .. }))
+        })
+        .await;
+        let left = newest_member(&carol_raw, &room_id, &alice_id, DEFAULT_TIMEOUT, is_leave)
+            .await
+            .expect("her sticky leave");
+        assert_eq!(left, ec_leave(id));
+        alice.commands.send(Command::Shutdown).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+    async fn a_matrix2_member_whose_core_dies_is_removed_by_the_delayed_leave() {
+        let env = TestEnv::load();
+        let alice_id = env.user_id(1);
+        let (_alice_raw, carol_raw, room_id) = room_for_alice_and_carol().await;
+        // Alice's core runs on a runtime of its own, which is dropped
+        // without her leaving: a crash.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let core = {
+            let _guard = runtime.enter();
+            start_core(dir.path(), Arc::new(InMemorySecretStore::new()))
+        };
+        let mut alice = login(core, 1).await;
+        wait_for_room(&mut alice, &room_id).await;
+        use_mode(&mut alice, matrix2()).await;
+        join(&mut alice, &room_id).await;
+        carol_raw
+            .sync_once(SyncSettings::default())
+            .await
+            .expect("carol syncs");
+        let joined = newest_member(&carol_raw, &room_id, &alice_id, DEFAULT_TIMEOUT, is_join)
+            .await
+            .expect("alice's sticky join");
+        let id = joined["member"]["id"].as_str().expect("an id").to_owned();
+
+        runtime.shutdown_background();
+        let crashed = tokio::time::Instant::now();
+        // 18 s of delay, from the last restart, plus the server's timer.
+        let left = newest_member(
+            &carol_raw,
+            &room_id,
+            &alice_id,
+            Duration::from_secs(40),
+            is_leave,
+        )
+        .await
+        .expect("the delayed leave removed her");
+        eprintln!(
+            "the delayed leave came {:?} after the crash",
+            crashed.elapsed()
+        );
+        assert_eq!(left, ec_leave(&id));
+    }
+
+    /// A microphone playing a `hz` tone, recording what it plays.
+    struct Duplex {
+        hz: f32,
+        n: AtomicU64,
+        played: Mutex<Vec<f32>>,
+    }
+
+    impl Duplex {
+        fn new(hz: f32) -> Arc<Self> {
+            Arc::new(Self {
+                hz,
+                n: AtomicU64::new(0),
+                played: Mutex::default(),
+            })
+        }
+
+        /// The tone's level in the last `seconds` of playback: the median of
+        /// the levels of its quarter-second blocks (as in `call_media`).
+        fn level(&self, hz: f32, seconds: f32) -> f32 {
+            const BLOCK: usize = (RATE as usize) / 4;
+            let played = self.played.lock().unwrap();
+            let n = ((seconds * RATE) as usize).min(played.len());
+            let w = 2.0 * std::f32::consts::PI * hz / RATE;
+            let mut levels: Vec<f32> = played[played.len() - n..]
+                .chunks_exact(BLOCK)
+                .map(|block| {
+                    let (mut re, mut im) = (0.0_f32, 0.0_f32);
+                    for (i, s) in block.iter().enumerate() {
+                        re += s * (w * i as f32).cos();
+                        im += s * (w * i as f32).sin();
+                    }
+                    2.0 * (re * re + im * im).sqrt() / block.len() as f32
+                })
+                .collect();
+            levels.sort_by(f32::total_cmp);
+            levels.get(levels.len() / 2).copied().unwrap_or(0.0)
+        }
+
+        async fn heard(&self, hz: f32) -> f32 {
+            let deadline = tokio::time::Instant::now() + DEFAULT_TIMEOUT;
+            loop {
+                let level = self.level(hz, 2.0);
+                if level > HEARD || tokio::time::Instant::now() >= deadline {
+                    return level;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+    }
+
+    impl VirtualAudio for Duplex {
+        fn capture(&self, frame: &mut [f32; AUDIO_FRAME_LEN]) {
+            let start = self.n.fetch_add(AUDIO_FRAME_LEN as u64, Ordering::Relaxed);
+            for (i, s) in frame.iter_mut().enumerate() {
+                let t = (start + i as u64) as f32 / RATE;
+                *s = 0.3 * (2.0 * std::f32::consts::PI * self.hz * t).sin();
+            }
+        }
+        fn playback(&self, frame: &[f32; AUDIO_FRAME_LEN]) {
+            self.played.lock().unwrap().extend_from_slice(frame);
+        }
+    }
+
+    /// Settings that send a pure tone as is.
+    fn tone_settings(rtc_mode: RtcModeChoice) -> AudioSettings {
+        AudioSettings {
+            processing: AudioProcessing {
+                noise_suppression: NoiseSuppression::Off,
+                auto_gain: false,
+                ..AudioProcessing::default()
+            },
+            input_mode: InputMode::VoiceActivity {
+                automatic: false,
+                threshold_db: -100.0,
+            },
+            rtc_mode,
+            ..AudioSettings::default()
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+    async fn a_matrix2_member_and_a_compatibility_member_see_and_hear_each_other() {
+        const ALICE_HZ: f32 = 1000.0;
+        const CAROL_HZ: f32 = 600.0;
+        let env = TestEnv::load();
+        let (alice_raw, _carol_raw, room_id) = room_for_alice_and_carol().await;
+        let (alice_audio, carol_audio) = (Duplex::new(ALICE_HZ), Duplex::new(CAROL_HZ));
+        let (dir_a, dir_c) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut alice = login(
+            start_core_with_audio(
+                dir_a.path(),
+                Arc::new(InMemorySecretStore::new()),
+                AudioBackend::Virtual(alice_audio.clone()),
+            ),
+            1,
+        )
+        .await;
+        let mut carol = login(
+            start_core_with_audio(
+                dir_c.path(),
+                Arc::new(InMemorySecretStore::new()),
+                AudioBackend::Virtual(carol_audio.clone()),
+            ),
+            3,
+        )
+        .await;
+        wait_for_room(&mut alice, &room_id).await;
+        wait_for_room(&mut carol, &room_id).await;
+        use_mode(&mut alice, tone_settings(RtcModeChoice::Matrix2)).await;
+        use_mode(&mut carol, tone_settings(RtcModeChoice::Compatibility)).await;
+
+        join(&mut alice, &room_id).await;
+        join(&mut carol, &room_id).await;
+        // Each is the other's participant, whichever format they sent.
+        let mut seen_by_alice = Seen::default();
+        let mut seen_by_carol = Seen::default();
+        observe(&mut alice, &mut seen_by_alice, &room_id, |s| {
+            s.participants
+                .iter()
+                .any(|p| p.user_id.as_str() == env.user_id(3))
+        })
+        .await;
+        observe(&mut carol, &mut seen_by_carol, &room_id, |s| {
+            s.participants
+                .iter()
+                .any(|p| p.user_id.as_str() == env.user_id(1))
+        })
+        .await;
+        assert!(
+            membership_of(&alice_raw, &room_id, &env.user_id(3))
+                .await
+                .is_some(),
+            "carol sent a state membership"
+        );
+        assert!(
+            membership_of(&alice_raw, &room_id, &env.user_id(1))
+                .await
+                .is_none(),
+            "alice sent none"
+        );
+
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let alice_hears = alice_audio.heard(CAROL_HZ).await;
+        let carol_hears = carol_audio.heard(ALICE_HZ).await;
+        eprintln!("alice hears carol: {alice_hears:.4}; carol hears alice: {carol_hears:.4}");
+        assert!(alice_hears > HEARD, "alice hears carol: {alice_hears:.4}");
+        assert!(carol_hears > HEARD, "carol hears alice: {carol_hears:.4}");
+
+        for core in [&alice, &carol] {
+            core.commands.send(Command::LeaveCall).await.unwrap();
+            core.commands.send(Command::Shutdown).await.unwrap();
+        }
+    }
 }

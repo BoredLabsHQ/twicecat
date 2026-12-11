@@ -358,6 +358,28 @@ pub struct PushToTalkBindings {
     pub gamepad_button: Option<String>,
 }
 
+/// Which MatrixRTC format our call membership uses (the user's choice).
+///
+/// Element Call has two: its default "compatibility" one, a state event
+/// per device, and "Matrix 2.0", a sticky event. Both kinds of membership
+/// are always read, whatever this says. It applies to the next call.
+/// A value this version does not know reads as `Automatic`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RtcModeChoice {
+    /// State events, as Element Call does by default.
+    Compatibility,
+    /// Sticky events. Needs a homeserver that supports them; without one
+    /// the call joins in the compatibility format.
+    Matrix2,
+    /// Twicecat picks: today always the compatibility format. Also what a
+    /// value this version does not know reads as (`serde(other)` needs the
+    /// last variant).
+    #[default]
+    #[serde(other)]
+    Automatic,
+}
+
 /// All persistent audio settings. Send the whole value with
 /// `Command::UpdateAudioSettings`; the core validates it (see
 /// [`AudioSettings::validated`]) and echoes the effective value back as
@@ -397,6 +419,10 @@ pub struct AudioSettings {
     /// direct call rings (`CoreEvent::IncomingCall { ring: true }`). Missing
     /// from files written before it existed, which read as `true`.
     pub ringtone: bool,
+    /// The MatrixRTC format of our call membership; applies to the next
+    /// call. Missing from files written before it existed, which read as
+    /// `Automatic`.
+    pub rtc_mode: RtcModeChoice,
 }
 
 impl Default for AudioSettings {
@@ -420,6 +446,7 @@ impl Default for AudioSettings {
             user_cleaning: BTreeMap::new(),
             announce_cleaning: CleaningAnnouncement::default(),
             ringtone: true,
+            rtc_mode: RtcModeChoice::default(),
         }
     }
 }
@@ -836,6 +863,7 @@ mod tests {
                 "user_cleaning": {},
                 "announce_cleaning": { "enabled": true, "cleaned_outside": false },
                 "ringtone": true,
+                "rtc_mode": "automatic",
             })
         );
     }
@@ -859,5 +887,25 @@ mod tests {
         assert_eq!(s.remote_cleaning.skip_cleaned, SkipCleaned::Neural);
         assert_eq!(s.announce_cleaning, CleaningAnnouncement::default());
         assert!(s.announce_cleaning.enabled, "announced unless turned off");
+    }
+
+    #[test]
+    fn the_call_mode_defaults_to_automatic_and_unknown_values_too() {
+        assert_eq!(AudioSettings::default().rtc_mode, RtcModeChoice::Automatic);
+        let none: AudioSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(none.rtc_mode, RtcModeChoice::Automatic);
+        for (text, mode) in [
+            ("automatic", RtcModeChoice::Automatic),
+            ("compatibility", RtcModeChoice::Compatibility),
+            ("matrix2", RtcModeChoice::Matrix2),
+            ("matrix_3_0", RtcModeChoice::Automatic),
+            ("", RtcModeChoice::Automatic),
+        ] {
+            let s: AudioSettings =
+                serde_json::from_value(serde_json::json!({ "rtc_mode": text })).unwrap();
+            assert_eq!(s.rtc_mode, mode, "{text}");
+        }
+        let json = serde_json::to_value(RtcModeChoice::Matrix2).unwrap();
+        assert_eq!(json, "matrix2");
     }
 }

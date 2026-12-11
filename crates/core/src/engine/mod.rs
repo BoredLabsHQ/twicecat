@@ -1904,6 +1904,7 @@ impl Engine {
             room_id: room_id.clone(),
         }))
         .await;
+        let rtc_mode = self.audio_settings().await.rtc_mode;
         let audio = self.start_call_audio().await;
         match CallSession::join(
             &client,
@@ -1912,7 +1913,10 @@ impl Engine {
             audio,
             self.events.clone(),
             self.user_volumes.clone(),
-            self.config.call_service_override.as_deref(),
+            crate::call::JoinOptions {
+                service_override: self.config.call_service_override.as_deref(),
+                rtc_mode,
+            },
         )
         .await
         {

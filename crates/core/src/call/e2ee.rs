@@ -45,7 +45,11 @@ use super::{membership, now_ms};
 /// `native/peer_connection_factory.rs:41-43`), and its frame cryptor writes
 /// the secret and the derived key there each time a key is set or
 /// ratcheted (webrtc-sdk/webrtc#308; the strings are in our prebuilt).
-pub(crate) const SECRET_LOG_TARGETS: &[&str] = &["libwebrtc"];
+///
+/// `matrix_sdk::room::futures` logs the `delay_id` of a scheduled delayed
+/// event at `info`; the ID can cancel or fire our delayed leave, so it is
+/// kept out of the logs too.
+pub(crate) const SECRET_LOG_TARGETS: &[&str] = &["libwebrtc", "matrix_sdk::room::futures"];
 
 /// The to-device event type carrying call keys.
 pub(crate) const KEYS_EVENT: &str = "io.element.call.encryption_keys";
@@ -390,6 +394,15 @@ pub(super) async fn distribute_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sdk_delay_id_log_stays_off_at_info() {
+        // `info!(delay_id = ..)` in matrix-sdk 0.20.0 `room/futures.rs`.
+        let target = "matrix_sdk::room::futures";
+        assert!(SECRET_LOG_TARGETS.contains(&target));
+        let filter = crate::logging::filter("info", Some("info")).expect("valid filter");
+        assert!(filter.to_string().contains(&format!("{target}=off")));
+    }
 
     fn r(user: &str, since: u64) -> Recipient {
         Recipient {
