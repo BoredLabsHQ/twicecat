@@ -30,3 +30,14 @@ Task 3: complete (cd36789..8994104, gate ok, security PASS, review PASS, evidenc
   - Evidence: the mutation check was quoted from PROGRESS.md, not re-run; the Lagged and 2 s recheck wake-ups are not forced from outside.
   - Dev flag: `.cargo/config.toml` sets TWICECAT_DEV_ALLOW_LOCAL_SFU=1 for cargo run/test; it is only effective with a loopback homeserver.
 Task 4: started
+Task 4: complete (bfbc03a..c5c7430, gate ok, security PASS, review PASS, evidence PROVEN)
+  evidence: docs/plans/matrix2-rtc-mode.evidence/task-4.md
+  notes:
+  - Review round 1 FAIL (critical): the sticky join wrote the intent as `application["m.call.intent"]`; Element Call's sticky format (js-sdk MembershipManager.ts makeMyMembership) uses `application.intent` with the stable `m.audio`/`m.video`. Fixed, the test now compares the whole content, the Task 3 fixture's intent became `m.video`, and plan D2 is corrected. Checked against js-sdk HEAD, not necessarily the version EC 0.30.1 pins: Task 9 should confirm against a captured EC event.
+  - Deviation accepted: on rejoin in sticky mode the old delayed leave is FIRED, not cancelled (the plan text was updated).
+  - Fix round also: supports_sticky_events() is queried only for Matrix2; `matrix_sdk::room::futures` is in SECRET_LOG_TARGETS (hides the SDK's info!(delay_id); that module has no warn/error).
+  - Accepted security Lows: encrypted delayed leave unreadable by later joiners (D8); a rejoin storm can fill the 8-per-sender cap with our own leaves; a single failed hourly re-send makes the join flap; at RUST_LOG info or lower the delay ID still appears in the SDK's `send{uri=.../delayed_events/<id>}` HTTP span (default filter hides it; the fix would mean silencing matrix_sdk::http_client); our own "gone" detection keys on user:device, so an old state membership of ours can hide a lost sticky join until it expires.
+  - Open: sticky sending in an encrypted room is not integration-tested; to be covered in Task 5.
+  - Review: the shared Arc<StdMutex<String>> member ID in Format::Sticky deserves a comment; the `capabilities` field js-sdk can add to `application` is omitted.
+  - Evidence: the mutation check was not re-run; the Matrix2-without-server-support fallback is covered by unit tests only (the local server supports sticky events).
+Task 5: started
