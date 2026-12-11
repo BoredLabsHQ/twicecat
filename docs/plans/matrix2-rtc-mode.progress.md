@@ -8,3 +8,4 @@ Task 1: complete (95c769d..a351be6, gate ok, security PASS, review PASS, evidenc
   - Info: media fetcher ignores SDK RequestConfig, so downloads have no timeout (pre-existing).
   - Human: OAuth identity reset untested on the local (UIA) stack; stale deny.toml ignores RUSTSEC-2026-0319 and -0459 to remove; rand 0.10.3->0.10.5 and mime 0.3.17->0.3.18 moved within their requirements (lockfile only) — confirm OK.
   - Evidence did not re-run `scripts/flatpak.sh sources` (check passes).
+Task 2: started
