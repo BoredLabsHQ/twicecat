@@ -97,3 +97,9 @@ Final review: VERDICT: PASS
   - W3: plan Task 3 (line ~213) still says the UUID is the ParticipantId; the code deliberately uses user:device.
   - W4: jwt::service_url_allowed now rejects query/fragment/userinfo for our own homeserver's service in every mode, so "Compatibility unchanged" isn't strictly true.
   suggestions: one MAX_MEMBER_ID constant; a shared keyed cache for sticky.rs/sticky_calls.rs; dedupe the bounded feature check in join; comment CI's duplicate dev flag; inconsistent Step trailers on ledger commits; tidy the remote_service_allowed doc comment; rename the one-direction "hear_each_other" tests.
+Post-final fixes (user asked: "fix the open warning then push branch"): W2, W3, W4 and the one-direction interop tests fixed and folded into their feat commits (rebase; branch head 8b0ddd1 -> 6a1ee61). Gate ok, security PASS (no findings), review PASS.
+  - W2: not a tracker gap. matrix-sdk-base 0.20.0 parks undecryptable sticky events and publishes them as `added` when the key arrives (documented in call/sticky.rs). A tiny SDK-internal window remains, unfixable from here. The flakes were test races (call_ringing ring_from_state_member; call_sticky interop test reading with two `Seen`s), plus stack degradation after ~25 suites (run create-test-users.sh on a fresh volume between suites).
+  - Rule 8 deviation, for the human to accept: `alice_and_a_simulated_element_call_member_hear_each_other` failed twice in a row during the fix work; the implementer found and fixed the cause (test race) instead of stopping to ask.
+  - Fresh-stack runs: call_sticky 12/12 x3, call_ringing 14/14 x3, call_settings, call_media 9/9.
+  - Review nit: a PROGRESS.md line starts lowercase ("another member's service URL must be a plain base").
+  - W1 (D3 follow-up issue) still unfiled: not asked for.
