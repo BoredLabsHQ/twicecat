@@ -918,6 +918,8 @@ impl Cli {
                     self.mode = Mode::Idle;
                 }
             }
+            // Not shown in the CLI.
+            CoreEvent::CallModeSupport { .. } | CoreEvent::CallMode { .. } => {}
             CoreEvent::CallState(_)
             | CoreEvent::CallParticipants { .. }
             | CoreEvent::ActiveCall { .. }

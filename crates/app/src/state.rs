@@ -1944,6 +1944,8 @@ impl App {
                 self.audio_card_saw(&event);
                 task = self.on_call_event(event);
             }
+            // The "Call mode" page (a later step) shows these.
+            CoreEvent::CallModeSupport { .. } | CoreEvent::CallMode { .. } => {}
             event @ (CoreEvent::UpdateAvailable { .. }
             | CoreEvent::UpdateInstalled { .. }
             | CoreEvent::UpdateInstallFailed

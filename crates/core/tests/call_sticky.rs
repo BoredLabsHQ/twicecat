@@ -303,7 +303,7 @@ mod matrix2 {
     }
 
     /// Waits until `user`'s newest `m.rtc.member` satisfies `done`.
-    async fn newest_member(
+    pub(super) async fn newest_member(
         reader: &matrix_sdk::Client,
         room_id: &str,
         user: &str,
@@ -326,7 +326,7 @@ mod matrix2 {
         }
     }
 
-    fn is_join(content: &Value) -> bool {
+    pub(super) fn is_join(content: &Value) -> bool {
         content["member"]["membership"] == "join"
     }
 
@@ -350,7 +350,7 @@ mod matrix2 {
     }
 
     /// A room for alice and carol where members may publish call memberships.
-    async fn room_for_alice_and_carol(
+    pub(super) async fn room_for_alice_and_carol(
         encrypted: bool,
     ) -> (matrix_sdk::Client, matrix_sdk::Client, String) {
         let env = TestEnv::load();
@@ -789,5 +789,169 @@ mod matrix2 {
             core.commands.send(Command::LeaveCall).await.unwrap();
             core.commands.send(Command::Shutdown).await.unwrap();
         }
+    }
+}
+
+mod automatic {
+    //! Alice with `Automatic`: Matrix 2.0 only when everyone else is sticky.
+
+    use super::matrix2::{is_join, newest_member, room_for_alice_and_carol};
+    use super::*;
+    use twicecat_core::api::RtcMode;
+
+    /// What carol holds before alice joins.
+    #[derive(Clone, Copy)]
+    enum Carol {
+        Nothing,
+        Sticky,
+        State,
+    }
+
+    /// Alice joins (as `Automatic`) a room where carol holds `carol`; returns
+    /// the mode the core reports, and checks the membership alice sent.
+    async fn alice_joins(carol: Carol, want: RtcMode) {
+        let env = TestEnv::load();
+        let alice_id = env.user_id(1);
+        let (_alice_raw, carol_raw, room_id) = room_for_alice_and_carol(false).await;
+        let room = room_id.as_str();
+        let dir = tempfile::tempdir().unwrap();
+        let mut alice = logged_in_core(dir.path(), 1).await;
+        wait_for_room(&mut alice, room).await;
+
+        if !matches!(carol, Carol::Nothing) {
+            carol_raw
+                .sync_once(SyncSettings::default())
+                .await
+                .expect("carol syncs");
+            let carol_room = carol_raw.get_room(room.try_into().unwrap()).expect("room");
+            let carol_id = env.user_id(3);
+            let device = carol_raw.device_id().expect("device").to_string();
+            match carol {
+                Carol::Sticky => {
+                    let uuid = "7d1f3f0e-6f6e-4a53-9a58-1f3a1c1f2f33";
+                    let content = ec_join(&carol_id, &device, uuid, env.get("LK_JWT_URL"), room);
+                    send_sticky(&carol_room, content).await;
+                }
+                Carol::State => {
+                    // What Element Call sends in Compatibility mode.
+                    let content = json!({
+                        "application": "m.call",
+                        "call_id": "",
+                        "scope": "m.room",
+                        "device_id": device,
+                        "membershipID": format!("{carol_id}:{device}"),
+                        "expires": 14_400_000,
+                        "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+                        "foci_preferred": [{
+                            "type": "livekit",
+                            "livekit_service_url": env.get("LK_JWT_URL"),
+                            "livekit_alias": room,
+                        }],
+                    });
+                    carol_room
+                        .send_state_event_raw(
+                            "org.matrix.msc3401.call.member",
+                            &format!("_{carol_id}_{device}_m.call"),
+                            content,
+                        )
+                        .await
+                        .expect("carol's state membership");
+                }
+                Carol::Nothing => {}
+            }
+            // Alice's core knows carol's membership before she joins.
+            let mut seen = Seen::default();
+            observe(&mut alice, &mut seen, room, |s| s.active_call == Some(1)).await;
+        }
+
+        alice
+            .commands
+            .send(Command::JoinCall {
+                room_id: RoomId::from(room),
+                intent: CallIntent::Audio,
+            })
+            .await
+            .unwrap();
+        let mode = expect_event(&mut alice, |e| {
+            matches!(
+                e,
+                CoreEvent::CallMode { .. } | CoreEvent::CallState(CallState::Left { .. })
+            )
+        })
+        .await;
+        assert!(
+            matches!(&mode, CoreEvent::CallMode { room_id: r, mode } if r.as_str() == room && *mode == want),
+            "{mode:?}"
+        );
+        // The mode comes before `Connected`.
+        let state = expect_event(&mut alice, |e| matches!(e, CoreEvent::CallState(_))).await;
+        assert!(
+            matches!(state, CoreEvent::CallState(CallState::Connected { .. })),
+            "{state:?}"
+        );
+
+        let sticky =
+            newest_member(&carol_raw, room, &alice_id, Duration::from_secs(5), is_join).await;
+        let state = common::calls::membership_of(&carol_raw, room, &alice_id).await;
+        match want {
+            RtcMode::Matrix2 => {
+                assert!(sticky.is_some(), "a sticky membership");
+                assert!(state.is_none(), "no state membership");
+            }
+            RtcMode::Compatibility => {
+                assert!(sticky.is_none(), "no sticky membership");
+                assert!(state.is_some(), "a state membership");
+            }
+        }
+        alice.commands.send(Command::LeaveCall).await.unwrap();
+        alice.commands.send(Command::Shutdown).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+    async fn joins_in_matrix2_when_the_other_member_is_sticky() {
+        alice_joins(Carol::Sticky, RtcMode::Matrix2).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+    async fn joins_in_compatibility_when_the_other_member_is_a_state_member() {
+        alice_joins(Carol::State, RtcMode::Compatibility).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+    async fn joins_in_compatibility_in_an_empty_room() {
+        alice_joins(Carol::Nothing, RtcMode::Compatibility).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+    async fn reports_that_the_server_supports_matrix2_after_login() {
+        let env = TestEnv::load();
+        let dir = tempfile::tempdir().unwrap();
+        let mut core = start_core(dir.path(), Arc::new(InMemorySecretStore::new()));
+        core.commands
+            .send(Command::LoginPassword {
+                username: env.user(1).to_owned(),
+                password: twicecat_core::api::Password::from(env.password(1)),
+                server: None,
+            })
+            .await
+            .unwrap();
+        let event = expect_event(&mut core, |e| {
+            matches!(e, CoreEvent::CallModeSupport { .. })
+        })
+        .await;
+        assert!(
+            matches!(
+                event,
+                CoreEvent::CallModeSupport {
+                    matrix2_available: true
+                }
+            ),
+            "{event:?}"
+        );
+        core.commands.send(Command::Shutdown).await.unwrap();
     }
 }

@@ -16,7 +16,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::CallIntent;
+use crate::api::{CallIntent, RtcMode, RtcModeChoice};
 
 /// The state event type (MSC3401, unstable prefix, as Element sends it).
 pub(crate) const CALL_MEMBER_EVENT: &str = "org.matrix.msc3401.call.member";
@@ -440,6 +440,42 @@ fn parse_rtc_content(
         joined_ms: origin_server_ts,
         expires_ms: expires_at_ms.saturating_sub(origin_server_ts),
     })
+}
+
+/// The format a call uses (decision D4). `others` are the other active
+/// members, merged (a device with both kinds counts as sticky), without
+/// this device.
+///
+/// - `Compatibility` is always Compatibility; `Matrix2` is Matrix 2.0 when
+///   the server supports sticky events.
+/// - `Automatic` is Matrix 2.0 only when the server supports sticky events,
+///   someone else is in the call and nobody there is state-only. An empty
+///   call is Compatibility (Element Call's default).
+///
+/// Whoever is in the room can keep a call in Compatibility with a state
+/// membership; that is the rule, and it keeps every member able to see
+/// the others. Nothing here asks the server.
+pub(crate) fn choose_mode(
+    choice: RtcModeChoice,
+    server_supports_sticky: bool,
+    others: &[Membership],
+) -> RtcMode {
+    let matrix2 = match choice {
+        RtcModeChoice::Compatibility => false,
+        RtcModeChoice::Matrix2 => server_supports_sticky,
+        RtcModeChoice::Automatic => server_supports_sticky && all_sticky(others),
+    };
+    if matrix2 {
+        RtcMode::Matrix2
+    } else {
+        RtcMode::Compatibility
+    }
+}
+
+/// At least one member, and every one is sticky: what `Automatic` needs
+/// before it asks whether the server supports sticky events.
+pub(crate) fn all_sticky(others: &[Membership]) -> bool {
+    !others.is_empty() && others.iter().all(|m| m.kind == Kind::Sticky)
 }
 
 /// Merges the state and the sticky memberships, oldest first. Both kinds
@@ -1119,6 +1155,41 @@ mod tests {
             joined_ms,
             ..member(user, "https://sfu", Some(FocusSelection::MultiSfu))
         }
+    }
+
+    #[test]
+    fn choose_mode_follows_the_rule() {
+        use RtcMode::{Compatibility as C, Matrix2 as M};
+        use RtcModeChoice as Ch;
+        let sticky = vec![
+            sticky_member("@a:x", "D1", 1),
+            sticky_member("@b:x", "D1", 2),
+        ];
+        let mixed = vec![
+            sticky_member("@a:x", "D1", 1),
+            state_member("@b:x", "D1", 2),
+        ];
+        let state = vec![state_member("@a:x", "D1", 1)];
+        let cases = [
+            (Ch::Compatibility, true, &sticky, C),
+            (Ch::Compatibility, true, &vec![], C),
+            (Ch::Matrix2, true, &vec![], M),
+            (Ch::Matrix2, true, &state, M),
+            (Ch::Matrix2, false, &sticky, C),
+            (Ch::Automatic, true, &vec![], C),
+            (Ch::Automatic, true, &sticky, M),
+            (Ch::Automatic, true, &mixed, C),
+            (Ch::Automatic, true, &state, C),
+            (Ch::Automatic, false, &sticky, C),
+        ];
+        for (choice, supported, others, want) in cases {
+            assert_eq!(
+                choose_mode(choice, supported, others),
+                want,
+                "{choice:?} {supported} {others:?}"
+            );
+        }
+        assert!(all_sticky(&sticky) && !all_sticky(&mixed) && !all_sticky(&[]));
     }
 
     #[test]

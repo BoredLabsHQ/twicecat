@@ -65,7 +65,7 @@ pub(crate) use self::media::{MediaNotice, VideoSource};
 use self::membership::MEMBERSHIP_EXPIRES;
 use self::own_membership::{
     Format, Join, OwnMembership, REJOIN_GIVE_UP, join_content, keep_membership,
-    schedule_delayed_leave, send_membership, use_sticky,
+    schedule_delayed_leave, send_membership,
 };
 pub(crate) use self::participants::active_memberships;
 use self::participants::{Ours, watch_participants};
@@ -73,7 +73,7 @@ use self::sfus::{Expected, Remotes, SfuManager, manage_sfus};
 use self::video::Videos;
 use crate::api::{
     AudioSettings, CallIntent, CoreError, CoreEvent, EncoderBackend, LocalVideo, RemoteCleaning,
-    RoomId, RtcModeChoice, SoundSource, UserId, VideoKind, VideoQuality, VideoTrackId,
+    RoomId, RtcMode, RtcModeChoice, SoundSource, UserId, VideoKind, VideoQuality, VideoTrackId,
     VoiceCleaning,
 };
 
@@ -133,6 +133,8 @@ pub(crate) struct CallSession {
     own_identity: String,
     /// Media is end-to-end encrypted (the room is).
     pub encrypted: bool,
+    /// The format this call uses, fixed for the whole join.
+    pub mode: RtcMode,
     /// Receives the other members' call keys, in an encrypted room.
     key_handler: Option<EventHandlerHandle>,
     /// The notification we sent as the first member, to tell its declines.
@@ -283,20 +285,40 @@ impl CallSession {
         let version = room
             .version()
             .map_or_else(|| "1".to_owned(), |v| v.as_str().to_owned());
-        // Only asked for Matrix 2.0, so a hung lookup cannot fail other joins.
-        let sticky_supported = if rtc_mode == RtcModeChoice::Matrix2 {
-            bounded("checking the homeserver's features", async {
-                Ok(client.supports_sticky_events().await.unwrap_or(false))
-            })
-            .await?
-        } else {
-            false
+        // The format is chosen once, here, and kept for the whole join,
+        // rejoins included. The members are read once: they also tell
+        // whether we are the first, who rings the others.
+        let own_identity = membership::member_id(&user_id, &device_id);
+        let others: Vec<_> = active_memberships(&room)
+            .await
+            .into_iter()
+            .filter(|m| m.backend_identity != own_identity)
+            .collect();
+        let first = others.is_empty();
+        // The homeserver is asked only when the answer can matter, and a
+        // hung lookup fails the join only when the user asked for Matrix 2.0.
+        let sticky_supported = match rtc_mode {
+            RtcModeChoice::Matrix2 => {
+                bounded("checking the homeserver's features", async {
+                    Ok(client.supports_sticky_events().await.unwrap_or(false))
+                })
+                .await?
+            }
+            RtcModeChoice::Automatic if membership::all_sticky(&others) => {
+                bounded("checking the homeserver's features", async {
+                    Ok(client.supports_sticky_events().await.unwrap_or(false))
+                })
+                .await
+                .unwrap_or(false)
+            }
+            RtcModeChoice::Automatic | RtcModeChoice::Compatibility => false,
         };
-        let sticky = use_sticky(rtc_mode, sticky_supported);
-        if rtc_mode == RtcModeChoice::Matrix2 && !sticky {
+        let mode = membership::choose_mode(rtc_mode, sticky_supported, &others);
+        if rtc_mode == RtcModeChoice::Matrix2 && mode == RtcMode::Compatibility {
             tracing::warn!("Matrix 2.0 calls need sticky events; joining in compatibility mode");
         }
-        let format = if sticky {
+        tracing::info!(?rtc_mode, ?mode, "chose the MatrixRTC mode for this call");
+        let format = if mode == RtcMode::Matrix2 {
             Format::new_sticky()
         } else {
             Format::State {
@@ -337,7 +359,6 @@ impl CallSession {
         let (announce, announce_rx) = watch::channel(audio.announce);
         let (to_engine, notices) = mpsc::channel(8);
         let (notices_all, from_connections) = mpsc::channel(16);
-        let own_identity = membership::member_id(&user_id, &device_id);
         let remotes: Remotes = Arc::default();
         let videos = Videos::new(&user_id, &device_id, Some(to_engine.clone()));
         let mut session = Self {
@@ -353,6 +374,7 @@ impl CallSession {
             announce,
             own_identity: own_identity.clone(),
             encrypted,
+            mode,
             key_handler: None,
             notification: None,
             notices,
@@ -400,12 +422,6 @@ impl CallSession {
                 },
             ));
         }
-        // Whether anyone else is in the call before we join: the first member
-        // rings the others (js-sdk `sendCallNotify`).
-        let first = active_memberships(&room)
-            .await
-            .iter()
-            .all(|m| m.backend_identity == own_identity);
         let membership_event = match bounded(
             "sending the call membership",
             send_membership(&room, &session.format, content),

@@ -184,6 +184,32 @@ struct Syncing {
     ringer: Ringer,
     /// Who is typing in each room, for the selected room's forwarder.
     typing: TypingWatch,
+    /// Whether the homeserver supports Matrix 2.0 calls, reported once.
+    mode_support: ModeSupport,
+}
+
+/// The `CoreEvent::CallModeSupport` check of one session.
+struct ModeSupport {
+    /// A check has succeeded (and its event is sent).
+    known: Arc<AtomicBool>,
+    /// The check in flight, if any. Ended with the session: it holds the
+    /// client.
+    task: Option<JoinHandle<()>>,
+}
+
+/// Longest the homeserver's features are waited for.
+const MODE_SUPPORT_LIMIT: Duration = Duration::from_secs(10);
+
+/// The `CallModeSupport` event for a check (`None`: it failed or took too
+/// long, which reads as unsupported), and whether the check is final. A
+/// failed one is tried again at the next join.
+fn mode_support_event(checked: Option<bool>) -> (CoreEvent, bool) {
+    (
+        CoreEvent::CallModeSupport {
+            matrix2_available: checked.unwrap_or(false),
+        },
+        checked.is_some(),
+    )
 }
 
 /// The room whose timeline is open, the task forwarding its diffs and the
@@ -348,6 +374,10 @@ impl Active {
         // is never deleted while SDK tasks still use it.
         sync.calls.stop().await;
         sync.ringer.stop().await;
+        if let Some(task) = sync.mode_support.task {
+            task.abort();
+            let _ = task.await;
+        }
         sync.cancel.cancel();
         let _ = sync.supervisor.await;
         sync.room_list.abort();
@@ -1905,6 +1935,8 @@ impl Engine {
         }))
         .await;
         let rtc_mode = self.audio_settings().await.rtc_mode;
+        // A check that failed earlier is retried now.
+        self.check_mode_support();
         let audio = self.start_call_audio().await;
         match CallSession::join(
             &client,
@@ -1932,7 +1964,13 @@ impl Engine {
                         .await;
                     }
                 }
+                let mode = session.mode;
                 self.call = Some(session);
+                self.emit(CoreEvent::CallMode {
+                    room_id: room_id.clone(),
+                    mode,
+                })
+                .await;
                 self.emit(CoreEvent::CallState(CallState::Connected {
                     room_id,
                     encrypted,
@@ -3235,8 +3273,43 @@ impl Engine {
                 calls,
                 ringer,
                 typing,
+                mode_support: ModeSupport {
+                    known: Arc::new(AtomicBool::new(false)),
+                    task: None,
+                },
             });
         }
+        self.check_mode_support();
+    }
+
+    /// Reports whether the homeserver supports Matrix 2.0 calls, unless it
+    /// already has (successfully) this session. Runs in a task: the network
+    /// call must not hold up the engine. The SDK caches the answer.
+    fn check_mode_support(&mut self) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        let client = active.client.clone();
+        let Some(sync) = active.sync.as_mut() else {
+            return;
+        };
+        let support = &mut sync.mode_support;
+        if support.known.load(Ordering::Relaxed)
+            || support.task.as_ref().is_some_and(|t| !t.is_finished())
+        {
+            return;
+        }
+        let known = support.known.clone();
+        let events = self.events.clone();
+        support.task = Some(tokio::spawn(async move {
+            let checked = tokio::time::timeout(MODE_SUPPORT_LIMIT, client.supports_sticky_events())
+                .await
+                .ok()
+                .and_then(Result::ok);
+            let (event, done) = mode_support_event(checked);
+            known.store(done, Ordering::Relaxed);
+            let _ = events.send(event).await;
+        }));
     }
 
     async fn on_change(&mut self, change: Option<SessionChange>) {
@@ -3352,6 +3425,22 @@ fn failure_reason(notice: &MediaNotice) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mode_support_reports_false_for_a_failed_check_and_retries_it() {
+        for (checked, available, done) in [
+            (Some(true), true, true),
+            (Some(false), false, true),
+            (None, false, false),
+        ] {
+            let (event, final_) = mode_support_event(checked);
+            assert!(
+                matches!(event, CoreEvent::CallModeSupport { matrix2_available } if matrix2_available == available),
+                "{checked:?}"
+            );
+            assert_eq!(final_, done, "{checked:?}");
+        }
+    }
 
     #[test]
     fn effective_mute_is_true_when_any_input_is() {

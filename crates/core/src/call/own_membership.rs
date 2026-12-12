@@ -35,7 +35,7 @@ use super::membership::{
     RTC_MEMBER_EVENT, STICKY_DURATION,
 };
 use super::now_ms;
-use crate::api::{CallIntent, CoreError, RtcModeChoice};
+use crate::api::{CallIntent, CoreError};
 
 /// Refresh our membership this long before it would expire.
 const REFRESH_MARGIN: Duration = Duration::from_secs(10 * 60);
@@ -108,16 +108,6 @@ pub(super) fn join_content(
             join.room_id,
             join.intent,
         ),
-    }
-}
-
-/// Whether to join in the Matrix 2.0 format: the user asks for it and the
-/// homeserver supports sticky events. `Automatic` means compatibility until
-/// the automatic rule exists.
-pub(super) fn use_sticky(choice: RtcModeChoice, server_supports_sticky: bool) -> bool {
-    match choice {
-        RtcModeChoice::Matrix2 => server_supports_sticky,
-        RtcModeChoice::Compatibility | RtcModeChoice::Automatic => false,
     }
 }
 
@@ -1131,15 +1121,6 @@ mod tests {
             .await
             .expect("the task finishes")
             .expect("no panic");
-    }
-
-    #[test]
-    fn matrix2_needs_server_support_and_the_rest_is_compatibility_for_now() {
-        assert!(use_sticky(RtcModeChoice::Matrix2, true));
-        assert!(!use_sticky(RtcModeChoice::Matrix2, false));
-        assert!(!use_sticky(RtcModeChoice::Compatibility, true));
-        assert!(!use_sticky(RtcModeChoice::Automatic, true));
-        assert!(!use_sticky(RtcModeChoice::Automatic, false));
     }
 
     fn sticky_format() -> Format {
