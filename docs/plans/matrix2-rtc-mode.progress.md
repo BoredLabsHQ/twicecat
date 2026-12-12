@@ -61,3 +61,14 @@ Task 6: complete (4f0ebd9..fa1ff2d, gate ok, security PASS, review PASS, evidenc
   - Human (Task 9): ring and answer/decline between Element Call in Matrix 2.0 mode and Twicecat, both directions.
   - Evidence: carol's received copy carrying msc4354_sticky is shown indirectly (the assertion reads alice's raw event; carol's ring fires only via the sticky path).
 Task 7: started
+Task 7: complete (8b1e9d1..a86fdcb, gate ok, security PASS, review PASS, evidence PROVEN)
+  evidence: docs/plans/matrix2-rtc-mode.evidence/task-7.md
+  notes:
+  - Review warning (a), carried into Task 8: a JoinCall for the room we're already in (engine/mod.rs ~1903) emits Connected without a preceding CallMode; the app must keep the last CallMode per room (or the engine should re-emit it there).
+  - Review warning (b) / security Low: the "first member" read (ringing decision) now happens before the delayed-leave schedule and the feature check (up to ~40 s earlier in the slow paths), widening the double-ring/no-ring window for simultaneous joins; fix: re-read active_memberships for `first` just before send_membership.
+  - Review warning (c): CallModeSupport can arrive more than once (false after a failed check, then true on retry); the doc says "once per session". Reword; the app treats the latest value as current.
+  - Security Low (accepted by the rule): a member can publish one sticky membership and leave, so an Automatic join picks Matrix 2.0 for an empty-in-practice call; the mode isn't revisited within a join.
+  - Review suggestions: deduplicate the two bounded feature-check blocks in join; rename `final_` in the engine test.
+  - Flake: call_sticky `a_sticky_member_is_seen_in_an_encrypted_room` timed out once in a full run (participants [alice]); it passed alone and on re-run. AGENTS.md rule 8: stop if it flakes again.
+  - Evidence: "chosen before the delayed leave" and "kept for rejoins" are shown by code inspection only.
+Task 8: started
