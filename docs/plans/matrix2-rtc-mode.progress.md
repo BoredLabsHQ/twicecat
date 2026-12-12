@@ -89,3 +89,11 @@ Task 9: complete (d91aeaf..941f38d, gate ok, security PASS, review PASS, evidenc
   - Review suggestions: the `format!("{}==", ...)` padded key line wants a comment or the e2ee padded_base64 helper; the README line was an unrequested (accurate) addition.
   - Flake: call_ringing `a_sticky_ring_from_a_state_member_rings_when_there_is_no_slot` failed once in the implementer's run (assert at call_ringing.rs:901), passed on re-run and in the evidence run. Both known flakes passed in the evidence run.
   - The bundled Element Web's EC Matrix 2.0 support is unknown (element profile not started); on the human checklist with the EC version.
+Final evidence: EVIDENCE: PROVEN (docs/plans/matrix2-rtc-mode.evidence/final.md)
+Final review: VERDICT: PASS
+  warnings (not fixed; for the user):
+  - W1: D3 follow-up issue unfiled (awaits the user's go-ahead); PROGRESS.md line ~3740 points at the scratchpad draft instead of docs/plans/matrix2-rtc-mode.evidence/issue-d3-url-transports-draft.md.
+  - W2: two one-off flakes in the new sticky paths (call_sticky encrypted-room member, call_ringing no-slot ring). Possible real race: a sticky m.rtc.member arriving before its megolm key may never be re-read by the tracker in call/sticky.rs if the SDK doesn't emit `updated` on decryption. Unconfirmed.
+  - W3: plan Task 3 (line ~213) still says the UUID is the ParticipantId; the code deliberately uses user:device.
+  - W4: jwt::service_url_allowed now rejects query/fragment/userinfo for our own homeserver's service in every mode, so "Compatibility unchanged" isn't strictly true.
+  suggestions: one MAX_MEMBER_ID constant; a shared keyed cache for sticky.rs/sticky_calls.rs; dedupe the bounded feature check in join; comment CI's duplicate dev flag; inconsistent Step trailers on ledger commits; tidy the remote_service_allowed doc comment; rename the one-direction "hear_each_other" tests.
