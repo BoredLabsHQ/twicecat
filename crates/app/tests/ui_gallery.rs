@@ -353,6 +353,8 @@ fn the_fixture_reaches_every_screen_it_names() {
         "settings-audio-ringtone-sounds-off",
         "settings-audio-other-voices",
         "settings-audio-announce",
+        "settings-audio-call-mode",
+        "settings-audio-call-mode-unavailable",
         "settings-audio-diagnostics",
         "settings",
         "settings-appearance",
@@ -3634,7 +3636,7 @@ mod audio {
         }
     }
 
-    const PAGE_SCENARIOS: [&str; 17] = [
+    const PAGE_SCENARIOS: [&str; 19] = [
         "settings-audio-devices",
         "settings-audio-talking",
         "settings-audio-talking-capturing",
@@ -3650,6 +3652,8 @@ mod audio {
         "settings-audio-ringtone-sounds-off",
         "settings-audio-other-voices",
         "settings-audio-announce",
+        "settings-audio-call-mode",
+        "settings-audio-call-mode-unavailable",
         "settings-audio-diagnostics",
         "settings-audio-diagnostics-dropouts",
     ];
@@ -3884,6 +3888,8 @@ mod audio {
             (AudioPage::Ringtone, "settings-audio-ringtone-sounds-off"),
             (AudioPage::OtherVoices, "settings-audio-other-voices"),
             (AudioPage::Announce, "settings-audio-announce"),
+            (AudioPage::CallMode, "settings-audio-call-mode"),
+            (AudioPage::CallMode, "settings-audio-call-mode-unavailable"),
             (AudioPage::Diagnostics, "settings-audio-diagnostics"),
         ] {
             apps.push((page, name.to_owned(), page_app(name)));
@@ -4048,14 +4054,39 @@ mod audio {
     #[test]
     fn the_list_lists_the_audio_pages_under_voice_and_audio_only_with_the_switch_on() {
         let renderer = renderer();
-        let labels = |name: &str| -> Vec<String> {
-            let app = page_app(name);
-            senders(&app, &renderer, WIDE)
-                .into_iter()
-                .map(|(_, t)| t)
-                .collect()
+        // The list is taller than the card: what is at its top and, after
+        // turning the wheel over it, at its end.
+        let on: Vec<String> = {
+            let app = page_app("settings-audio-devices");
+            let mut laid = Laid::new(&app, &renderer, WIDE);
+            laid.settle(&renderer, WIDE);
+            let top = senders_in(&mut laid, &renderer, WIDE);
+            let over_list = top
+                .iter()
+                .find(|(_, t)| t == "Audio(Page(Devices))")
+                .map(|(r, _)| r.center())
+                .expect("the list shows the first audio page");
+            let wheel = Event::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels {
+                    x: 0.0,
+                    y: -10_000.0,
+                },
+            });
+            let mut ignored: Vec<Message> = Vec::new();
+            let mut shell = Shell::new(&mut ignored);
+            laid.element.as_widget_mut().update(
+                &mut laid.tree,
+                &wheel,
+                Layout::new(&laid.node),
+                mouse::Cursor::Available(over_list),
+                &renderer,
+                &mut clipboard::Null,
+                &mut shell,
+                &Rectangle::with_size(WIDE),
+            );
+            let end = senders_in(&mut laid, &renderer, WIDE);
+            top.into_iter().chain(end).map(|(_, t)| t).collect()
         };
-        let on = labels("settings-audio-devices");
         for page in AudioPage::ALL {
             assert!(
                 on.iter().any(|t| *t == format!("Audio(Page({page:?}))")),
@@ -4071,6 +4102,28 @@ mod audio {
             .map(|(_, t)| t)
             .collect();
         assert!(!off.iter().any(|t| t.starts_with("Audio(Page(")), "{off:?}");
+    }
+
+    /// The call mode is an advanced setting: the simple Voice & audio page
+    /// neither names it nor has a control that sets it.
+    #[test]
+    fn the_simple_voice_and_audio_page_has_no_call_mode() {
+        let renderer = renderer();
+        let mut app = scenario_app("settings-voice-audio");
+        app.window_width = WIDE.width;
+        let sent = clicked(&app, &renderer);
+        assert!(!sent.is_empty(), "no click reached the page");
+        assert!(
+            !sent.iter().any(|m| matches!(m, AudioMessage::RtcMode(_))),
+            "{sent:?}"
+        );
+        let mut laid = Laid::new(&app, &renderer, WIDE);
+        let shown: Vec<String> = texts(&mut laid, &renderer)
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        assert!(shown.iter().any(|t| t == "Noise reduction"), "{shown:?}");
+        assert!(!shown.iter().any(|t| t.contains("Call mode")), "{shown:?}");
     }
 }
 
@@ -4541,6 +4594,11 @@ fn gap(a: Rectangle, b: Rectangle) -> f32 {
 fn senders(app: &App, renderer: &Renderer, size: Size) -> Vec<(Rectangle, String)> {
     let mut laid = Laid::new(app, renderer, size);
     laid.settle(renderer, size);
+    senders_in(&mut laid, renderer, size)
+}
+
+/// [`senders`] of a tree as it is now, with whatever was scrolled in it.
+fn senders_in(laid: &mut Laid<'_>, renderer: &Renderer, size: Size) -> Vec<(Rectangle, String)> {
     let mut all = Vec::new();
     collect_bounds(&laid.node, iced::Point::ORIGIN, &mut all, 0);
     let mut out: Vec<(Rectangle, String)> = Vec::new();
@@ -4548,7 +4606,7 @@ fn senders(app: &App, renderer: &Renderer, size: Size) -> Vec<(Rectangle, String
         if rect.width <= 0.0 || rect.height <= 0.0 {
             continue;
         }
-        for message in click(&mut laid, renderer, size, rect.center()) {
+        for message in click(laid, renderer, size, rect.center()) {
             let text = format!("{message:?}");
             // Keep the largest node of each message (the button, not its
             // text), at each place.

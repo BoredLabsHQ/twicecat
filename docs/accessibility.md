@@ -213,10 +213,10 @@ after a close.
   off by default and remembered) adds, under a rule on the same pages, what
   a person with little technical knowledge does not need: density and the
   room list (Appearance), keywords, message content in notifications and the
-  tray badge (Notifications), the nine audio pages listed under Voice & audio
+  tray badge (Notifications), the ten audio pages listed under Voice & audio
   (Devices, Talking, Microphone, Levels, Mic test, Ringtone, Other voices,
-  Announce, Diagnostics; indented in the list, which scrolls), and on Video every option the camera and screen sharing can
-  be tuned by. A simple page never shows a control that only does something
+  Announce, Call mode, Diagnostics; indented in the list, which scrolls), and
+  on Video every option the camera and screen sharing can be tuned by. A simple page never shows a control that only does something
   at the advanced level, and every setting an advanced person changed stays
   in force when the switch goes back off. The simple Voice & audio page
   holds the microphone, the speakers, the volume, how you talk (and the key),
