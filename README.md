@@ -6,7 +6,9 @@ A native desktop [Matrix](https://matrix.org) client, written in Rust with [iced
 
 - **Chat:** rooms and direct messages, replies, edits, reactions, mentions and markdown, files and images, notifications.
 - **End-to-end encryption:** device verification, cross-signing, key backup and recovery, sessions.
-- **Calls:** voice and video calls (MatrixRTC on a LiveKit SFU, compatible with Element Call), screen sharing, push-to-talk with a global key or a gamepad button, and noise suppression on the CPU or the GPU.
+- **Calls:** voice and video calls (MatrixRTC on a LiveKit SFU, compatible with Element Call, in its Compatibility and Matrix 2.0 modes), screen sharing, push-to-talk with a global key or a gamepad button, and noise suppression on the CPU or the GPU.
+
+**Known limits:** if Twicecat crashes during a Matrix 2.0 call in an encrypted room, people who joined the room, or signed in on a new device, after Twicecat joined the call can keep seeing it in the call for up to an hour (call pill, ringing and room list count), as with Element Call.
 
 ![The main window with a room open](docs/images/room.png)
 
