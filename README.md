@@ -6,7 +6,7 @@ A native desktop [Matrix](https://matrix.org) client, written in Rust with [iced
 
 - **Chat:** rooms and direct messages, replies, edits, reactions, mentions and markdown, files and images, notifications.
 - **End-to-end encryption:** device verification, cross-signing, key backup and recovery, sessions.
-- **Calls:** voice and video calls (MatrixRTC on a LiveKit SFU, compatible with Element Call), screen sharing, push-to-talk with a global key or a gamepad button, and noise suppression on the CPU or the GPU.
+- **Calls:** voice and video calls (MatrixRTC on a LiveKit SFU, compatible with Element Call, in its Compatibility and Matrix 2.0 modes), screen sharing, push-to-talk with a global key or a gamepad button, and noise suppression on the CPU or the GPU.
 
 ![The main window with a room open](docs/images/room.png)
 

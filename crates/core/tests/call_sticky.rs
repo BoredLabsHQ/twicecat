@@ -111,6 +111,33 @@ struct Seen {
     active_call: Option<u32>,
 }
 
+/// Takes what `event` says of the call in `room_id` into `seen`.
+fn absorb(seen: &mut Seen, event: &CoreEvent, room_id: &str) {
+    match event {
+        CoreEvent::CallParticipants { diffs, .. } => {
+            for diff in diffs {
+                ListDiff::apply(diff, &mut seen.participants);
+            }
+        }
+        CoreEvent::ActiveCall {
+            room_id: r,
+            participants,
+        } if r.as_str() == room_id => seen.active_call = Some(*participants),
+        _ => {}
+    }
+}
+
+fn timed_out(seen: &Seen) -> ! {
+    panic!(
+        "timed out; participants {:?}, active call {:?}",
+        seen.participants
+            .iter()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        seen.active_call
+    );
+}
+
 /// Reads events until `done` is satisfied by the last participants and the
 /// last `ActiveCall` count of `room_id`.
 async fn observe(
@@ -125,29 +152,41 @@ async fn observe(
                 return;
             }
             match core.events.recv().await {
-                Some(CoreEvent::CallParticipants { diffs, .. }) => {
-                    for diff in diffs {
-                        ListDiff::apply(&diff, &mut seen.participants);
-                    }
-                }
-                Some(CoreEvent::ActiveCall {
-                    room_id: r,
-                    participants,
-                }) if r.as_str() == room_id => seen.active_call = Some(participants),
-                Some(_) => {}
+                Some(event) => absorb(seen, &event, room_id),
                 None => panic!("event channel closed"),
             }
         }
     };
     if tokio::time::timeout(DEFAULT_TIMEOUT, wait).await.is_err() {
-        panic!(
-            "timed out; participants {:?}, active call {:?}",
-            seen.participants
-                .iter()
-                .map(|p| p.id.as_str())
-                .collect::<Vec<_>>(),
-            seen.active_call
-        );
+        timed_out(seen);
+    }
+}
+
+/// Like `expect_event`, but what the events before (and including) the
+/// match say of the call goes into `seen` too: the participants are only
+/// reported when they change, so one read past would be lost.
+async fn expect_tracking(
+    core: &mut CoreHandle,
+    seen: &mut Seen,
+    room_id: &str,
+    matches: impl Fn(&CoreEvent) -> bool,
+) -> CoreEvent {
+    let wait = async {
+        loop {
+            match core.events.recv().await {
+                Some(event) => {
+                    absorb(seen, &event, room_id);
+                    if matches(&event) {
+                        return event;
+                    }
+                }
+                None => panic!("event channel closed"),
+            }
+        }
+    };
+    match tokio::time::timeout(DEFAULT_TIMEOUT, wait).await {
+        Ok(event) => event,
+        Err(_) => timed_out(seen),
     }
 }
 
@@ -789,6 +828,629 @@ mod matrix2 {
             core.commands.send(Command::LeaveCall).await.unwrap();
             core.commands.send(Command::Shutdown).await.unwrap();
         }
+    }
+
+    // ---- Element Call (EC v0.30.1) in Matrix 2.0 mode, played by a plain client ----
+
+    /// `MXID_PATTERN` of js-sdk (`/@.+:.+/`, not anchored).
+    fn looks_like_mxid(s: &str) -> bool {
+        s.char_indices().filter(|(_, c)| *c == '@').any(|(i, _)| {
+            let rest = &s[i + 1..];
+            rest.char_indices()
+                .any(|(j, c)| c == ':' && j >= 1 && j + 1 < rest.len())
+        })
+    }
+
+    /// Port of js-sdk `checkRtcMembershipData` (src/matrixrtc/membershipData/rtc.ts,
+    /// matrix-js-sdk HEAD): the checks Element Call runs on a joined sticky
+    /// `m.rtc.member` before it counts it. `Err` lists what is wrong.
+    fn check_rtc_membership_data(data: &Value, sender: &str) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        let is_object = |v: Option<&Value>| v.is_some_and(Value::is_object);
+        let is_string = |v: Option<&Value>| v.is_some_and(Value::is_string);
+        let app_type = data.pointer("/application/type").and_then(Value::as_str);
+        let prefix = format!("{}#", app_type.unwrap_or("undefined"));
+
+        match data.get("slot_id").and_then(Value::as_str) {
+            None => errors.push("slot_id must be string".to_owned()),
+            Some(slot) if !slot.starts_with(&prefix) => {
+                errors.push(format!("slot_id must start with {prefix}"));
+            }
+            // `slotIdToDescription`: exactly one `#`.
+            Some(slot) if slot.split('#').count() > 2 => {
+                errors.push("slot_id was badly formed".to_owned());
+            }
+            Some(_) => {}
+        }
+
+        match data.get("member").filter(|m| m.is_object()) {
+            None => errors.push("member must be an object".to_owned()),
+            Some(member) => {
+                match member.get("user_id").and_then(Value::as_str) {
+                    None => errors.push("member.user_id must be string".to_owned()),
+                    Some(user) if !looks_like_mxid(user) => {
+                        errors.push("member.user_id must be a valid mxid".to_owned());
+                    }
+                    Some(user) if user != sender => {
+                        errors.push("member.user_id must match the sender".to_owned());
+                    }
+                    Some(_) => {}
+                }
+                if !is_string(member.get("device_id")) {
+                    errors.push("member.device_id must be string".to_owned());
+                }
+                if !is_string(member.get("id")) {
+                    errors.push("member.id must be string".to_owned());
+                }
+                if member.get("membership").and_then(Value::as_str) != Some("join") {
+                    errors.push("member.membership must be join".to_owned());
+                }
+            }
+        }
+
+        match data.get("application").filter(|a| a.is_object()) {
+            None => errors.push("application must be an object".to_owned()),
+            Some(app) => match app.get("type").and_then(Value::as_str) {
+                None => errors.push("application.type must be a string".to_owned()),
+                Some(t) if t.contains('#') => {
+                    errors.push("application.type must not include \"#\"".to_owned());
+                }
+                Some(_) => {}
+            },
+        }
+
+        let transports = data.get("transports").filter(|t| t.is_object());
+        match transports
+            .and_then(|t| t.get("published"))
+            .and_then(Value::as_array)
+        {
+            None => errors.push("transports.published must be an array".to_owned()),
+            Some(published) => {
+                if !published
+                    .iter()
+                    .all(|t| is_object(Some(t)) && is_string(t.get("type")))
+                {
+                    errors.push(
+                        "transports.published entries must be objects with a string type"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        if !transports
+            .and_then(|t| t.get("can_subscribe"))
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().all(Value::is_string))
+        {
+            errors.push("transports.can_subscribe must be an array of strings".to_owned());
+        }
+
+        // `??` skips null as well as undefined.
+        let present = |key: &str| data.get(key).filter(|v| !v.is_null());
+        if present("sticky_key")
+            .or(present("msc4354_sticky_key"))
+            .is_none()
+        {
+            errors.push("sticky_key or msc4354_sticky_key must be a defined".to_owned());
+        }
+        for key in ["sticky_key", "msc4354_sticky_key"] {
+            if data.get(key).is_some_and(|v| !v.is_string()) {
+                errors.push(format!("{key} must be a string"));
+            }
+        }
+        if let (Some(a), Some(b)) = (data.get("sticky_key"), data.get("msc4354_sticky_key"))
+            && a != b
+        {
+            errors.push(
+                "sticky_key and msc4354_sticky_key must be equal if both are defined".to_owned(),
+            );
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    #[test]
+    fn the_ported_check_accepts_the_fixture_and_rejects_what_js_sdk_rejects() {
+        let fixture = ec_join(
+            "@carol:example.org",
+            "ECDEVICE",
+            "5c1f3f0e-6f6e-4a53-9a58-1f3a1c1f2f11",
+            "https://rtc.example.org/livekit/jwt",
+            "!room:example.org",
+        );
+        assert_eq!(
+            check_rtc_membership_data(&fixture, "@carol:example.org"),
+            Ok(())
+        );
+        let bad = |edit: &dyn Fn(&mut Value)| {
+            let mut v = fixture.clone();
+            edit(&mut v);
+            check_rtc_membership_data(&v, "@carol:example.org").is_err()
+        };
+        assert!(
+            check_rtc_membership_data(&fixture, "@mallory:example.org").is_err(),
+            "sender mismatch"
+        );
+        assert!(bad(&|v| v["slot_id"] = json!("m.call#a#b")), "two #");
+        assert!(bad(&|v| v["slot_id"] = json!("other#ROOM")), "slot prefix");
+        assert!(bad(&|v| v["member"]["user_id"] = json!("carol")), "mxid");
+        assert!(
+            bad(&|v| v["member"]["membership"] = json!("leave")),
+            "leave"
+        );
+        assert!(
+            bad(&|v| v["application"]["type"] = json!("m#call")),
+            "app #"
+        );
+        assert!(
+            bad(&|v| v["transports"]["published"] = json!({})),
+            "published"
+        );
+        assert!(
+            bad(&|v| v["transports"]["can_subscribe"] = json!([1])),
+            "subscribe"
+        );
+        assert!(
+            bad(&|v| v["msc4354_sticky_key"] = Value::Null),
+            "no sticky key"
+        );
+        assert!(
+            bad(&|v| v["sticky_key"] = json!("other")),
+            "unequal sticky keys"
+        );
+    }
+
+    /// Alice's newest sticky join as carol decrypts it (in an encrypted room
+    /// the timeline reads of `newest_member` only see ciphertext).
+    async fn decrypted_join_of(
+        reader: &matrix_sdk::Client,
+        room_id: &str,
+        user: &str,
+    ) -> Option<Value> {
+        use matrix_sdk::room::MessagesOptions;
+        let room = reader.get_room(room_id.try_into().unwrap())?;
+        let deadline = tokio::time::Instant::now() + DEFAULT_TIMEOUT;
+        loop {
+            // Her room key reaches carol in a sync.
+            reader.sync_once(SyncSettings::default()).await.ok()?;
+            let reply = room.messages(MessagesOptions::backward()).await.ok()?;
+            let join = reply
+                .chunk
+                .iter()
+                .filter_map(|e| e.raw().deserialize_as::<Value>().ok())
+                .find(|e| e["type"] == "m.rtc.member" && e["sender"] == user)
+                .map(|e| e["content"].clone())
+                .filter(is_join);
+            if join.is_some() || tokio::time::Instant::now() >= deadline {
+                return join;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    /// A LiveKit participant `device` of `client`'s user on the SFU behind
+    /// `service` (a call service URL), as Element Call's: with the call's
+    /// frame encryption when `keys` is given.
+    async fn ec_participant(
+        client: &matrix_sdk::Client,
+        service: &str,
+        room_id: &str,
+        device: &str,
+        keys: Option<livekit::e2ee::key_provider::KeyProvider>,
+    ) -> (
+        livekit::prelude::Room,
+        tokio::sync::mpsc::UnboundedReceiver<livekit::prelude::RoomEvent>,
+    ) {
+        use livekit::e2ee::{E2eeOptions, EncryptionType};
+        use livekit::prelude::{Room, RoomOptions};
+        use matrix_sdk::ruma::api::client::account::request_openid_token;
+
+        let openid = client
+            .send(request_openid_token::v3::Request::new(
+                client.user_id().unwrap().to_owned(),
+            ))
+            .await
+            .unwrap();
+        let body = json!({
+            "room": room_id,
+            "openid_token": {
+                "access_token": openid.access_token,
+                "token_type": openid.token_type,
+                "matrix_server_name": openid.matrix_server_name,
+                "expires_in": openid.expires_in.as_secs(),
+            },
+            "device_id": device,
+        });
+        let reply = matrix_sdk::reqwest::Client::new()
+            .post(format!("{service}/sfu/get"))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        let mut options = RoomOptions::default();
+        options.encryption = keys.map(|key_provider| E2eeOptions {
+            encryption_type: EncryptionType::Gcm,
+            key_provider,
+        });
+        Room::connect(
+            reply["url"].as_str().unwrap(),
+            reply["jwt"].as_str().unwrap(),
+            options,
+        )
+        .await
+        .expect("the Element Call participant connects")
+    }
+
+    /// A call key: its index and bytes.
+    type CallKey = (u8, Vec<u8>);
+
+    /// What `events` (of a LiveKit room) bring of the audio published by
+    /// the participant whose identity starts with `publisher`.
+    fn record_audio(
+        mut events: tokio::sync::mpsc::UnboundedReceiver<livekit::prelude::RoomEvent>,
+        publisher: &str,
+    ) -> Arc<Mutex<Vec<f32>>> {
+        use futures_util::StreamExt as _;
+        use livekit::prelude::{RemoteTrack, RoomEvent};
+        use livekit::webrtc::audio_stream::native::NativeAudioStream;
+
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let (sink, publisher) = (heard.clone(), publisher.to_owned());
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if let RoomEvent::TrackSubscribed {
+                    track: RemoteTrack::Audio(track),
+                    participant,
+                    ..
+                } = event
+                {
+                    if !participant.identity().as_str().starts_with(&publisher) {
+                        continue;
+                    }
+                    let mut stream = NativeAudioStream::new(track.rtc_track(), 48_000, 1);
+                    let sink = sink.clone();
+                    tokio::spawn(async move {
+                        while let Some(frame) = stream.next().await {
+                            sink.lock()
+                                .unwrap()
+                                .extend(frame.data.iter().map(|s| f32::from(*s) / 32768.0));
+                        }
+                    });
+                }
+            }
+        });
+        heard
+    }
+
+    /// The level of a `hz` tone in `samples`, waited for until it is above
+    /// [`HEARD`] (or [`DEFAULT_TIMEOUT`] has passed).
+    async fn tone_heard(samples: &Mutex<Vec<f32>>, hz: f32) -> f32 {
+        let deadline = tokio::time::Instant::now() + DEFAULT_TIMEOUT;
+        loop {
+            let level = level_of(&samples.lock().unwrap(), hz, 2.0);
+            if level > HEARD || tokio::time::Instant::now() >= deadline {
+                return level;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// Publishes a `hz` tone on `room`.
+    async fn publish_tone(room: &livekit::prelude::Room, hz: f32) {
+        use livekit::options::TrackPublishOptions;
+        use livekit::prelude::{LocalAudioTrack, LocalTrack, TrackSource};
+        use livekit::webrtc::audio_frame::AudioFrame;
+        use livekit::webrtc::audio_source::native::NativeAudioSource;
+        use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
+
+        let audio = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 50);
+        let track =
+            LocalAudioTrack::create_audio_track("tone", RtcAudioSource::Native(audio.clone()));
+        room.local_participant()
+            .publish_track(
+                LocalTrack::Audio(track),
+                TrackPublishOptions {
+                    source: TrackSource::Microphone,
+                    ..TrackPublishOptions::default()
+                },
+            )
+            .await
+            .expect("publishes a tone");
+        tokio::spawn(async move {
+            let mut n = 0u64;
+            let mut ticker = tokio::time::interval(Duration::from_millis(10));
+            loop {
+                ticker.tick().await;
+                let data: Vec<i16> = (0..480)
+                    .map(|i| {
+                        let t = (n + i) as f32 / RATE;
+                        (0.3 * (2.0 * std::f32::consts::PI * hz * t).sin() * f32::from(i16::MAX))
+                            as i16
+                    })
+                    .collect();
+                n += 480;
+                let frame = AudioFrame {
+                    data: data.into(),
+                    sample_rate: 48_000,
+                    num_channels: 1,
+                    samples_per_channel: 480,
+                };
+                if audio.capture_frame(&frame).await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// Element Call 0.30.1 in Matrix 2.0 mode is carol (a plain client): its
+    /// sticky join (the js-sdk fixture) names the second call service, and a
+    /// LiveKit participant `carol:DEVICE` publishes a tone there. Alice, on
+    /// `Automatic`, joins in Matrix 2.0 mode, hears it, lists carol, and her
+    /// own sticky membership passes js-sdk's `checkRtcMembershipData`. In an
+    /// encrypted room carol's key comes as `m.rtc.encryption_key`.
+    async fn element_call_and_alice_hear_each_other(encrypted: bool) {
+        use livekit::e2ee::key_provider::{
+            KeyDerivationAlgorithm, KeyProvider, KeyProviderOptions,
+        };
+        use livekit::id::ParticipantIdentity;
+        use matrix_sdk::deserialized_responses::EncryptionInfo;
+        use matrix_sdk::ruma::events::{
+            AnyToDeviceEvent, AnyToDeviceEventContent, ToDeviceEventType,
+        };
+        use matrix_sdk::ruma::serde::{Base64, Raw};
+        use matrix_sdk::ruma::to_device::DeviceIdOrAllDevices;
+        use std::collections::BTreeMap;
+
+        const CAROL_HZ: f32 = 600.0;
+        let env = TestEnv::load();
+        let (alice_id, carol_id) = (env.user_id(1), env.user_id(3));
+        let (_alice_raw, carol_raw, room_id) = room_for_alice_and_carol(encrypted).await;
+        let room = room_id.as_str();
+        let alice_audio = Duplex::new(1000.0);
+        let dir = tempfile::tempdir().unwrap();
+        let mut alice = login(
+            start_core_with_audio(
+                dir.path(),
+                Arc::new(InMemorySecretStore::new()),
+                AudioBackend::Virtual(alice_audio.clone()),
+            ),
+            1,
+        )
+        .await;
+        wait_for_room(&mut alice, room).await;
+        use_mode(&mut alice, tone_settings(RtcModeChoice::Automatic)).await;
+
+        carol_raw
+            .sync_once(SyncSettings::default())
+            .await
+            .expect("carol syncs");
+        let carol_room = carol_raw.get_room(room.try_into().unwrap()).expect("room");
+        let carol_device = carol_raw.device_id().expect("device").to_string();
+        let identity = format!("{carol_id}:{carol_device}");
+
+        // Element Call's LiveKit side: carol:DEVICE on the second SFU, with
+        // the call's frame key in an encrypted room.
+        let mut key = [0u8; 16];
+        rand::fill(&mut key);
+        let new_provider = || {
+            KeyProvider::new(KeyProviderOptions {
+                ratchet_window_size: 10,
+                failure_tolerance: 10,
+                key_ring_size: 256,
+                key_derivation_algorithm: KeyDerivationAlgorithm::HKDF,
+                ..KeyProviderOptions::default()
+            })
+        };
+        let keys = encrypted.then(|| {
+            let provider = new_provider();
+            provider.set_key(&ParticipantIdentity(identity.clone()), 0, key.to_vec());
+            provider
+        });
+        // The key alice sends carol (as `m.rtc.encryption_key`), as carol's
+        // client receives it.
+        let from_alice: Arc<Mutex<Option<CallKey>>> = Arc::default();
+        {
+            let slot = from_alice.clone();
+            carol_raw.add_event_handler(
+                move |event: Raw<AnyToDeviceEvent>, info: Option<EncryptionInfo>| {
+                    let slot = slot.clone();
+                    async move {
+                        let Ok(event) = event.deserialize_as::<Value>() else {
+                            return;
+                        };
+                        if event["type"] != "m.rtc.encryption_key" || info.is_none() {
+                            return;
+                        }
+                        let media = &event["content"]["media_key"];
+                        let (Some(index), Some(text)) =
+                            (media["index"].as_u64(), media["key"].as_str())
+                        else {
+                            return;
+                        };
+                        if let (Ok(index), Ok(key)) = (
+                            u8::try_from(index),
+                            Base64::<matrix_sdk::ruma::serde::base64::Standard>::parse(text),
+                        ) {
+                            *slot.lock().unwrap() = Some((index, key.as_bytes().to_vec()));
+                        }
+                    }
+                },
+            );
+        }
+        let service_b = env.get("LK_JWT_URL_B");
+        let (carol_sfu, _) = ec_participant(&carol_raw, service_b, room, &carol_device, keys).await;
+        publish_tone(&carol_sfu, CAROL_HZ).await;
+
+        // Its Matrix 2.0 join, with the second service's URL.
+        let uuid = "5c1f3f0e-6f6e-4a53-9a58-1f3a1c1f2f11";
+        send_sticky(
+            &carol_room,
+            ec_join(&carol_id, &carol_device, uuid, service_b, room),
+        )
+        .await;
+        let mut seen = Seen::default();
+        observe(&mut alice, &mut seen, room, |s| s.active_call == Some(1)).await;
+
+        alice
+            .commands
+            .send(Command::JoinCall {
+                room_id: RoomId::from(room),
+                intent: CallIntent::Audio,
+            })
+            .await
+            .unwrap();
+        let mode = expect_tracking(&mut alice, &mut seen, room, |e| {
+            matches!(
+                e,
+                CoreEvent::CallMode { .. } | CoreEvent::CallState(CallState::Left { .. })
+            )
+        })
+        .await;
+        assert!(
+            matches!(&mode, CoreEvent::CallMode { mode, .. } if *mode == twicecat_core::api::RtcMode::Matrix2),
+            "Automatic joins an Element Call Matrix 2.0 call in Matrix 2.0 mode: {mode:?}"
+        );
+        let state = expect_tracking(&mut alice, &mut seen, room, |e| {
+            matches!(e, CoreEvent::CallState(_))
+        })
+        .await;
+        assert!(
+            matches!(state, CoreEvent::CallState(CallState::Connected { .. })),
+            "{state:?}"
+        );
+        // One `seen` throughout: carol may be listed in the very report that
+        // first lists alice.
+        observe(&mut alice, &mut seen, room, |s| {
+            s.participants.iter().any(|p| p.is_local)
+        })
+        .await;
+        let local = seen
+            .participants
+            .iter()
+            .find(|p| p.is_local)
+            .expect("the local participant")
+            .clone();
+
+        // Carol reads alice's sticky membership as Element Call would.
+        let joined = if encrypted {
+            decrypted_join_of(&carol_raw, room, &alice_id).await
+        } else {
+            newest_member(&carol_raw, room, &alice_id, DEFAULT_TIMEOUT, is_join).await
+        }
+        .expect("alice's sticky join");
+        if let Err(errors) = check_rtc_membership_data(&joined, &alice_id) {
+            panic!("js-sdk would reject alice's membership: {errors:?}\n{joined}");
+        }
+        assert_eq!(joined["member"]["device_id"], local.device_id.as_str());
+
+        if encrypted {
+            // Element Call sends its key to the joiner, as `m.rtc.encryption_key`.
+            let content = json!({
+                "room_id": room,
+                "member_id": uuid,
+                "media_key": { "index": 0, "key": format!("{}==", matrix_sdk::ruma::serde::Base64::<matrix_sdk::ruma::serde::base64::Standard, _>::new(&key[..]).encode()) },
+                "member": { "claimed_device_id": carol_device },
+            });
+            let to = BTreeMap::from([(
+                alice_id.as_str().try_into().expect("alice's user ID"),
+                vec![DeviceIdOrAllDevices::DeviceId(
+                    local.device_id.as_str().into(),
+                )],
+            )]);
+            let failed = carol_raw
+                .send_encrypted_to_device(
+                    &ToDeviceEventType::from("m.rtc.encryption_key"),
+                    to,
+                    Raw::<AnyToDeviceEventContent>::from_json_string(content.to_string()).unwrap(),
+                )
+                .await
+                .expect("send the key");
+            assert!(failed.is_empty(), "alice's device got the key: {failed:?}");
+        }
+
+        observe(&mut alice, &mut seen, room, |s| {
+            s.participants
+                .iter()
+                .any(|p| p.user_id.as_str() == carol_id)
+        })
+        .await;
+        let carol = seen
+            .participants
+            .iter()
+            .find(|p| p.user_id.as_str() == carol_id)
+            .expect("carol is listed");
+        assert_eq!(carol.id.as_str(), identity);
+
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let hears = alice_audio.heard(CAROL_HZ).await;
+        eprintln!("alice hears Element Call's carol (encrypted: {encrypted}): {hears:.4}");
+        assert!(hears > HEARD, "alice hears carol: {hears:.4}");
+
+        // The other direction: alice publishes on her own homeserver's SFU,
+        // where Element Call's carol subscribes (a second LiveKit
+        // participant). In an encrypted room she decrypts with the key alice
+        // sent her.
+        let listener_keys = encrypted.then(&new_provider);
+        let (carol_on_alices, events) = ec_participant(
+            &carol_raw,
+            env.get("LK_JWT_URL"),
+            room,
+            &carol_device,
+            listener_keys.clone(),
+        )
+        .await;
+        let overheard = record_audio(events, &alice_id);
+        if let Some(provider) = &listener_keys {
+            let deadline = tokio::time::Instant::now() + DEFAULT_TIMEOUT;
+            let (index, key) = loop {
+                if let Some(got) = from_alice.lock().unwrap().clone() {
+                    break got;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "alice's key never reached carol"
+                );
+                // The key comes in a sync.
+                carol_raw
+                    .sync_once(SyncSettings::default())
+                    .await
+                    .expect("carol syncs");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            };
+            provider.set_key(
+                &ParticipantIdentity(local.id.as_str().to_owned()),
+                i32::from(index),
+                key,
+            );
+        }
+        let carol_hears = tone_heard(&overheard, 1000.0).await;
+        eprintln!("Element Call's carol hears alice (encrypted: {encrypted}): {carol_hears:.4}");
+        assert!(carol_hears > HEARD, "carol hears alice: {carol_hears:.4}");
+
+        let _ = carol_on_alices.close().await;
+        let _ = carol_sfu.close().await;
+        alice.commands.send(Command::LeaveCall).await.unwrap();
+        alice.commands.send(Command::Shutdown).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+    async fn alice_and_a_simulated_element_call_member_hear_each_other() {
+        element_call_and_alice_hear_each_other(false).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+    async fn alice_and_a_simulated_element_call_member_hear_each_other_with_call_encryption() {
+        element_call_and_alice_hear_each_other(true).await;
     }
 }
 
