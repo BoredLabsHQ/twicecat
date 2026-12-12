@@ -72,3 +72,12 @@ Task 7: complete (8b1e9d1..a86fdcb, gate ok, security PASS, review PASS, evidenc
   - Flake: call_sticky `a_sticky_member_is_seen_in_an_encrypted_room` timed out once in a full run (participants [alice]); it passed alone and on re-run. AGENTS.md rule 8: stop if it flakes again.
   - Evidence: "chosen before the delayed leave" and "kept for rejoins" are shown by code inspection only.
 Task 8: started
+Task 8: complete (5079df8..3b0a6df, gate ok, security PASS, review PASS, evidence PROVEN)
+  evidence: docs/plans/matrix2-rtc-mode.evidence/task-8.md (+ two gallery PNGs, first images in an evidence folder; drop them if unwanted)
+  notes:
+  - iced 0.14 radio has no disabled state: Matrix 2.0 without server support is a faded radio whose click is ignored in the handler, plus the note "Your homeserver does not support it". iced radios take no keyboard focus anyway (same as the Appearance radios).
+  - Review warnings: the faded label uses background.strong.color and is very faint in the light gallery shot (controller looked at it); consider muted text with only the dot/border faded. A blocked radio keeps the normal cursor. A blocked Matrix 2.0 shows two stacked notes.
+  - Security Info: the Matrix 2.0 block is app-side only; the core still falls back to Compatibility when the server lacks support (Task 4).
+  - The app keeps the last CallMode per room (re-join of the same room sends Connected without CallMode, Task 7 warning (a)).
+  - Human (rule 9), unticked in PROGRESS.md: page renders in light and dark; the disabled state and note read well; the call bar's settings button reaches the page during a call; the "This call uses" line is right in Matrix 2.0 and Compatibility calls; the choice survives a restart.
+Task 9: started
