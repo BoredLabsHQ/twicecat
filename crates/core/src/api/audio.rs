@@ -372,12 +372,23 @@ pub enum RtcModeChoice {
     /// Sticky events. Needs a homeserver that supports them; without one
     /// the call joins in the compatibility format.
     Matrix2,
-    /// Twicecat picks: today always the compatibility format. Also what a
-    /// value this version does not know reads as (`serde(other)` needs the
-    /// last variant).
+    /// Twicecat picks per call: Matrix 2.0 when the homeserver supports
+    /// sticky events, someone else is in the call and everyone there uses
+    /// Matrix 2.0; the compatibility format otherwise (an empty call too).
+    /// Also what a value this version does not know reads as
+    /// (`serde(other)` needs the last variant).
     #[default]
     #[serde(other)]
     Automatic,
+}
+
+/// The MatrixRTC format a call actually uses (see [`RtcModeChoice`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RtcMode {
+    /// State events, as Element Call does by default.
+    Compatibility,
+    /// Sticky events (Matrix 2.0).
+    Matrix2,
 }
 
 /// All persistent audio settings. Send the whole value with
