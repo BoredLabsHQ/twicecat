@@ -81,3 +81,11 @@ Task 8: complete (5079df8..3b0a6df, gate ok, security PASS, review PASS, evidenc
   - The app keeps the last CallMode per room (re-join of the same room sends Connected without CallMode, Task 7 warning (a)).
   - Human (rule 9), unticked in PROGRESS.md: page renders in light and dark; the disabled state and note read well; the call bar's settings button reaches the page during a call; the "This call uses" line is right in Matrix 2.0 and Compatibility calls; the choice survives a restart.
 Task 9: started
+Task 9: complete (d91aeaf..941f38d, gate ok, security PASS, review PASS, evidence PROVEN)
+  evidence: docs/plans/matrix2-rtc-mode.evidence/task-9.md
+  notes:
+  - D3 follow-up issue not filed yet: posting to GitHub waits for the user's go-ahead. Durable draft: docs/plans/matrix2-rtc-mode.evidence/issue-d3-url-transports-draft.md. PROGRESS.md still points at the scratchpad copy; update that line with the issue number once filed.
+  - Security Low / review: the two matrix2 interop tests are named "...hear_each_other" but assert one direction (alice hears carol, 0.2999 / 0.2998); carol only validates alice's membership. Two-way audio is on the human checklist. Rename or add carol's subscription later.
+  - Review suggestions: the `format!("{}==", ...)` padded key line wants a comment or the e2ee padded_base64 helper; the README line was an unrequested (accurate) addition.
+  - Flake: call_ringing `a_sticky_ring_from_a_state_member_rings_when_there_is_no_slot` failed once in the implementer's run (assert at call_ringing.rs:901), passed on re-run and in the evidence run. Both known flakes passed in the evidence run.
+  - The bundled Element Web's EC Matrix 2.0 support is unknown (element profile not started); on the human checklist with the EC version.
