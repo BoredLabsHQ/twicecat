@@ -11,7 +11,7 @@ use iced::Task;
 use twicecat_core::api::{
     AudioDevices, AudioSettings, AudioStats, CallEndReason, CallIntent, CallState, CleaningStatus,
     Command, CoreError, CoreEvent, GpuEnhancement, InputLevel, Participant, RoomId, RoomMemberView,
-    RoomSummary, SkipReason, SoundSource, UserId, VoiceCleaning,
+    RoomSummary, RtcMode, SkipReason, SoundSource, UserId, VoiceCleaning,
 };
 
 use crate::state::{App, Message};
@@ -422,6 +422,14 @@ pub struct CallModel {
     pub stats: Option<AudioStats>,
     /// Where speech enhancement can run on the GPU, and where it runs.
     pub gpu: Option<GpuEnhancement>,
+    /// The last `CoreEvent::CallModeSupport`: the homeserver supports
+    /// Matrix 2.0 (sticky events). Always the latest answer.
+    pub matrix2_available: bool,
+    /// The MatrixRTC format of the call this device is in, by room. Kept
+    /// across a rejoin of the same room (the core announces the mode once
+    /// per join, and a rejoin of the room we are in announces nothing);
+    /// cleared when the call ends or moves to another room.
+    pub call_mode: Option<(RoomId, RtcMode)>,
     /// The call's video: pictures, our camera and share, the video settings.
     pub video: crate::video::VideoModel,
 }
@@ -667,6 +675,7 @@ impl CallModel {
         match state {
             CallState::Idle => self.end_call(),
             CallState::Joining { room_id } => {
+                self.keep_mode_for(&room_id);
                 // The room's ring stays until the core says it stopped (a
                 // join that fails keeps it ringing); its card hides meanwhile.
                 self.notice = None;
@@ -675,9 +684,11 @@ impl CallModel {
                 self.call = Some(CurrentCall::new(room_id, CallPhase::Joining));
             }
             CallState::Connected { room_id, encrypted } => {
+                self.keep_mode_for(&room_id);
                 self.set_phase(room_id, CallPhase::Connected { encrypted });
             }
             CallState::Reconnecting { room_id, attempt } => {
+                self.keep_mode_for(&room_id);
                 self.set_phase(room_id, CallPhase::Reconnecting { attempt });
             }
             CallState::Left { room_id, reason } => {
@@ -685,6 +696,7 @@ impl CallModel {
                     // The core sends no empty participant list on leave.
                     self.end_call();
                 }
+                self.forget_mode_of(&room_id);
                 // A ring answered by a join that failed can be answered again.
                 for ring in self.rings.iter_mut().filter(|r| r.room_id == room_id) {
                     ring.answered = false;
@@ -700,9 +712,43 @@ impl CallModel {
         self.camera_on_connect = None;
         self.video.end_call();
         self.call = None;
+        self.call_mode = None;
         self.volume_drag = None;
         self.rows_open.clear();
         self.panel_open = false;
+    }
+
+    /// Drops the remembered mode unless it is `room`'s: a call in another
+    /// room has its own. The same room keeps it (a rejoin announces none).
+    fn keep_mode_for(&mut self, room: &RoomId) {
+        if self.call_mode.as_ref().is_some_and(|(r, _)| r != room) {
+            self.call_mode = None;
+        }
+    }
+
+    /// Drops the remembered mode if it is `room`'s: its call ended.
+    fn forget_mode_of(&mut self, room: &RoomId) {
+        if self.call_mode.as_ref().is_some_and(|(r, _)| r == room) {
+            self.call_mode = None;
+        }
+    }
+
+    /// The mode of the call this device is in, once the core has said it.
+    pub fn current_mode(&self) -> Option<RtcMode> {
+        let call = self.call.as_ref()?;
+        self.call_mode
+            .as_ref()
+            .filter(|(room, _)| *room == call.room_id)
+            .map(|(_, mode)| *mode)
+    }
+
+    /// The page's line about the mode in use.
+    pub fn mode_line(&self) -> &'static str {
+        match self.current_mode() {
+            Some(RtcMode::Compatibility) => "This call uses: Compatibility",
+            Some(RtcMode::Matrix2) => "This call uses: Matrix 2.0",
+            None => "Applies to the next call",
+        }
     }
 
     /// A phase for `room`: a call in another room is replaced, as the core
@@ -758,6 +804,10 @@ impl CallModel {
                     call.declined.push(user_id);
                 }
             }
+            CoreEvent::CallModeSupport { matrix2_available } => {
+                self.matrix2_available = matrix2_available;
+            }
+            CoreEvent::CallMode { room_id, mode } => self.call_mode = Some((room_id, mode)),
             CoreEvent::AudioDevices(devices) => self.devices = Some(devices),
             CoreEvent::AudioSettings(settings) => self.settings = Some(settings),
             CoreEvent::InputLevel(level) => self.level = Some(level),

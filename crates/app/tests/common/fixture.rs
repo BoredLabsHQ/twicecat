@@ -34,15 +34,15 @@ use twicecat_core::api::{
     PaginationState, Participant, ParticipantId, PlaceholderKind, PowerLevelView, QrImage,
     QualityLimitation, ReactionGroup, ReauthAction, RecoveryKey, RecoveryProgress, RecoveryStatus,
     ReplyPreview, ReplyState, RichText, Role, RoomDetailsView, RoomId, RoomMemberView,
-    RoomNotificationModeView, RoomPermissions, RoomSummary, SasEmoji, ScreenSource, ScreenSourceId,
-    ScreenSourceKind, ScreenSources, ScreenThumbnail, SecurityStatus, SendFailure, SendStatus,
-    Shield, ShieldCode, SpaceView, StateChange, SyncState, TextStyle, ThreadSummaryView,
-    TimelineItem, TimelineItemKind, TypingUser, UpdateCheckChoice, UploadProgress, UserId,
-    UserTrust, UtdReason, VerificationId, VerificationPeer, VerificationPhase, VideoCodec,
-    VideoDevice, VideoDeviceId, VideoDevices, VideoDirection, VideoEncoderInfo, VideoEncoders,
-    VideoFeed, VideoFrame, VideoKind, VideoMatrix, VideoMode, VideoPixelFormat, VideoPlane,
-    VideoRange, VideoSettings, VideoStats, VideoTrackId, VideoTrackStats, VideoTrackView,
-    VideoTuning,
+    RoomNotificationModeView, RoomPermissions, RoomSummary, RtcMode, RtcModeChoice, SasEmoji,
+    ScreenSource, ScreenSourceId, ScreenSourceKind, ScreenSources, ScreenThumbnail, SecurityStatus,
+    SendFailure, SendStatus, Shield, ShieldCode, SpaceView, StateChange, SyncState, TextStyle,
+    ThreadSummaryView, TimelineItem, TimelineItemKind, TypingUser, UpdateCheckChoice,
+    UploadProgress, UserId, UserTrust, UtdReason, VerificationId, VerificationPeer,
+    VerificationPhase, VideoCodec, VideoDevice, VideoDeviceId, VideoDevices, VideoDirection,
+    VideoEncoderInfo, VideoEncoders, VideoFeed, VideoFrame, VideoKind, VideoMatrix, VideoMode,
+    VideoPixelFormat, VideoPlane, VideoRange, VideoSettings, VideoStats, VideoTrackId,
+    VideoTrackStats, VideoTrackView, VideoTuning,
 };
 
 /// Drops every command: the gallery never talks to a core.
@@ -1464,6 +1464,32 @@ fn voice_others() -> App {
     voice_page_with(AudioPage::OtherVoices, true, gpu_found(), |settings, _| {
         settings.remote_cleaning.enabled = true;
     })
+}
+
+/// The Call mode page in a Matrix 2.0 call; or, without server support, with
+/// Matrix 2.0 stored but not available.
+fn voice_call_mode(supported: bool) -> App {
+    let mut app = voice_page_with(AudioPage::CallMode, true, gpu_found(), |settings, _| {
+        if !supported {
+            settings.rtc_mode = RtcModeChoice::Matrix2;
+        }
+    });
+    feed(
+        &mut app,
+        CoreEvent::CallModeSupport {
+            matrix2_available: supported,
+        },
+    );
+    if supported {
+        feed(
+            &mut app,
+            CoreEvent::CallMode {
+                room_id: room("lounge"),
+                mode: RtcMode::Matrix2,
+            },
+        );
+    }
+    app
 }
 
 fn voice_diagnostics() -> App {
@@ -3345,6 +3371,18 @@ pub fn scenarios() -> Vec<Scenario> {
             false,
             || voice_page(AudioPage::Announce),
             |a| a.audio_ui.page == AudioPage::Announce,
+        ),
+        s(
+            "audio-call-mode",
+            false,
+            || voice_call_mode(true),
+            |a| a.audio_ui.page == AudioPage::CallMode && a.calls.matrix2_available,
+        ),
+        s(
+            "audio-call-mode-unavailable",
+            false,
+            || voice_call_mode(false),
+            |a| a.audio_ui.page == AudioPage::CallMode && !a.calls.matrix2_available,
         ),
         s("audio-diagnostics", false, voice_diagnostics, |a| {
             a.audio_ui.page == AudioPage::Diagnostics && a.audio_ui.diagnostics

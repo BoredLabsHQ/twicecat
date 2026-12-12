@@ -1933,6 +1933,8 @@ impl App {
             | CoreEvent::CallDeclined { .. }
             | CoreEvent::AudioDevices(_)
             | CoreEvent::AudioSettings(_)
+            | CoreEvent::CallModeSupport { .. }
+            | CoreEvent::CallMode { .. }
             | CoreEvent::InputLevel(_)
             | CoreEvent::AudioStats(_)
             | CoreEvent::GpuEnhancement(_)) => {
@@ -1944,8 +1946,6 @@ impl App {
                 self.audio_card_saw(&event);
                 task = self.on_call_event(event);
             }
-            // The "Call mode" page (a later step) shows these.
-            CoreEvent::CallModeSupport { .. } | CoreEvent::CallMode { .. } => {}
             event @ (CoreEvent::UpdateAvailable { .. }
             | CoreEvent::UpdateInstalled { .. }
             | CoreEvent::UpdateInstallFailed

@@ -19,8 +19,8 @@ use iced::keyboard::Modifiers;
 use iced::keyboard::key::{Code, Physical};
 use twicecat_core::api::{
     AudioDevice, AudioDeviceId, AudioDevices, AudioSettings, AudioStats, Command, EnhancerBackend,
-    GpuBackend, GpuEnhancement, InputLevel, InputMode, NoiseSuppression, NsLevel, SkipCleaned,
-    limits,
+    GpuBackend, GpuEnhancement, InputLevel, InputMode, NoiseSuppression, NsLevel, RtcModeChoice,
+    SkipCleaned, limits,
 };
 use twicecat_ptt::{GamepadButton, KeyBinding, MouseButton};
 
@@ -1121,13 +1121,15 @@ pub enum AudioPage {
     OtherVoices,
     /// Telling others about our microphone's cleaning.
     Announce,
+    /// The MatrixRTC format calls use.
+    CallMode,
     /// The audio numbers.
     Diagnostics,
 }
 
 impl AudioPage {
     /// Every page, in the order of the list at the left of the card.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Devices,
         Self::Talking,
         Self::Microphone,
@@ -1136,6 +1138,7 @@ impl AudioPage {
         Self::Ringtone,
         Self::OtherVoices,
         Self::Announce,
+        Self::CallMode,
         Self::Diagnostics,
     ];
 
@@ -1150,6 +1153,7 @@ impl AudioPage {
             Self::Ringtone => "Ringtone",
             Self::OtherVoices => "Other voices",
             Self::Announce => "Announce",
+            Self::CallMode => "Call mode",
             Self::Diagnostics => "Diagnostics",
         }
     }
@@ -1207,6 +1211,7 @@ impl AudioPage {
                 "SlideDue",
             ],
             Self::Announce => &["Announce", "CleanedOutside"],
+            Self::CallMode => &["RtcMode"],
             Self::Diagnostics => &["Diagnostics"],
         }
     }
@@ -1321,6 +1326,8 @@ pub enum AudioMessage {
     Announce(bool),
     /// Our microphone is cleaned outside Twicecat.
     CleanedOutside(bool),
+    /// The call mode choice.
+    RtcMode(RtcModeChoice),
     /// Show or hide the diagnostics.
     Diagnostics,
     /// The input mode menu.
@@ -1376,6 +1383,7 @@ impl AudioMessage {
             Self::CleanOthersGpu(_) => "CleanOthersGpu",
             Self::Announce(_) => "Announce",
             Self::CleanedOutside(_) => "CleanedOutside",
+            Self::RtcMode(_) => "RtcMode",
             Self::Diagnostics => "Diagnostics",
             Self::Mode(_) => "Mode",
             Self::AutoThreshold(_) => "AutoThreshold",
@@ -1490,6 +1498,10 @@ impl App {
             M::CleanOthersGpu(on) => self.edit_audio(|s| s.remote_cleaning.gpu = on),
             M::Announce(on) => self.edit_audio(|s| s.announce_cleaning.enabled = on),
             M::CleanedOutside(on) => self.edit_audio(|s| s.announce_cleaning.cleaned_outside = on),
+            // Matrix 2.0 cannot be chosen while the homeserver does not
+            // support it (the page shows it disabled).
+            M::RtcMode(RtcModeChoice::Matrix2) if !self.calls.matrix2_available => Task::none(),
+            M::RtcMode(choice) => self.edit_audio(|s| s.rtc_mode = choice),
             M::Diagnostics => {
                 self.audio_ui.diagnostics = !self.audio_ui.diagnostics;
                 Task::none()
@@ -2932,6 +2944,7 @@ mod tests {
     mod pages {
         use super::*;
         use crate::ui::kit::Severity;
+        use twicecat_core::api::RtcMode;
 
         #[test]
         fn the_card_opens_on_devices_and_from_the_talk_line_on_talking() {
@@ -2982,6 +2995,157 @@ mod tests {
             let _ = app.update(audio(AudioMessage::OpenAt(AudioPage::Levels)));
             assert!(!app.audio_ui.capturing);
             assert!(drain(&mut rx).len() <= 3, "no settings were sent");
+        }
+
+        fn rtc_support(app: &mut App, matrix2_available: bool) {
+            let _ = app.update(core(CoreEvent::CallModeSupport { matrix2_available }));
+        }
+
+        fn rtc_mode(app: &mut App, n: &str, mode: RtcMode) {
+            let _ = app.update(core(CoreEvent::CallMode {
+                room_id: RoomId::from(format!("!{n}:x")),
+                mode,
+            }));
+        }
+
+        fn call_state(app: &mut App, state: CallState) {
+            let _ = app.update(core(CoreEvent::CallState(state)));
+        }
+
+        fn joining_room(n: &str) -> CallState {
+            CallState::Joining {
+                room_id: RoomId::from(format!("!{n}:x")),
+            }
+        }
+
+        fn connected_room(n: &str) -> CallState {
+            CallState::Connected {
+                room_id: RoomId::from(format!("!{n}:x")),
+                encrypted: false,
+            }
+        }
+
+        #[test]
+        fn the_call_mode_page_sits_between_announce_and_diagnostics() {
+            assert_eq!(AudioPage::ALL.len(), 10);
+            assert_eq!(AudioPage::CallMode.label(), "Call mode");
+            assert_eq!(AudioPage::CallMode.index(), AudioPage::Announce.index() + 1);
+            assert_eq!(
+                AudioPage::CallMode.index() + 1,
+                AudioPage::Diagnostics.index()
+            );
+            assert_eq!(AudioPage::CallMode.sends(), &["RtcMode"]);
+            assert_eq!(
+                AudioMessage::RtcMode(RtcModeChoice::Automatic).page(),
+                Some(AudioPage::CallMode)
+            );
+        }
+
+        #[test]
+        fn choosing_a_call_mode_sends_only_that_field() {
+            for choice in [RtcModeChoice::Compatibility, RtcModeChoice::Matrix2] {
+                let (mut app, mut rx) = card();
+                rtc_support(&mut app, true);
+                let _ = app.update(audio(AudioMessage::RtcMode(choice)));
+                let sent = sent_settings(&mut rx);
+                assert_eq!(sent.rtc_mode, choice);
+                let mut rest = sent;
+                rest.rtc_mode = stored().rtc_mode;
+                assert_eq!(rest, stored(), "nothing else changed");
+            }
+        }
+
+        #[test]
+        fn the_current_choice_sends_nothing() {
+            let (mut app, mut rx) = card();
+            let _ = app.update(audio(AudioMessage::RtcMode(stored().rtc_mode)));
+            assert!(drain(&mut rx).is_empty());
+        }
+
+        #[test]
+        fn matrix2_can_be_chosen_only_while_the_server_supports_it() {
+            let (mut app, mut rx) = card();
+            // Nothing heard yet: unavailable.
+            assert!(!app.calls.matrix2_available);
+            let _ = app.update(audio(AudioMessage::RtcMode(RtcModeChoice::Matrix2)));
+            assert!(drain(&mut rx).is_empty(), "unavailable: nothing sent");
+            rtc_support(&mut app, true);
+            let _ = app.update(audio(AudioMessage::RtcMode(RtcModeChoice::Matrix2)));
+            assert_eq!(sent_one(&mut rx).rtc_mode, RtcModeChoice::Matrix2);
+            // The latest answer wins: a later failed check closes it again.
+            let _ = app.update(core(CoreEvent::AudioSettings(stored())));
+            rtc_support(&mut app, false);
+            let _ = app.update(audio(AudioMessage::RtcMode(RtcModeChoice::Matrix2)));
+            assert!(drain(&mut rx).is_empty());
+            // The other two choices work whatever the server says.
+            let _ = app.update(audio(AudioMessage::RtcMode(RtcModeChoice::Compatibility)));
+            assert_eq!(sent_one(&mut rx).rtc_mode, RtcModeChoice::Compatibility);
+        }
+
+        #[test]
+        fn a_stored_matrix2_stays_shown_without_server_support() {
+            let (mut app, _rx) = card();
+            let mut stored_matrix2 = stored();
+            stored_matrix2.rtc_mode = RtcModeChoice::Matrix2;
+            let _ = app.update(core(CoreEvent::AudioSettings(stored_matrix2)));
+            rtc_support(&mut app, false);
+            assert_eq!(
+                app.calls.settings.as_ref().map(|s| s.rtc_mode),
+                Some(RtcModeChoice::Matrix2)
+            );
+            let _ = app.update(audio(AudioMessage::Page(AudioPage::CallMode)));
+            let _ = app.view();
+        }
+
+        #[test]
+        fn the_call_mode_line_follows_the_call() {
+            let (mut app, _rx) = card();
+            assert_eq!(app.calls.mode_line(), "Applies to the next call");
+            call_state(&mut app, joining_room("a"));
+            rtc_mode(&mut app, "a", RtcMode::Matrix2);
+            call_state(&mut app, connected_room("a"));
+            assert_eq!(app.calls.mode_line(), "This call uses: Matrix 2.0");
+            call_state(
+                &mut app,
+                CallState::Left {
+                    room_id: RoomId::from("!a:x"),
+                    reason: twicecat_core::api::CallEndReason::Hangup,
+                },
+            );
+            assert_eq!(app.calls.mode_line(), "Applies to the next call");
+            call_state(&mut app, joining_room("a"));
+            rtc_mode(&mut app, "a", RtcMode::Compatibility);
+            assert_eq!(app.calls.mode_line(), "This call uses: Compatibility");
+            call_state(&mut app, CallState::Idle);
+            assert_eq!(app.calls.mode_line(), "Applies to the next call");
+        }
+
+        #[test]
+        fn the_call_mode_is_kept_for_a_rejoin_of_the_same_room() {
+            // Re-joining the room we are in emits no new CallMode.
+            let (mut app, _rx) = card();
+            call_state(&mut app, joining_room("a"));
+            rtc_mode(&mut app, "a", RtcMode::Matrix2);
+            call_state(&mut app, connected_room("a"));
+            call_state(&mut app, joining_room("a"));
+            assert_eq!(app.calls.mode_line(), "This call uses: Matrix 2.0");
+            call_state(&mut app, connected_room("a"));
+            assert_eq!(app.calls.mode_line(), "This call uses: Matrix 2.0");
+        }
+
+        #[test]
+        fn the_call_mode_ends_with_a_switch_to_another_room() {
+            let (mut app, _rx) = card();
+            call_state(&mut app, joining_room("a"));
+            rtc_mode(&mut app, "a", RtcMode::Matrix2);
+            call_state(&mut app, connected_room("a"));
+            call_state(&mut app, joining_room("b"));
+            assert_eq!(app.calls.mode_line(), "Applies to the next call");
+            // A call in b that never heard its own mode does not show a's.
+            call_state(&mut app, connected_room("b"));
+            assert_eq!(app.calls.mode_line(), "Applies to the next call");
+            rtc_mode(&mut app, "b", RtcMode::Compatibility);
+            assert_eq!(app.calls.mode_line(), "This call uses: Compatibility");
         }
 
         #[test]
@@ -3076,6 +3240,7 @@ mod tests {
                 AudioMessage::CleanOthersGpu(true),
                 AudioMessage::Announce(true),
                 AudioMessage::CleanedOutside(true),
+                AudioMessage::RtcMode(RtcModeChoice::Compatibility),
                 AudioMessage::Diagnostics,
                 AudioMessage::Mode(ModeChoice::ALL[0]),
                 AudioMessage::AutoThreshold(true),

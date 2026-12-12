@@ -330,6 +330,8 @@ fn the_fixture_reaches_every_screen_it_names() {
         "audio-ringtone",
         "audio-other-voices",
         "audio-announce",
+        "audio-call-mode",
+        "audio-call-mode-unavailable",
         "audio-diagnostics",
         "settings",
         "settings-appearance",
@@ -2124,7 +2126,7 @@ mod audio {
         }
     }
 
-    const PAGE_SCENARIOS: [&str; 16] = [
+    const PAGE_SCENARIOS: [&str; 18] = [
         "audio-devices",
         "audio-talking",
         "audio-talking-capturing",
@@ -2139,6 +2141,8 @@ mod audio {
         "audio-ringtone",
         "audio-other-voices",
         "audio-announce",
+        "audio-call-mode",
+        "audio-call-mode-unavailable",
         "audio-diagnostics",
         "audio-diagnostics-dropouts",
     ];
@@ -2371,6 +2375,8 @@ mod audio {
             (AudioPage::Ringtone, "audio-ringtone"),
             (AudioPage::OtherVoices, "audio-other-voices"),
             (AudioPage::Announce, "audio-announce"),
+            (AudioPage::CallMode, "audio-call-mode"),
+            (AudioPage::CallMode, "audio-call-mode-unavailable"),
             (AudioPage::Diagnostics, "audio-diagnostics"),
         ] {
             apps.push((page, name.to_owned(), page_app(name)));

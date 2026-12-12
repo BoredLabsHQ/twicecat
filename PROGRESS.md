@@ -3711,3 +3711,20 @@ Three reviews (core messaging and sync, calls and audio, app UI) found the bugs 
 - **APIs confirmed:** matrix-sdk 0.20.0 `client/mod.rs:3316` (`Client::supports_sticky_events`, async, fallible, cached features).
 - **Open issues:** the members are read before the join and the mode is not revisited: if the last state member leaves right after we chose Compatibility, we stay in Compatibility for this join (all members read both kinds, so the call works).
 - [ ] Human: approve the API addition (`RtcMode`, `CoreEvent::CallModeSupport`, `CoreEvent::CallMode`).
+
+## matrix2-rtc-mode Task 8 (branch feat/matrix2-rtc-mode; Step: rtc2.8; 2026-12-12)
+- **What changed:** a "Call mode" page in the Voice & audio card (after "Announce", before "Diagnostics"; decision D5). Three radio choices with a one-line note each: "Automatic (recommended)", "Compatibility", "Matrix 2.0". A line reads "This call uses: Compatibility / Matrix 2.0" in a call, else "Applies to the next call".
+- **Code:**
+  - `crates/app/src/audio_settings.rs`: `AudioPage::CallMode` (label, `ALL`, `sends()` is `RtcMode`), `AudioMessage::RtcMode(RtcModeChoice)`. It goes through `edit_audio`, so it sends `UpdateAudioSettings` with only `rtc_mode` changed and the UI follows the echoed `AudioSettings`. `RtcMode(Matrix2)` sends nothing while Matrix 2.0 is unavailable.
+  - `crates/app/src/calls.rs` (`CallModel`): `matrix2_available` (the latest `CallModeSupport`, so a later `true` after a failed `false` is used) and `call_mode: Option<(RoomId, RtcMode)>`. The mode is kept per room: `Joining`, `Connected` and `Reconnecting` for the same room do not clear it (a rejoin of the room we are in emits no new `CallMode`, the known gap from the Task 7 review); it is cleared when the call ends (`Idle`, `Left`) or moves to another room. `current_mode()` shows it only for the current call's room. `state.rs` routes both events to the call model.
+  - `crates/app/src/screens/audio_settings.rs`: the page. iced 0.14.2's `radio` has no disabled state (`widget/src/radio.rs`: `Status` is `Active`/`Hovered` only), so "Matrix 2.0" without server support is drawn faded with the note "Your homeserver does not support it", and a click is ignored by the handler. A stored `Matrix2` stays selected, with that note.
+  - Gallery: shots `audio-call-mode` (supported, Matrix 2.0 call) and `audio-call-mode-unavailable` (stored Matrix 2.0, no support), in `tests/common/fixture.rs` and `tests/ui_gallery.rs`.
+- **Tests (app unit, no rendering):** page list and `index()` (`the_call_mode_page_sits_between_announce_and_diagnostics`); the command carries only `rtc_mode`; the current choice sends nothing; the availability gate (including a later `false` closing it again); a stored Matrix 2.0 stays shown without support; the line follows `CallMode` and `Left`/`Idle`; the mode is kept across a rejoin of the same room; it ends on a switch to another room (and a call in the new room that has not heard its mode shows none). The existing page-message consistency test covers `RtcMode`. Seen failing (compile errors) before the code. Gallery tests build the new shots.
+- **Checked:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -- --test-threads=4` (jobs 4), `scripts/check-app-deps.sh`, `scripts/check-core-api.sh`.
+- **APIs confirmed:** iced_widget 0.14.2 `radio` (`radio::Radio::style`, `radio::default`, `Status`, `Style` fields) from the registry source.
+- **Not verified here (rendering is not checkable, rule 9):** see the checklist.
+- [ ] Human: the "Call mode" page renders in light and dark themes (`audio-call-mode`, `audio-call-mode-unavailable` in the gallery).
+- [ ] Human: the disabled "Matrix 2.0" and its note read well (faded radio, "Your homeserver does not support it"; a stored Matrix 2.0 stays selected).
+- [ ] Human: the call bar's settings button reaches the page during a call (Voice & audio card, then "Call mode").
+- [ ] Human: the "This call uses" line is right in a Matrix 2.0 call and in a Compatibility call.
+- [ ] Human: the choice survives a restart.

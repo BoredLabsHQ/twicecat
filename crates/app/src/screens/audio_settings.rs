@@ -9,11 +9,11 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Column, Row, button, checkbox, column, container, pick_list, row, scrollable, slider, space,
-    stack, text,
+    Column, Row, button, checkbox, column, container, pick_list, radio, row, scrollable, slider,
+    space, stack, text,
 };
 use iced::{Element, Fill, Length};
-use twicecat_core::api::{AudioSettings, InputMode, NoiseSuppression};
+use twicecat_core::api::{AudioSettings, InputMode, NoiseSuppression, RtcModeChoice};
 use twicecat_ptt::{KeyboardBackend, Source};
 
 use crate::audio_settings::{
@@ -157,6 +157,7 @@ fn page_view(app: &App) -> Element<'_, Message> {
         AudioPage::Ringtone => ringtone_page(settings),
         AudioPage::OtherVoices => others_page(app, settings),
         AudioPage::Announce => announce_page(settings),
+        AudioPage::CallMode => call_mode_page(app, settings),
         AudioPage::Diagnostics => diagnostics_page(app),
     }
 }
@@ -1034,6 +1035,68 @@ fn announce_page(settings: &AudioSettings) -> Element<'_, Message> {
     ]
     .spacing(tokens::S)
     .into()
+}
+
+/// What each call mode choice is, and who it works with.
+const CALL_MODES: [(RtcModeChoice, &str, &str); 3] = [
+    (
+        RtcModeChoice::Automatic,
+        "Automatic (recommended)",
+        "Twicecat picks for each call: Matrix 2.0 when everyone already in the call uses it, \
+         Compatibility otherwise.",
+    ),
+    (
+        RtcModeChoice::Compatibility,
+        "Compatibility",
+        "Works with every Element Call.",
+    ),
+    (
+        RtcModeChoice::Matrix2,
+        "Matrix 2.0",
+        "Needs Element Call 0.30 or later and a homeserver with sticky events.",
+    ),
+];
+
+/// The radio of a choice that cannot be picked: faded, as iced's radio has
+/// no disabled state (a click on it is ignored by the handler).
+fn faded_radio(
+    theme: &iced::Theme,
+    status: iced::widget::radio::Status,
+) -> iced::widget::radio::Style {
+    let mut style = iced::widget::radio::default(theme, status);
+    let faded = theme.extended_palette().background.strong.color;
+    style.background = iced::Color::TRANSPARENT.into();
+    style.dot_color = faded;
+    style.border_color = faded;
+    style.text_color = Some(faded);
+    style
+}
+
+fn call_mode_page<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Message> {
+    let available = app.calls.matrix2_available;
+    let mut page = column![
+        heading(AudioPage::CallMode.label()),
+        note(
+            "How Twicecat tells others it is in a call. Automatic suits nearly everyone; \
+             change it only to match the other people's Element Call."
+        ),
+    ]
+    .spacing(tokens::S);
+    for (choice, label, what) in CALL_MODES {
+        let blocked = choice == RtcModeChoice::Matrix2 && !available;
+        let mut pick = radio(label, choice, Some(settings.rtc_mode), |c| {
+            msg(AudioMessage::RtcMode(c))
+        })
+        .text_wrapping(WRAP);
+        if blocked {
+            pick = pick.style(faded_radio);
+        }
+        page = page.push(pick).push(note(what));
+        if blocked {
+            page = page.push(note("Your homeserver does not support it"));
+        }
+    }
+    page.push(words(app.calls.mode_line())).into()
 }
 
 fn diagnostics_page(app: &App) -> Element<'_, Message> {
