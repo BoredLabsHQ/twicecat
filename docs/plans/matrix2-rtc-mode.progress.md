@@ -51,3 +51,13 @@ Task 5: complete (c39dd5c..c1f2d82, gate ok, security PASS, review PASS, evidenc
   - Review: the integration test's doc comment says alice's m.rtc.encryption_key reaches carol, but carol is a state member and gets the legacy event; fix the comment. Add a comment that a missing sender_device skips the device check in parse_key (unchanged behaviour).
   - Evidence: Olm AllDevices and the key target sender:claimed_device_id are shown end to end (audio decrypts) only.
 Task 6: started
+Task 6: complete (4f0ebd9..fa1ff2d, gate ok, security PASS, review PASS, evidence PROVEN)
+  evidence: docs/plans/matrix2-rtc-mode.evidence/task-6.md
+  notes:
+  - Security round 1 (PASS with a Medium) fixed: decoy sticky notifications/declines could crowd real ones out of the per-room cap; select() now filters on SDK key fields (slot key, one per sender; declines only ours or keyed by our sent notification) before the cap, newest first. Also fixed: our own declines remembered (own_declined); handled `keep` tier; one CallDeclined per decliner.
+  - Review round 1 FAIL (critical L3) fixed: a waiting ring rang after our own decline; own_decline drops the waiting entry and take_waiting skips declined ones. Also: own declines first in select(); origin_server_ts clamped before ranking.
+  - Accepted: 16 colluding accounts can crowd a sticky-only ring or decline, including pushing out our own sticky decline (the timeline path is unaffected; per-tier caps would harden it); the SDK's 5,000-entry sticky map cap; rescans clone the room's sticky map on Lagged/Closed; a cold slot fetch can hold sync up to 3 s once per room per TTL; a closed slot is noticed within the slot-cache TTL (up to 15 s); a non-own decline arriving a tick before its notification; other users can fill the handled `keep` tier.
+  - Review warnings: race in on_notification (an own decline processed during the slot/membership awaits doesn't stop ring() or the waiting insert; fix: re-check has_declined under the lock in ring() and before waiting.insert); a sticky decline of our notification that arrives before set_sent is dropped from the sticky path (ms window; timeline still delivers).
+  - Human (Task 9): ring and answer/decline between Element Call in Matrix 2.0 mode and Twicecat, both directions.
+  - Evidence: carol's received copy carrying msc4354_sticky is shown indirectly (the assertion reads alice's raw event; carol's ring fires only via the sticky path).
+Task 7: started
