@@ -1,28 +1,43 @@
 # Dependabot version updates.
 #
 # Dependabot only proposes changes: it opens pull requests and never merges.
-# Merging one is the human's approval of that bump (AGENTS.md rule 3: never
+# Merging one is the human's approval of those bumps (AGENTS.md rule 3: never
 # change pinned dependency versions without asking), including bumps of the
-# exact `=` pins, which come as one pull request per crate (see the
-# cargo group's exclude-patterns).
+# exact `=` pins.
+#
+# GitHub Actions, Docker and Compose share the `actions-and-images`
+# multi-ecosystem group, so one pull request carries their bumps. Cargo stays
+# out of it, so one crate that does not build cannot block the others: minor
+# and patch bumps share a pull request, and each pinned crate and each major
+# bump gets its own (see the cargo group's exclude-patterns).
 #
 # Commit prefix: scripts/check-commits.sh (AGENTS.md rule 5) accepts only
 # feat/fix/docs on a pull request, and Dependabot's default subject
 # ("Bump x from a to b") would fail the `checks` job every time. A bump is
-# closest to `fix`, so every entry writes `fix(deps): ...` (`fix(deps-dev): ...`
-# for Cargo dev-dependencies), which the script accepts.
+# closest to `fix`, so the cargo entry and the multi-ecosystem group write
+# `fix(deps): ...` (`fix(deps-dev): ...` for Cargo dev-dependencies), which the
+# script accepts. For grouped ecosystems `commit-message` must be on the group:
+# Dependabot rejects it as a configuration error on their entries.
 #
 # Cargo pull requests: packaging/flatpak/cargo-sources.json must match
-# Cargo.lock, and Dependabot does not regenerate it, so `scripts/flatpak.sh
-# check` fails on them until someone runs `scripts/flatpak.sh sources` on the
-# Dependabot branch and pushes it as `fix(deps): regenerate flatpak cargo
-# sources`.
+# Cargo.lock, and Dependabot does not regenerate it.
+# .github/workflows/dependabot-flatpak.yml runs `scripts/flatpak.sh sources` on
+# the Dependabot branch and pushes `fix(deps): regenerate flatpak cargo
+# sources` (it needs the Dependabot secret DEPENDABOT_PUSH_TOKEN).
 #
 # Ubuntu stays on 24.04: it sets the glibc 2.39 floor of the Linux builds, and
 # 26.04 would break it. The docker entries ignore ubuntu major and minor
 # bumps. The FROM lines have no digest today, so Dependabot proposes nothing
 # for them until the human pins the images by digest.
 version: 2
+multi-ecosystem-groups:
+  actions-and-images:
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "fix"
+      include: "scope"
 updates:
   - package-ecosystem: cargo
     directory: "/"
@@ -39,7 +54,8 @@ updates:
       # The exact `=` pins stay out of the group: Dependabot calls 0.x bumps
       # such as matrix-sdk 0.19 -> 0.20 "minor", so without this they would
       # land in the grouped pull request. Each pinned crate gets its own pull
-      # request instead. Keep in sync with the pins:
+      # request instead. The matrix-sdk crates are no longer pinned with `=`
+      # but stay listed for that reason. Keep in sync with the pins:
       #   grep -ohE '^[a-z0-9_-]+ = (\{ version = )?"=' crates/*/Cargo.toml
       cargo-minor-patch:
         update-types:
@@ -74,12 +90,14 @@ updates:
           - "rtrb"
           - "rubato"
           - "sonora"
+          - "sweeten"
           - "tract-onnx"
           - "tract-pulse"
           - "tray-icon"
           - "windows"
           - "windows-core"
           - "windows-sys"
+          - "winit"
           - "x11rb"
           - "yuvutils-rs"
           - "zune-jpeg"
@@ -88,33 +106,21 @@ updates:
     directories:
       - "/"
       - "/.github/actions/setup-build"
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
     cooldown:
       default-days: 7
-    commit-message:
-      prefix: "fix"
-      include: "scope"
-    groups:
-      github-actions:
-        patterns:
-          - "*"
+    patterns:
+      - "*"
+    multi-ecosystem-group: actions-and-images
 
   - package-ecosystem: docker
     directories:
       - "/dev/ubuntu-24.04"
       - "/dev/ubuntu-24.04-aarch64-cross"
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
     cooldown:
       default-days: 7
-    commit-message:
-      prefix: "fix"
-      include: "scope"
+    patterns:
+      - "*"
+    multi-ecosystem-group: actions-and-images
     ignore:
       - dependency-name: ubuntu
         update-types:
@@ -123,12 +129,8 @@ updates:
 
   - package-ecosystem: docker-compose
     directory: "/"
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 5
     cooldown:
       default-days: 7
-    commit-message:
-      prefix: "fix"
-      include: "scope"
+    patterns:
+      - "*"
+    multi-ecosystem-group: actions-and-images
