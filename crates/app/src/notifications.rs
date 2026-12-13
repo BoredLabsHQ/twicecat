@@ -420,7 +420,9 @@ impl Notifier for NoNotifier {
 
 /// The desktop's notification service through `notify-rust`.
 ///
-/// Only Linux closes notifications (see [`Notifier::dismiss`] for the limits).
+/// Linux and Windows close notifications; Windows shows them through WinRT
+/// with a tag and a group, macOS through notify-rust and shows only (see
+/// [`Notifier::dismiss`] for the limits).
 #[derive(Debug, Clone, Default)]
 pub struct SystemNotifier {
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -465,7 +467,16 @@ impl Notifier for SystemNotifier {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .close(ids);
-        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        #[cfg(windows)]
+        if !ids.is_empty() {
+            let ids = ids.to_vec();
+            // WinRT is never waited on from the UI thread. If the thread
+            // cannot start, nothing is dismissed.
+            let _ = std::thread::Builder::new()
+                .name("notification".into())
+                .spawn(move || remove_toasts(&ids));
+        }
+        #[cfg(target_os = "macos")]
         let _ = ids;
     }
 }
@@ -540,9 +551,9 @@ fn deliver(
     WAITING.fetch_sub(1, Ordering::AcqRel);
 }
 
-/// Windows and macOS: show only; a click raises the OS default behaviour
-/// (plan Q10, not tested).
-#[cfg(not(all(unix, not(target_os = "macos"))))]
+/// macOS: show only; a click raises the OS default behaviour (plan Q10, not
+/// tested). Notifications are not closed by the app.
+#[cfg(target_os = "macos")]
 fn deliver(request: Request, _tx: &mpsc::UnboundedSender<Message>) {
     let mut notification = notify_rust::Notification::new();
     notification
@@ -550,6 +561,112 @@ fn deliver(request: Request, _tx: &mpsc::UnboundedSender<Message>) {
         .summary(&request.toast.title)
         .body(&request.toast.body);
     let _ = notification.show();
+}
+
+/// The group every Windows toast of the app belongs to. A toast is addressed
+/// by tag (its numeric ID) and group; both are limited to 64 characters, so
+/// the group is a constant and never a room ID.
+#[cfg(windows)]
+const GROUP: &str = "twicecat";
+
+/// The application user model ID the toasts come from: the one notify-rust
+/// uses when no `app_id` is set, i.e. `Toast::POWERSHELL_APP_ID`
+/// (tauri-winrt-notification 0.8.1 `src/lib.rs:328-329`, notify-rust 4.19.0
+/// `src/windows.rs:76-79`). A real one needs a Start-menu shortcut from the
+/// installer (a known limit).
+#[cfg(windows)]
+const WINDOWS_APP_ID: &str =
+    "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+/// `text` without the characters XML 1.0 does not allow, so that `LoadXml`
+/// cannot fail on message text.
+#[cfg(any(windows, test))]
+fn xml_safe(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            !matches!(
+                u32::from(*c),
+                0x0..=0x8 | 0xB | 0xC | 0xE..=0x1F | 0xFFFE | 0xFFFF
+            )
+        })
+        .collect()
+}
+
+/// The toast document: title, an empty subtitle and the body, short, silent.
+/// `title` is plain text and is escaped here; `body` is already
+/// [`escape_markup`] output (valid XML character data), so the XML parser
+/// decodes it and `&` shows as `&`. Message text never reaches an attribute.
+#[cfg(any(windows, test))]
+fn toast_xml(title: &str, body: &str) -> String {
+    format!(
+        "<toast duration=\"short\"><visual><binding template=\"ToastGeneric\">\
+<text id=\"1\">{}</text><text id=\"2\"></text><text id=\"3\">{}</text>\
+</binding></visual><audio silent=\"true\"/></toast>",
+        escape_markup(&xml_safe(title)),
+        xml_safe(body),
+    )
+}
+
+/// The next toast ID from `counter`; never 0.
+#[cfg(any(windows, test))]
+fn next_toast_id(counter: &std::sync::atomic::AtomicU32) -> u32 {
+    loop {
+        let id = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if id != 0 {
+            return id;
+        }
+    }
+}
+
+/// Windows: the toast is shown through WinRT with the ID as its tag, so that
+/// a fold replaces it and [`SystemNotifier::dismiss`] can remove it. A click
+/// does what the OS does by default (it does not open the room).
+#[cfg(windows)]
+fn deliver(request: Request, tx: &mpsc::UnboundedSender<Message>) {
+    use std::sync::atomic::AtomicU32;
+
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::core::HSTRING;
+
+    static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
+    let Request {
+        room_id,
+        toast,
+        replace,
+    } = request;
+    let id = replace.unwrap_or_else(|| next_toast_id(&NEXT_ID));
+    let show = || -> windows::core::Result<()> {
+        let doc = XmlDocument::new()?;
+        doc.LoadXml(&HSTRING::from(toast_xml(&toast.title, &toast.body)))?;
+        let notification = ToastNotification::CreateToastNotification(&doc)?;
+        notification.SetTag(&HSTRING::from(id.to_string()))?;
+        notification.SetGroup(&HSTRING::from(GROUP))?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(WINDOWS_APP_ID))?
+            .Show(&notification)
+    };
+    // No service, or a refusal: nothing to tell the user about.
+    if show().is_ok() {
+        let _ = tx.send(Message::NotificationShown { room_id, id });
+    }
+}
+
+/// Windows: removes the toasts with these IDs from the screen and the action
+/// centre. Errors are ignored.
+#[cfg(windows)]
+fn remove_toasts(ids: &[u32]) {
+    use windows::UI::Notifications::ToastNotificationManager;
+    use windows::core::HSTRING;
+
+    let Ok(history) = ToastNotificationManager::History() else {
+        return;
+    };
+    let group = HSTRING::from(GROUP);
+    let app = HSTRING::from(WINDOWS_APP_ID);
+    for id in ids {
+        let _ = history.RemoveGroupedTagWithId(&HSTRING::from(id.to_string()), &group, &app);
+    }
 }
 
 /// The choices of the room header's notification menu (plan Q11).
@@ -918,6 +1035,87 @@ mod tests {
         closers.close(&[7]);
         assert!(rx.try_recv().is_err(), "the sender went with the entry");
         assert!(closers.entries.is_empty());
+    }
+
+    fn texts(xml: &str) -> usize {
+        xml.matches("<text").count()
+    }
+
+    #[test]
+    fn toast_xml_is_todays_template() {
+        assert_eq!(
+            toast_xml("Alice", "hello"),
+            "<toast duration=\"short\"><visual><binding template=\"ToastGeneric\">\
+<text id=\"1\">Alice</text><text id=\"2\"></text><text id=\"3\">hello</text>\
+</binding></visual><audio silent=\"true\"/></toast>"
+        );
+    }
+
+    #[test]
+    fn toast_xml_escapes_the_title_and_not_the_body_twice() {
+        let xml = toast_xml("<b>&\"'", &escape_markup("a & <b>"));
+        assert!(
+            xml.contains("<text id=\"1\">&lt;b&gt;&amp;\"'</text>"),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<text id=\"3\">a &amp; &lt;b&gt;</text>"),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn toast_xml_drops_characters_xml_forbids() {
+        let bad = "a\u{0}b\u{8}c\u{b}d\u{c}e\u{e}f\u{1F}g\u{FFFE}h\u{FFFF}i\tj\nk\rl";
+        let xml = toast_xml(bad, &escape_markup(bad));
+        let want = "abcdefghi\tj\nk\rl";
+        assert!(
+            xml.contains(&format!("<text id=\"1\">{want}</text>")),
+            "{xml:?}"
+        );
+        assert!(
+            xml.contains(&format!("<text id=\"3\">{want}</text>")),
+            "{xml:?}"
+        );
+    }
+
+    #[test]
+    fn toast_xml_cannot_gain_an_element() {
+        let hostile = "</text><text id=\"9\">";
+        let xml = toast_xml(hostile, &escape_markup(hostile));
+        assert_eq!(texts(&xml), 3, "{xml}");
+    }
+
+    #[test]
+    fn toast_ids_are_never_zero() {
+        use std::sync::atomic::AtomicU32;
+        let counter = AtomicU32::new(u32::MAX);
+        assert_eq!(next_toast_id(&counter), u32::MAX);
+        assert_eq!(next_toast_id(&counter), 1);
+        assert_eq!(next_toast_id(&AtomicU32::new(0)), 1);
+    }
+
+    /// The toast documents of the hostile inputs load (the body is always
+    /// `escape_markup` output, as `toast_xml` requires), and a toast built
+    /// from one reads its tag and group back. Nothing is shown.
+    #[cfg(windows)]
+    #[test]
+    fn windows_accepts_the_toast_documents() {
+        use windows::Data::Xml::Dom::XmlDocument;
+        use windows::UI::Notifications::ToastNotification;
+        use windows::core::HSTRING;
+
+        let hostile = "</text><text id=\"9\">\u{0}\u{8}<b>&\"'\u{FFFE}";
+        for (title, body) in [("Alice", "hello"), (hostile, &escape_markup(hostile))] {
+            let doc = XmlDocument::new().expect("XmlDocument");
+            doc.LoadXml(&HSTRING::from(toast_xml(title, body)))
+                .expect("LoadXml accepts it");
+            let toast = ToastNotification::CreateToastNotification(&doc).expect("toast");
+            toast.SetTag(&HSTRING::from("42")).expect("SetTag");
+            toast.SetGroup(&HSTRING::from(GROUP)).expect("SetGroup");
+            assert_eq!(toast.Tag().expect("Tag"), "42");
+            assert_eq!(toast.Group().expect("Group"), GROUP);
+        }
     }
 
     #[test]

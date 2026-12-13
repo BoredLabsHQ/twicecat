@@ -32,9 +32,11 @@ twicecat-ptt = { path = "../ptt" }
 # Windows: `--help` and `--version` attach to the starting terminal's console
 # (release builds have none of their own). The crate's own copy at 0.101.0
 # (shared with twicecat-audio); cpal, gilrs and notify-rust's toast crate keep
-# 0.62.2.
+# 0.62.2. `UI_Notifications` and `Data_Xml_Dom` are for the toasts the app
+# shows and removes itself (`ToastNotification`, `ToastNotificationManager`,
+# `XmlDocument`).
 [target.'cfg(windows)'.dependencies]
-windows = { version = "=0.101.0", features = ["Win32_System_Console"] }
+windows = { version = "=0.101.0", features = ["Win32_System_Console", "UI_Notifications", "Data_Xml_Dom"] }
 
 [features]
 # The full build: speech enhancement on the GPU (DeepFilterNet3 on ONNX
