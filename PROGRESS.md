@@ -4827,3 +4827,32 @@ What cannot be verified headlessly (all of it is on the items above):
 - **Checked:** `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (with `CC=clang-22 CXX=clang++-22`); the SVG rendered at 256 and 16 px and looked at.
 - [ ] Human: look at the icon in Pop!_OS/GNOME (dock, app grid, Alt+Tab), the Windows 11 taskbar and installer, and the macOS dock if available.
 - [ ] Human: the tray icon with and without the unread badge on a light and a dark panel: the dot must be clear, and the cat readable at the panel's size.
+
+## Notifications cleared on read (#93; branch feat/clear-notifications-on-read)
+Plan: `docs/plans/clear-notifications-on-read.md`; ledger: `docs/plans/clear-notifications-on-read.progress.md`.
+
+### Step issue-93.1: close a room's notifications once it is read (Linux and app state)
+- **What changed (crates/app only):**
+  - `Notifier::dismiss(&[u32])`; `SystemNotifier` now holds an `Arc<Mutex<Closers>>` on Linux, `NoNotifier` ignores it, `RecordingNotifier.dismissed` records it.
+  - The Linux waiting thread selects between `wait_for_action_async` and a close request (a `oneshot` registered in `Closers` before `NotificationShown` is sent); a close request calls `close_async`. A click still opens the room (`Default` or `Action("default")`).
+  - `Shown` tracks the OS IDs per room (bounded like `Folding`); `Folding::forget` drops a room's fold.
+  - `App::dismiss_room_notifications` runs on this device's read receipt, when a room's unread notification and mention counts drop from above 0 to 0 in `RoomListChanged` (a room only missing after the diffs is skipped), and on logout (`back_to_login`, all rooms). `LoggedIn` closes anything still tracked; a `NotificationShown` with no logged-in user is closed at once.
+- **APIs cited (rule 2, notify-rust 4.19.0):** `src/xdg/mod.rs` `NotificationHandle::id` (:320), `wait_for_action_async` (:183), `close_async` (:229); `src/response.rs:64` `NotificationResponse`; futures re-exports used through iced: `iced::futures::executor::block_on`, `future::{select, Either}`, `channel::oneshot`.
+- **Checked:** `cargo fmt --all`; `cargo clippy --workspace --all-targets -- -D warnings` (also `--all-features`); `cargo test --workspace`; `cargo check --workspace --lib --bins --locked`; `scripts/check-app-deps.sh`; `scripts/check-core-api.sh`; `git diff main -- crates/core Cargo.lock crates/app/Cargo.toml` empty. New unit tests: `Closers`, `Shown`, `Folding::forget`; app tests in `state::tests::notification_flow` (read here, read elsewhere, no-dismissal cases, logout). Mutations are in the ledger.
+- **Known limits:**
+  - Linux: a notification shown while 16 others are already waiting cannot be closed.
+  - Windows: toasts are not closed and `NotificationShown` is not sent until step issue-93.3 (fixed there).
+  - Late `NotificationShown` of a session that is gone (no logged-in user) is closed at once; `LoggedIn` closes anything still tracked.
+  - All platforms: a tracked room that is not in the room list when it is read (hidden by the search, tab or space filter, or not loaded yet) is not closed; a `NotificationShown` that arrives just after this device's read-receipt dismiss is not closed; an ID evicted from `Shown` (64 rooms or 4 IDs per room) is not closed, on Linux too.
+  - macOS: notifications are not closed by the app (needs notify-rust's `preview-macos-un` and a signed bundle; a follow-up issue).
+
+### Notifications cleared on read human checkpoint
+- [ ] Human (Linux, GNOME and KDE Plasma): with the window unfocused, receive a message in room B, then focus the window, open B and scroll to the bottom: B's notification closes. Try with content on and off.
+- [ ] Human: several messages in B fold into "N new messages". Reading B closes it, and the next message shows a fresh single-message notification.
+- [ ] Human: read B on another client (Element) while this app is in the background: B's notification closes within a sync.
+- [ ] Human: with unread notifications in two rooms, reading one closes only that one.
+- [ ] Human: clicking a notification still opens its room. Closing one by hand causes no error, and later notifications still work.
+- [ ] Human: log out with notifications on screen: they close.
+- [ ] Human: with a room hidden by the search, tab or space filter, read it elsewhere or here: its notification stays (known limit).
+- [ ] Human: with more than 16 open notifications, the 17th does not close on read (known limit). Note what the server does.
+- [ ] Human (macOS): notifications are not closed by the app (known limit).

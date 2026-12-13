@@ -12,7 +12,7 @@
 //! message content" off the preview is dropped before a [`Toast`] is built, so
 //! it never leaves the app.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::identity;
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -128,9 +128,118 @@ impl Folding {
         }
     }
 
+    /// Forgets the room's fold, so its next notification is a new one. Used
+    /// when the room is read: the shown notification is gone.
+    pub fn forget(&mut self, room: &RoomId) {
+        self.rooms.remove(room);
+    }
+
     /// Forgets everything (a new session).
     pub fn clear(&mut self) {
         self.rooms.clear();
+    }
+}
+
+/// How many OS notification IDs [`Shown`] keeps per room.
+pub const MAX_IDS_PER_ROOM: usize = 4;
+
+/// The OS IDs of the notifications shown for each room, so that reading a
+/// room can close them. Bounded like [`Folding`]: past [`MAX_FOLDED_ROOMS`]
+/// rooms the oldest room is forgotten, and its notifications are simply not
+/// closed.
+#[derive(Debug, Default)]
+pub struct Shown {
+    rooms: HashMap<RoomId, Vec<u32>>,
+    /// Rooms in the order they first appeared, oldest first.
+    order: VecDeque<RoomId>,
+}
+
+impl Shown {
+    /// The OS gave a notification of `room` this ID.
+    pub fn record(&mut self, room: &RoomId, id: u32) {
+        if let Some(ids) = self.rooms.get_mut(room) {
+            if !ids.contains(&id) {
+                if ids.len() >= MAX_IDS_PER_ROOM {
+                    ids.remove(0);
+                }
+                ids.push(id);
+            }
+            return;
+        }
+        while self.rooms.len() >= MAX_FOLDED_ROOMS {
+            let Some(oldest) = self.order.pop_front() else {
+                self.rooms.clear();
+                break;
+            };
+            self.rooms.remove(&oldest);
+        }
+        self.rooms.insert(room.clone(), vec![id]);
+        self.order.push_back(room.clone());
+    }
+
+    /// The IDs shown for `room`, forgotten as they are returned.
+    pub fn take(&mut self, room: &RoomId) -> Vec<u32> {
+        self.order.retain(|r| r != room);
+        self.rooms.remove(room).unwrap_or_default()
+    }
+
+    /// Every ID of every room, forgotten as they are returned.
+    pub fn take_all(&mut self) -> Vec<u32> {
+        self.order.clear();
+        self.rooms.drain().flat_map(|(_, ids)| ids).collect()
+    }
+
+    /// The rooms that have tracked notifications.
+    pub fn rooms(&self) -> impl Iterator<Item = &RoomId> {
+        self.rooms.keys()
+    }
+
+    /// Forgets everything without returning it (a new session).
+    pub fn clear(&mut self) {
+        self.rooms.clear();
+        self.order.clear();
+    }
+}
+
+/// Close requests for the notifications whose threads are waiting for a click
+/// (Linux). Each waiting thread registers the OS ID of its notification and
+/// selects between the click and the request.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[derive(Debug, Default)]
+pub struct Closers {
+    next_generation: u64,
+    entries: HashMap<u32, (u64, iced::futures::channel::oneshot::Sender<()>)>,
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+impl Closers {
+    /// Registers a waiter for notification `id`. A second registration for
+    /// the same ID (a fold replaces a notification and reuses its ID) replaces
+    /// the first, whose receiver then resolves as cancelled. Returns the
+    /// registration's generation for [`Closers::finish`].
+    pub fn register(&mut self, id: u32) -> (u64, iced::futures::channel::oneshot::Receiver<()>) {
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        self.next_generation += 1;
+        let generation = self.next_generation;
+        self.entries.insert(id, (generation, tx));
+        (generation, rx)
+    }
+
+    /// Asks the waiters of these notifications to close them.
+    pub fn close(&mut self, ids: &[u32]) {
+        for id in ids {
+            if let Some((_, tx)) = self.entries.remove(id) {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    /// The waiter of registration `generation` is done: removes its entry,
+    /// unless a later registration took the ID over.
+    pub fn finish(&mut self, id: u32, generation: u64) {
+        if self.entries.get(&id).is_some_and(|(g, _)| *g == generation) {
+            self.entries.remove(&id);
+        }
     }
 }
 
@@ -281,6 +390,19 @@ pub trait Notifier: Send {
     /// [`Message::NotificationShown`] with the OS ID, and (on Linux) a
     /// [`Message::OpenRoomFromNotification`] when the user clicks it.
     fn show(&self, request: Request) -> Task<Message>;
+
+    /// Closes the notifications with these OS IDs, as far as the platform
+    /// allows. It does not block.
+    ///
+    /// Known limits, on every platform: a notification of a room that is not
+    /// in the app's room list when it is read (hidden by the search, tab or
+    /// space filter, or not loaded yet) is not closed; a
+    /// [`Message::NotificationShown`] that arrives just after this device's
+    /// read receipt is not closed; an ID evicted from the tracker
+    /// ([`MAX_FOLDED_ROOMS`] rooms, [`MAX_IDS_PER_ROOM`] IDs per room) is not
+    /// closed. On Linux a notification shown while 16 others are already
+    /// waiting cannot be closed either; on macOS nothing is closed.
+    fn dismiss(&self, ids: &[u32]);
 }
 
 /// A notifier that shows nothing: the default until the real one is
@@ -292,11 +414,18 @@ impl Notifier for NoNotifier {
     fn show(&self, _request: Request) -> Task<Message> {
         Task::none()
     }
+
+    fn dismiss(&self, _ids: &[u32]) {}
 }
 
 /// The desktop's notification service through `notify-rust`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemNotifier;
+///
+/// Only Linux closes notifications (see [`Notifier::dismiss`] for the limits).
+#[derive(Debug, Clone, Default)]
+pub struct SystemNotifier {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    closers: std::sync::Arc<std::sync::Mutex<Closers>>,
+}
 
 /// Most notifications whose click is awaited at once; each waits on its own
 /// thread until the notification is closed.
@@ -309,11 +438,18 @@ static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 impl Notifier for SystemNotifier {
     fn show(&self, request: Request) -> Task<Message> {
         let (tx, rx) = mpsc::unbounded_channel();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let closers = self.closers.clone();
         // If the thread cannot start, `tx` is dropped with the closure and
         // the stream below ends at once.
         let _ = std::thread::Builder::new()
             .name("notification".into())
-            .spawn(move || deliver(request, &tx));
+            .spawn(move || {
+                #[cfg(all(unix, not(target_os = "macos")))]
+                deliver(request, &tx, &closers);
+                #[cfg(not(all(unix, not(target_os = "macos"))))]
+                deliver(request, &tx);
+            });
         Task::run(
             stream::unfold(rx, |mut rx| async move {
                 let message = rx.recv().await?;
@@ -322,11 +458,30 @@ impl Notifier for SystemNotifier {
             identity,
         )
     }
+
+    fn dismiss(&self, ids: &[u32]) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.closers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .close(ids);
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let _ = ids;
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn deliver(request: Request, tx: &mpsc::UnboundedSender<Message>) {
+fn deliver(
+    request: Request,
+    tx: &mpsc::UnboundedSender<Message>,
+    closers: &std::sync::Mutex<Closers>,
+) {
+    use std::pin::pin;
     use std::sync::atomic::Ordering;
+
+    use iced::futures::executor::block_on;
+    use iced::futures::future::{Either, select};
+    use notify_rust::NotificationResponse;
 
     let Request {
         room_id,
@@ -346,19 +501,42 @@ fn deliver(request: Request, tx: &mpsc::UnboundedSender<Message>) {
     let Ok(handle) = notification.show() else {
         return;
     };
-    let _ = tx.send(Message::NotificationShown {
-        room_id: room_id.clone(),
-        id: handle.id(),
-    });
+    let id = handle.id();
     if WAITING.fetch_add(1, Ordering::AcqRel) >= MAX_WAITING {
         WAITING.fetch_sub(1, Ordering::AcqRel);
+        // Nobody waits on it, so it cannot be closed (a known limit).
+        let _ = tx.send(Message::NotificationShown { room_id, id });
         return;
     }
-    handle.wait_for_action(|action| {
-        if action == "default" {
-            let _ = tx.send(Message::OpenRoomFromNotification(room_id));
+    // Registered before the app learns the ID, so that a close request for
+    // it always finds the waiter.
+    let (generation, close_rx) = closers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .register(id);
+    let _ = tx.send(Message::NotificationShown {
+        room_id: room_id.clone(),
+        id,
+    });
+    block_on(async {
+        let wait = pin!(handle.wait_for_action_async(|response| {
+            if matches!(response, NotificationResponse::Default)
+                || matches!(response, NotificationResponse::Action(key) if key == "default")
+            {
+                let _ = tx.send(Message::OpenRoomFromNotification(room_id));
+            }
+        }));
+        // Only a close request closes it; a click or a sender dropped by a
+        // newer registration just ends the wait. `_wait` binds the wait
+        // future so that it stays alive, unpolled, until after `close_async`.
+        if let Either::Right((Ok(()), _wait)) = select(wait, close_rx).await {
+            handle.close_async().await;
         }
     });
+    closers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .finish(id, generation);
     WAITING.fetch_sub(1, Ordering::AcqRel);
 }
 
@@ -472,12 +650,18 @@ mod fake {
     pub struct RecordingNotifier {
         /// Every request, in order.
         pub shown: Arc<Mutex<Vec<Request>>>,
+        /// Every ID asked to close, in order.
+        pub dismissed: Arc<Mutex<Vec<u32>>>,
     }
 
     impl Notifier for RecordingNotifier {
         fn show(&self, request: Request) -> Task<Message> {
             self.shown.lock().expect("test mutex").push(request);
             Task::none()
+        }
+
+        fn dismiss(&self, ids: &[u32]) {
+            self.dismissed.lock().expect("test mutex").extend(ids);
         }
     }
 }
@@ -701,6 +885,93 @@ mod tests {
         for (mode, choice) in HeaderMode::ALL.iter().zip(ModeChoice::ALL) {
             assert_eq!(mode.0, choice);
         }
+    }
+
+    #[test]
+    fn closers_fire_the_registered_receiver() {
+        let mut closers = Closers::default();
+        let (_, mut rx) = closers.register(7);
+        closers.close(&[8]);
+        assert_eq!(rx.try_recv(), Ok(None), "an unknown id is a no-op");
+        closers.close(&[7]);
+        assert_eq!(rx.try_recv(), Ok(Some(())));
+    }
+
+    #[test]
+    fn registering_an_id_again_cancels_the_first_wait() {
+        let mut closers = Closers::default();
+        let (old, mut first) = closers.register(7);
+        let (new, mut second) = closers.register(7);
+        assert_ne!(old, new);
+        assert!(first.try_recv().is_err(), "the old sender was dropped");
+        // The old thread finishing must not remove the new entry.
+        closers.finish(7, old);
+        closers.close(&[7]);
+        assert_eq!(second.try_recv(), Ok(Some(())));
+    }
+
+    #[test]
+    fn finish_removes_only_its_own_entry() {
+        let mut closers = Closers::default();
+        let (generation, mut rx) = closers.register(7);
+        closers.finish(7, generation);
+        closers.close(&[7]);
+        assert!(rx.try_recv().is_err(), "the sender went with the entry");
+        assert!(closers.entries.is_empty());
+    }
+
+    #[test]
+    fn shown_returns_a_rooms_ids_once() {
+        let a = RoomId::from("!a:x");
+        let b = RoomId::from("!b:x");
+        let mut shown = Shown::default();
+        shown.record(&a, 1);
+        shown.record(&a, 1);
+        shown.record(&a, 2);
+        shown.record(&b, 3);
+        assert_eq!(shown.take(&a), [1, 2]);
+        assert!(shown.take(&a).is_empty());
+        assert_eq!(shown.take(&b), [3]);
+    }
+
+    #[test]
+    fn shown_is_bounded_and_take_all_empties_it() {
+        let mut shown = Shown::default();
+        for i in 0..(MAX_FOLDED_ROOMS * 3) {
+            shown.record(&RoomId::from(format!("!r{i}:x")), i as u32);
+        }
+        assert!(shown.rooms.len() <= MAX_FOLDED_ROOMS);
+        let last = RoomId::from(format!("!r{}:x", MAX_FOLDED_ROOMS * 3 - 1));
+        for id in 0..(MAX_IDS_PER_ROOM as u32 * 3) {
+            shown.record(&last, id);
+        }
+        assert!(shown.take(&last).len() <= MAX_IDS_PER_ROOM);
+        assert!(!shown.take_all().is_empty());
+        assert!(shown.take_all().is_empty());
+        shown.record(&last, 1);
+        shown.clear();
+        assert!(shown.take(&last).is_empty());
+    }
+
+    #[test]
+    fn forgetting_a_room_makes_its_next_notification_new() {
+        let room = RoomId::from("!a:x");
+        let other = RoomId::from("!b:x");
+        let t0 = Instant::now();
+        let mut folding = Folding::default();
+        folding.admit(&room, t0);
+        folding.shown(&room, 41);
+        folding.admit(&other, t0);
+        folding.forget(&room);
+        let soon = t0 + Duration::from_secs(1);
+        assert_eq!(folding.admit(&room, soon), Delivery::New);
+        assert_eq!(
+            folding.admit(&other, soon),
+            Delivery::Fold {
+                count: 2,
+                replace: None
+            }
+        );
     }
 
     #[test]
