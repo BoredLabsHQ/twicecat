@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The cargo arguments of the `test` job's run: everything `cargo test --workspace`
 # builds except the integration test files whose tests are all #[ignore]
-# (they need the local homeserver and run in the integration shards). Each of
+# (they need the local homeserver and run in the integration groups). Each of
 # those files is a test binary of about 500 MB that statically links matrix-sdk
 # and libwebrtc; linking 26 of them for "0 passed; N ignored" was most of the
 # link time and disk writes of every OS job.

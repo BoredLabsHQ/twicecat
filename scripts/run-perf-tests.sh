@@ -14,7 +14,7 @@
 #
 # The values go to target/perf/<UTC timestamp>.jsonl ($TWICECAT_PERF_FILE
 # overrides it); scripts/perf-report.sh turns the file into a table. Only the
-# binaries listed here are built, as in integration-shards.sh.
+# binaries listed here are built, as in integration-groups.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

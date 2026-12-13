@@ -83,8 +83,9 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: scripts/check-commits.sh "origin/$BASE_REF" "$HEAD_SHA"
-      # Every test file with ignored tests runs in exactly one integration shard.
-      - run: scripts/integration-shards.sh --check
+      # Every test file with ignored tests runs in exactly one integration group,
+      # and every file that joins a call in a group that starts LiveKit.
+      - run: scripts/integration-groups.sh --check
       # Every file with a perf_ test is run by the perf workflow.
       - run: scripts/run-perf-tests.sh --check
       - run: cargo fmt --all --check
@@ -155,7 +156,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # perf_ tests are indicators and run in the perf workflow (docs/testing.md).
       # Not the integration test files whose tests are all #[ignore]: they run in
-      # the shards, and each is a 500 MB binary to link here for "0 passed".
+      # the integration groups, and each is a 500 MB binary to link here for "0 passed".
       - name: Unit tests
         shell: bash
         run: cargo test --workspace --locked $(scripts/unit-test-targets.sh) -- --skip perf_
@@ -165,10 +166,13 @@ jobs:
         shell: bash
         run: scripts/check-no-webrtc-download.sh
 
-  # Four jobs, each with its own Synapse and test accounts, so shards cannot
-  # interfere. The binaries of a shard are listed in scripts/integration-shards.sh.
+  # One job per area (noise reduction, timeline, matrix, e2ee, calls), each with
+  # its own stack and test accounts, so groups cannot interfere and a failure
+  # names the area. Each starts only what its tests need: nothing, Synapse
+  # alone, or Synapse with LiveKit and lk-jwt for the calls. The binaries and
+  # the stack of a group are in scripts/integration-groups.sh.
   integration:
-    name: integration (shard ${{ matrix.shard }})
+    name: integration (${{ matrix.group }})
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-26.04
@@ -182,21 +186,36 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        group: [noise-reduction, timeline, matrix, e2ee, calls]
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      # Pulls and starts Synapse and LiveKit while the build runs; the step after
-      # the build waits for it. A new session, so the runner does not stop it
-      # when this step ends.
+      # Pulls and starts the group's part of the stack while the build runs; the
+      # step after the build waits for it. A new session, so the runner does not
+      # stop it when this step ends. STACK_SERVICES is the compose services to
+      # start (empty: all of them). Up to three tries: Docker on the hosted
+      # runners sometimes fails to start a container ("unable to apply cgroup
+      # configuration ... disconnected from message bus"), and a second `up -d`
+      # starts the ones that are missing.
       - name: Start the local stack in the background
+        env:
+          GROUP: ${{ matrix.group }}
         run: |
+          stack=$(scripts/integration-groups.sh --stack "$GROUP")
+          echo "STACK=$stack" >> "$GITHUB_ENV"
+          case $stack in
+            none) exit 0 ;;
+            synapse) services=synapse ;;
+            full) services= ;;
+          esac
+          echo "STACK_SERVICES=$services" >> "$GITHUB_ENV"
           rm -f "$RUNNER_TEMP/stack-up.rc"
-          setsid nohup bash -c 'scripts/stack.sh up -d > "$RUNNER_TEMP/stack-up.log" 2>&1; echo $? > "$RUNNER_TEMP/stack-up.rc"' > /dev/null 2>&1 &
+          export services
+          setsid nohup bash -c 'for try in 1 2 3; do scripts/stack.sh up -d $services >> "$RUNNER_TEMP/stack-up.log" 2>&1 && rc=0 && break; rc=$?; echo "stack up: try $try failed ($rc)" >> "$RUNNER_TEMP/stack-up.log"; sleep 5; done; echo $rc > "$RUNNER_TEMP/stack-up.rc"' > /dev/null 2>&1 &
       - uses: ./.github/actions/setup-build
-      # One key for all shards: they restore the dependencies built on main.
-      # rust-cache never keeps the workspace crates, so each shard compiles
+      # One key for all groups: they restore the dependencies built on main.
+      # rust-cache never keeps the workspace crates, so each group compiles
       # twicecat-core and its tests itself. Only main saves the cache.
       - uses: Swatinem/rust-cache@v2
         with:
@@ -208,45 +227,48 @@ jobs:
       - name: Fetch models
         run: scripts/fetch-models.sh
       # Built before the run so the build and run durations show separately.
-      # Only this shard's binaries, with the cargo call the run step makes: the
+      # Only this group's binaries, with the cargo call the run step makes: the
       # earlier full build was followed by a run step that compiled for 5 to 8
       # minutes again, because its calls selected other targets.
       - name: Build integration tests
-        run: scripts/run-integration-tests.sh --shard ${{ matrix.shard }} --no-run
+        run: scripts/run-integration-tests.sh --group ${{ matrix.group }} --no-run
       - name: Wait for the local stack
+        if: env.STACK != 'none'
         run: |
           for _ in $(seq 150); do [ -f "$RUNNER_TEMP/stack-up.rc" ] && break; sleep 2; done
           cat "$RUNNER_TEMP/stack-up.log"
           test "$(cat "$RUNNER_TEMP/stack-up.rc")" = 0
-          scripts/stack.sh up -d --wait
+          # shellcheck disable=SC2086 # empty means every service
+          scripts/stack.sh up -d --wait $STACK_SERVICES
       - name: Register test users
+        if: env.STACK != 'none'
         run: scripts/create-test-users.sh
       # The real-keychain test needs a desktop session, and hardware_ tests a
       # microphone or speakers; both are human-run.
       - name: Run homeserver integration tests
         run: |
           echo "open files: soft $(ulimit -Sn), hard $(ulimit -Hn)"
-          scripts/run-integration-tests.sh --shard ${{ matrix.shard }}
+          scripts/run-integration-tests.sh --group ${{ matrix.group }}
       - run: scripts/check-no-webrtc-download.sh
       - name: Stop local Synapse
-        if: always()
+        if: always() && env.STACK != 'none'
         run: scripts/stack.sh down -v
 
-  # Green only when all four shards passed, or when the change is documentation
-  # only and the shards were skipped.
+  # Green only when every integration group passed, or when the change is
+  # documentation only and the groups were skipped.
   integration-ok:
     if: always()
     needs: [changes, integration]
     runs-on: ubuntu-26.04
     steps:
-      - name: All integration shards passed
+      - name: All integration groups passed
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
-          SHARDS: ${{ needs.integration.result }}
+          GROUPS: ${{ needs.integration.result }}
         run: |
           test "$CHANGES" = success
-          if [ "$CODE" = true ]; then test "$SHARDS" = success; fi
+          if [ "$CODE" = true ]; then test "$GROUPS" = success; fi
 
   # The one check that covers the whole workflow: it fails when any job failed or
   # was cancelled, and passes when jobs were skipped because only documentation

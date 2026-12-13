@@ -41,14 +41,22 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-build
-      # The dependencies the integration shards build; only main saves them.
+      # The dependencies the integration groups build; only main saves them.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: integration
           save-if: ${{ github.ref == 'refs/heads/main' }}
           env-vars: CUDA_HOME
+      # Retried: Docker on the hosted runners sometimes fails to start a
+      # container (see the integration job in ci.yml).
       - name: Start local Synapse
-        run: scripts/stack.sh up -d --wait
+        run: |
+          for try in 1 2 3; do
+            scripts/stack.sh up -d --wait && exit 0
+            echo "stack up: try $try failed" >&2
+            sleep 5
+          done
+          exit 1
       - name: Register test users
         run: scripts/create-test-users.sh
       - name: Run the perf_ tests
