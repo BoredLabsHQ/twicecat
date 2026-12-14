@@ -31,6 +31,9 @@ use iced::widget::rich_text;
 use iced::widget::text::{Alignment, LineHeight, Shaping, Span, Wrapping};
 use iced::{Element, Event, Length, Pixels, Point, Rectangle, Size, Theme, Vector, alignment};
 
+use crate::theme;
+use crate::ui::tokens;
+
 /// The narrow no-break space a pill carries on both sides of its label
 /// (`rich_text::PILL_MARGIN`); it is layout, not text, and is never copied.
 const PILL_MARGIN: char = '\u{202F}';
@@ -265,6 +268,91 @@ pub fn is_copy_key(key: &Key, physical: Physical, modifiers: Modifiers) -> bool 
             .is_some_and(|c| c.eq_ignore_ascii_case(&'c'))
 }
 
+/// Whether a key press is the Esc the app's shortcut listener acts on: plain
+/// and not an auto-repeat (`keys.rs`). Any other Esc is left alone: no
+/// shortcut follows it, so a published `on_escape` would be taken for the
+/// next plain Esc.
+fn is_escape_key(key: &Key, modifiers: Modifiers, repeat: bool) -> bool {
+    *key == Key::Named(Named::Escape) && modifiers.is_empty() && !repeat
+}
+
+// ---- the context menu (pure parts) ----------------------------------------
+
+/// An entry of the right-click menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// Copy the selection.
+    Copy,
+    /// Select the whole block.
+    SelectAll,
+}
+
+/// The entries, top to bottom.
+pub const ENTRIES: [Entry; 2] = [Entry::Copy, Entry::SelectAll];
+
+impl Entry {
+    /// The label.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Copy => "Copy",
+            Self::SelectAll => "Select all",
+        }
+    }
+
+    /// Whether the entry can be used when the block has (or has not) a
+    /// non-empty selection.
+    pub const fn enabled(self, has_selection: bool) -> bool {
+        match self {
+            Self::Copy => has_selection,
+            Self::SelectAll => true,
+        }
+    }
+}
+
+/// Width of the menu.
+const MENU_WIDTH: f32 = 160.0;
+/// Height of one row.
+const ROW_HEIGHT: f32 = 32.0;
+/// Space between the menu's edge and its rows.
+const MENU_PAD: f32 = tokens::XS;
+
+/// The menu's size.
+pub fn menu_size() -> Size {
+    Size::new(
+        MENU_WIDTH,
+        ROW_HEIGHT * ENTRIES.len() as f32 + 2.0 * MENU_PAD,
+    )
+}
+
+/// Where the menu goes: at `anchor`, moved so it stays inside `window`
+/// (and pinned to the top left corner when it does not fit).
+pub fn menu_position(anchor: Point, size: Size, window: Size) -> Point {
+    let fit = |at: f32, extent: f32, room: f32| at.min(room - extent).max(0.0);
+    Point::new(
+        fit(anchor.x, size.width, window.width),
+        fit(anchor.y, size.height, window.height),
+    )
+}
+
+/// The row of entry `index` in a menu at `menu`.
+pub fn row_bounds(menu: Rectangle, index: usize) -> Rectangle {
+    Rectangle {
+        x: menu.x + MENU_PAD,
+        y: menu.y + MENU_PAD + ROW_HEIGHT * index as f32,
+        width: menu.width - 2.0 * MENU_PAD,
+        height: ROW_HEIGHT,
+    }
+}
+
+/// The entry under `point` in a menu at `menu`.
+pub fn entry_at(menu: Rectangle, point: Point) -> Option<Entry> {
+    ENTRIES
+        .into_iter()
+        .enumerate()
+        .find(|(i, _)| row_bounds(menu, *i).contains(point))
+        .map(|(_, entry)| entry)
+}
+
 /// The colour of selected text: the theme's accent, see-through so that the
 /// row's own background (hover, mention) still shows. `Semantic::selection` is
 /// a wash that is nearly the hover background, so it cannot mark text.
@@ -300,16 +388,19 @@ pub struct Params {
 
 /// `spans` as selectable text. `pills[i]` says that span `i` is a pill (its
 /// text has a margin on each side that is not copied). `on_link_click`
-/// is the child's, as in `rich_text`.
+/// is the child's, as in `rich_text`. `on_escape` is published when an Esc
+/// clears the selection or closes the menu, so that the app does not let the
+/// same Esc also close a dialog, panel or the switcher.
 pub fn selectable_rich<'a, Link, M>(
     spans: Vec<Span<'static, Link>>,
     pills: Vec<bool>,
     params: Params,
     on_link_click: impl Fn(Link) -> M + 'a,
+    on_escape: Option<M>,
 ) -> Element<'a, M>
 where
     Link: Clone + 'static,
-    M: 'a,
+    M: Clone + 'a,
 {
     let spans: Rc<[Span<'static, Link>]> = spans.into();
     let mut rich = rich_text(Rc::clone(&spans))
@@ -330,6 +421,7 @@ where
         spans,
         pills,
         params,
+        on_escape,
     })
 }
 
@@ -338,6 +430,9 @@ struct Selectable<'a, Link, M> {
     spans: Rc<[Span<'static, Link>]>,
     pills: Vec<bool>,
     params: Params,
+    /// Published when this widget used an Esc (selection cleared or menu
+    /// closed).
+    on_escape: Option<M>,
 }
 
 /// One shadow line.
@@ -368,6 +463,8 @@ struct State {
     last_click: Option<mouse::Click>,
     /// Selection rectangles, relative to the widget.
     quads: Vec<Rectangle>,
+    /// Where the context menu is open, relative to the widget.
+    menu: Option<Point>,
 }
 
 impl State {
@@ -382,10 +479,12 @@ impl State {
         self.selection = None;
         self.dragging = false;
         self.quads.clear();
-        // `ensure_shadow` rebuilds both on the next press; keeping them
-        // would grow the tree state of every block ever pressed.
-        self.model = None;
-        self.shadow = None;
+        if self.menu.is_none() {
+            // `ensure_shadow` rebuilds both on the next press; keeping them
+            // would grow the tree state of every block ever pressed.
+            self.model = None;
+            self.shadow = None;
+        }
         had
     }
 
@@ -525,6 +624,21 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
         out
     }
 
+    /// Builds the model and the shadow paragraphs, if they are missing or
+    /// were laid out for another width.
+    fn ensure_shadow(&self, state: &mut State, renderer: &iced::Renderer, width: f32) {
+        let model = state
+            .model
+            .get_or_insert_with(|| Model::of_spans(&self.spans, &self.pills));
+        if state
+            .shadow
+            .as_ref()
+            .is_none_or(|s| (s.width - width).abs() > f32::EPSILON)
+        {
+            state.shadow = Some(self.build_shadow(renderer, model, width));
+        }
+    }
+
     /// Drops what no longer fits the spans.
     ///
     /// The state belongs to the tree position, not to the message: the
@@ -556,7 +670,7 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
     }
 }
 
-impl<Link: Clone + 'static, M> Widget<M, Theme, iced::Renderer> for Selectable<'_, Link, M> {
+impl<Link: Clone + 'static, M: Clone> Widget<M, Theme, iced::Renderer> for Selectable<'_, Link, M> {
     fn tag(&self) -> Tag {
         Tag::of::<State>()
     }
@@ -694,6 +808,23 @@ impl<Link: Clone + 'static, M> Widget<M, Theme, iced::Renderer> for Selectable<'
                     }
                 }
             }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                match cursor.position_in(bounds) {
+                    Some(point) if !captured_before && !shell.is_event_captured() => {
+                        self.ensure_shadow(state, renderer, bounds.width);
+                        state.dragging = false;
+                        state.menu = Some(point);
+                        shell.capture_event();
+                        shell.request_redraw();
+                    }
+                    // Another block takes the right press: this selection ends.
+                    _ => {
+                        if state.clear() {
+                            shell.request_redraw();
+                        }
+                    }
+                }
+            }
             Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
                 if let (Some(position), Some(model), Some(shadow)) =
                     (cursor.position(), &state.model, &state.shadow)
@@ -719,6 +850,7 @@ impl<Link: Clone + 'static, M> Widget<M, Theme, iced::Renderer> for Selectable<'
                 key,
                 physical_key,
                 modifiers,
+                repeat,
                 ..
             }) if !shell.is_event_captured() && state.range().is_some() => {
                 if is_copy_key(key, *physical_key, *modifiers) {
@@ -726,8 +858,11 @@ impl<Link: Clone + 'static, M> Widget<M, Theme, iced::Renderer> for Selectable<'
                         clipboard.write(clipboard::Kind::Standard, selected);
                         shell.capture_event();
                     }
-                } else if *key == Key::Named(Named::Escape) {
+                } else if is_escape_key(key, *modifiers, *repeat) {
                     state.clear();
+                    if let Some(message) = &self.on_escape {
+                        shell.publish(message.clone());
+                    }
                     shell.capture_event();
                     shell.request_redraw();
                 }
@@ -766,6 +901,14 @@ impl<Link: Clone + 'static, M> Widget<M, Theme, iced::Renderer> for Selectable<'
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, M, Theme, iced::Renderer>> {
+        if let Some(anchor) = tree.state.downcast_ref::<State>().menu {
+            let origin = layout.position() + translation + Vector::new(anchor.x, anchor.y);
+            return Some(overlay::Element::new(Box::new(MenuOverlay {
+                owner: &*self,
+                state: tree.state.downcast_mut::<State>(),
+                origin,
+            })));
+        }
         self.child.as_widget_mut().overlay(
             &mut tree.children[0],
             layout,
@@ -786,17 +929,8 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
         point: Point,
         width: f32,
     ) {
-        let model = state
-            .model
-            .get_or_insert_with(|| Model::of_spans(&self.spans, &self.pills));
-        if state
-            .shadow
-            .as_ref()
-            .is_none_or(|s| (s.width - width).abs() > f32::EPSILON)
-        {
-            state.shadow = Some(self.build_shadow(renderer, model, width));
-        }
-        let Some(shadow) = &state.shadow else {
+        self.ensure_shadow(state, renderer, width);
+        let (Some(model), Some(shadow)) = (&state.model, &state.shadow) else {
             return;
         };
         let click = mouse::Click::new(point, mouse::Button::Left, state.last_click);
@@ -822,6 +956,186 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
             && let Some(selected) = Self::selected(state)
         {
             clipboard.write(clipboard::Kind::Primary, selected);
+        }
+    }
+}
+
+/// The right-click menu, drawn over the window at the press point.
+struct MenuOverlay<'b, 'a, Link, M> {
+    owner: &'b Selectable<'a, Link, M>,
+    state: &'b mut State,
+    /// The press point in window coordinates (scroll offset included).
+    origin: Point,
+}
+
+impl<Link: Clone + 'static, M> MenuOverlay<'_, '_, Link, M> {
+    fn has_selection(&self) -> bool {
+        self.state.range().is_some()
+    }
+
+    fn close(&mut self) {
+        self.state.menu = None;
+        if self.state.selection.is_none() {
+            // As in `State::clear`: nothing left to keep the paragraphs for.
+            self.state.model = None;
+            self.state.shadow = None;
+        }
+    }
+
+    fn activate(&mut self, entry: Entry, renderer: &iced::Renderer, clipboard: &mut dyn Clipboard) {
+        match entry {
+            Entry::Copy => {
+                if let Some(selected) = Selectable::<Link, M>::selected(self.state) {
+                    clipboard.write(clipboard::Kind::Standard, selected);
+                }
+            }
+            Entry::SelectAll => {
+                let Some(len) = self.state.model.as_ref().map(|model| model.text().len()) else {
+                    return;
+                };
+                self.state.selection = Some((0, len));
+                self.state.dragging = false;
+                self.owner.refresh_quads(renderer, self.state);
+                if let Some(selected) = Selectable::<Link, M>::selected(self.state) {
+                    clipboard.write(clipboard::Kind::Primary, selected);
+                }
+            }
+        }
+        self.close();
+    }
+}
+
+impl<Link: Clone + 'static, M: Clone> overlay::Overlay<M, Theme, iced::Renderer>
+    for MenuOverlay<'_, '_, Link, M>
+{
+    fn layout(&mut self, _renderer: &iced::Renderer, bounds: Size) -> layout::Node {
+        let size = menu_size();
+        layout::Node::new(size).move_to(menu_position(self.origin, size, bounds))
+    }
+
+    fn draw(
+        &self,
+        renderer: &mut iced::Renderer,
+        theme: &Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        use iced::advanced::Renderer as _;
+        let sem = theme::semantic(theme);
+        let menu = layout.bounds();
+        renderer.fill_quad(
+            renderer::Quad {
+                bounds: menu,
+                border: iced::Border {
+                    color: sem.border,
+                    width: 1.0,
+                    ..iced::border::rounded(tokens::MEDIUM)
+                },
+                ..renderer::Quad::default()
+            },
+            sem.surface_raised,
+        );
+        let has_selection = self.has_selection();
+        for (i, entry) in ENTRIES.into_iter().enumerate() {
+            let row = row_bounds(menu, i);
+            let enabled = entry.enabled(has_selection);
+            if enabled && cursor.is_over(row) {
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: row,
+                        border: iced::border::rounded(tokens::SMALL),
+                        ..renderer::Quad::default()
+                    },
+                    sem.selection,
+                );
+            }
+            let color = if enabled {
+                theme.palette().text
+            } else {
+                sem.muted
+            };
+            renderer.fill_text(
+                text::Text {
+                    content: entry.label().to_owned(),
+                    bounds: row.size(),
+                    size: Pixels(tokens::BODY),
+                    line_height: LineHeight::default(),
+                    font: renderer.default_font(),
+                    align_x: Alignment::Default,
+                    align_y: alignment::Vertical::Center,
+                    shaping: Shaping::Advanced,
+                    wrapping: Wrapping::None,
+                },
+                Point::new(row.x + tokens::S, row.center_y()),
+                color,
+                row,
+            );
+        }
+    }
+
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+    ) {
+        let menu = layout.bounds();
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(button)) => {
+                if cursor.is_over(menu) {
+                    if *button == mouse::Button::Left
+                        && let Some(entry) = cursor.position().and_then(|at| entry_at(menu, at))
+                        && entry.enabled(self.has_selection())
+                    {
+                        self.activate(entry, renderer, clipboard);
+                    }
+                    shell.capture_event();
+                } else {
+                    self.close();
+                    // The click that dismisses the menu does nothing else.
+                    if *button == mouse::Button::Left {
+                        shell.capture_event();
+                    }
+                }
+                shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) => shell.request_redraw(),
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                repeat,
+                ..
+            }) if is_escape_key(key, *modifiers, *repeat) => {
+                self.close();
+                if let Some(message) = &self.owner.on_escape {
+                    shell.publish(message.clone());
+                }
+                shell.capture_event();
+                shell.request_redraw();
+            }
+            _ => {}
+        }
+    }
+
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+    ) -> mouse::Interaction {
+        let menu = layout.bounds();
+        let enabled = cursor
+            .position()
+            .and_then(|at| entry_at(menu, at))
+            .is_some_and(|entry| entry.enabled(self.has_selection()));
+        if enabled {
+            mouse::Interaction::Pointer
+        } else {
+            mouse::Interaction::None
         }
     }
 }
@@ -1088,8 +1402,12 @@ mod tests {
                 muted: false,
             },
             |link: u8| link,
+            Some(ESCAPED),
         )
     }
+
+    /// What the test widgets publish when they use an Esc.
+    const ESCAPED: u8 = 200;
 
     #[test]
     fn layout_is_exactly_the_childs() {
@@ -1144,8 +1462,6 @@ mod tests {
                 &mut shell,
                 &Rectangle::new(Point::ORIGIN, Size::new(400.0, 4000.0)),
             );
-            // A new layout after each event, as the shell would do on a redraw.
-            let _ = &shell;
         }
         clipboard.0
     }
@@ -1220,7 +1536,310 @@ mod tests {
         assert_eq!(wrote, vec![(clipboard::Kind::Primary, "hello".to_owned())]);
     }
 
-    // ---- the selection rectangles and the memory a block keeps ----
+    #[test]
+    fn the_menu_has_copy_and_select_all_and_copy_needs_a_selection() {
+        assert_eq!(ENTRIES, [Entry::Copy, Entry::SelectAll]);
+        assert_eq!(Entry::Copy.label(), "Copy");
+        assert_eq!(Entry::SelectAll.label(), "Select all");
+        assert!(!Entry::Copy.enabled(false));
+        assert!(Entry::Copy.enabled(true));
+        assert!(Entry::SelectAll.enabled(false));
+        assert!(Entry::SelectAll.enabled(true));
+    }
+
+    #[test]
+    fn the_menu_position_stays_inside_the_window() {
+        let size = Size::new(100.0, 60.0);
+        let window = Size::new(400.0, 300.0);
+        let at = |x, y| menu_position(Point::new(x, y), size, window);
+        assert_eq!(at(10.0, 20.0), Point::new(10.0, 20.0));
+        assert_eq!(at(390.0, 20.0), Point::new(300.0, 20.0));
+        assert_eq!(at(10.0, 290.0), Point::new(10.0, 240.0));
+        assert_eq!(at(-5.0, -5.0), Point::new(0.0, 0.0));
+        // A window smaller than the menu pins it to the top left corner.
+        assert_eq!(
+            menu_position(Point::new(50.0, 50.0), size, Size::new(80.0, 40.0)),
+            Point::new(0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn a_point_maps_to_the_row_under_it() {
+        let size = menu_size();
+        assert!(size.width > 0.0 && size.height > 0.0);
+        let menu = Rectangle::new(Point::new(50.0, 80.0), size);
+        let center = |i| row_bounds(menu, i).center();
+        assert_eq!(entry_at(menu, center(0)), Some(Entry::Copy));
+        assert_eq!(entry_at(menu, center(1)), Some(Entry::SelectAll));
+        assert_eq!(entry_at(menu, Point::new(0.0, 0.0)), None);
+        assert_eq!(
+            entry_at(menu, Point::new(menu.x + 1.0, menu.y + size.height + 1.0)),
+            None
+        );
+    }
+
+    /// The widget with its tree, driven like the runtime does: the menu
+    /// overlay sees an event first, then the widget.
+    struct Rig {
+        ui: Element<'static, u8>,
+        tree: Tree,
+        node: layout::Node,
+        renderer: iced::Renderer,
+        clipboard: Recorder,
+        /// What the widget and its overlay published.
+        messages: Vec<u8>,
+    }
+
+    const WINDOW: Size = Size::new(400.0, 300.0);
+
+    impl Rig {
+        fn new(text: &str) -> Self {
+            let renderer = renderer();
+            let mut ui = element(text);
+            let mut tree = Tree::new(ui.as_widget());
+            let limits = layout::Limits::new(Size::ZERO, Size::new(400.0, 4000.0));
+            let node = ui.as_widget_mut().layout(&mut tree, &renderer, &limits);
+            Self {
+                ui,
+                tree,
+                node,
+                renderer,
+                clipboard: Recorder::default(),
+                messages: Vec::new(),
+            }
+        }
+
+        /// The open menu's bounds.
+        fn menu(&mut self) -> Option<Rectangle> {
+            let viewport = Rectangle::new(Point::ORIGIN, WINDOW);
+            let mut overlay = self.ui.as_widget_mut().overlay(
+                &mut self.tree,
+                Layout::new(&self.node),
+                &self.renderer,
+                &viewport,
+                Vector::ZERO,
+            )?;
+            let node = overlay.as_overlay_mut().layout(&self.renderer, WINDOW);
+            Some(Layout::new(&node).bounds())
+        }
+
+        /// Sends `event` with the cursor at `at`; whether it was captured.
+        fn send(&mut self, event: Event, at: Point) -> bool {
+            let viewport = Rectangle::new(Point::ORIGIN, WINDOW);
+            let cursor = mouse::Cursor::Available(at);
+            let mut messages = Vec::new();
+            let captured = self.send_collecting(&event, cursor, viewport, &mut messages);
+            self.messages.extend(messages);
+            captured
+        }
+
+        fn send_collecting(
+            &mut self,
+            event: &Event,
+            cursor: mouse::Cursor,
+            viewport: Rectangle,
+            messages: &mut Vec<u8>,
+        ) -> bool {
+            let mut shell = Shell::new(messages);
+            if let Some(mut overlay) = self.ui.as_widget_mut().overlay(
+                &mut self.tree,
+                Layout::new(&self.node),
+                &self.renderer,
+                &viewport,
+                Vector::ZERO,
+            ) {
+                let node = overlay.as_overlay_mut().layout(&self.renderer, WINDOW);
+                overlay.as_overlay_mut().update(
+                    event,
+                    Layout::new(&node),
+                    cursor,
+                    &self.renderer,
+                    &mut self.clipboard,
+                    &mut shell,
+                );
+                if shell.is_event_captured() {
+                    return true;
+                }
+            }
+            self.ui.as_widget_mut().update(
+                &mut self.tree,
+                event,
+                Layout::new(&self.node),
+                cursor,
+                &self.renderer,
+                &mut self.clipboard,
+                &mut shell,
+                &viewport,
+            );
+            shell.is_event_captured()
+        }
+
+        fn drag_all(&mut self) {
+            let (a, b) = (Point::new(1.0, 5.0), Point::new(300.0, 5.0));
+            self.send(press(), a);
+            self.send(moved(b), b);
+            self.send(release(), b);
+        }
+
+        fn right_press(&mut self, at: Point) {
+            self.send(
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+                at,
+            );
+        }
+
+        fn click_row(&mut self, index: usize) {
+            let menu = self.menu().expect("the menu is open");
+            let at = row_bounds(menu, index).center();
+            self.send(press(), at);
+        }
+    }
+
+    impl Rig {
+        /// The widget drawn on a white background, as RGBA bytes.
+        fn pixels(&mut self) -> Vec<u8> {
+            use iced::advanced::Renderer as _;
+            use iced::advanced::renderer::Headless as _;
+            self.renderer.reset(Rectangle::new(Point::ORIGIN, WINDOW));
+            let theme = crate::theme::built_in();
+            // A message row under the pointer has the hover background.
+            self.renderer.fill_quad(
+                renderer::Quad {
+                    bounds: Rectangle::new(Point::ORIGIN, WINDOW),
+                    ..renderer::Quad::default()
+                },
+                crate::theme::semantic(&theme).message_hover,
+            );
+            self.ui.as_widget().draw(
+                &self.tree,
+                &mut self.renderer,
+                &theme,
+                &renderer::Style {
+                    text_color: iced::Color::BLACK,
+                },
+                Layout::new(&self.node),
+                mouse::Cursor::Unavailable,
+                &Rectangle::new(Point::ORIGIN, WINDOW),
+            );
+            self.renderer.screenshot(
+                Size::new(WINDOW.width as u32, WINDOW.height as u32),
+                1.0,
+                iced::Color::WHITE,
+            )
+        }
+    }
+
+    /// The colour of the pixel at (`x`, `y`) of `rgba`, a `WINDOW`-wide image.
+    fn pixel(rgba: &[u8], x: usize, y: usize) -> iced::Color {
+        let at = (y * WINDOW.width as usize + x) * 4;
+        iced::Color::from_rgb8(rgba[at], rgba[at + 1], rgba[at + 2])
+    }
+
+    #[test]
+    fn a_selection_is_visible_on_the_hovered_row() {
+        let mut rig = Rig::new("hello world");
+        let before = rig.pixels();
+        rig.drag_all();
+        let after = rig.pixels();
+        // Inside the selected line, above the letters.
+        let (was, now) = (pixel(&before, 2, 2), pixel(&after, 2, 2));
+        let seen = crate::theme::delta_e76(was, now);
+        assert!(
+            seen >= 25.0,
+            "the highlight differs by only {seen} {was:?} {now:?}"
+        );
+    }
+
+    fn escape() -> Event {
+        escape_with(Modifiers::empty(), false)
+    }
+
+    fn escape_with(modifiers: Modifiers, repeat: bool) -> Event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            modified_key: Key::Named(Named::Escape),
+            physical_key: Physical::Code(iced::keyboard::key::Code::Escape),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat,
+        })
+    }
+
+    #[test]
+    fn a_right_press_opens_the_menu_at_the_press_point() {
+        let mut rig = Rig::new("hello world");
+        assert!(rig.menu().is_none());
+        rig.right_press(Point::new(20.0, 8.0));
+        let menu = rig.menu().expect("the menu is open");
+        assert_eq!(menu.position(), Point::new(20.0, 8.0));
+    }
+
+    #[test]
+    fn the_menu_is_kept_inside_the_window() {
+        let mut rig = Rig::new("hello world");
+        rig.right_press(Point::new(399.0, 5.0));
+        let menu = rig.menu().expect("the menu is open");
+        assert!(menu.x + menu.width <= WINDOW.width);
+    }
+
+    #[test]
+    fn copy_writes_the_selection_and_closes_the_menu() {
+        let mut rig = Rig::new("hello world");
+        rig.drag_all();
+        rig.clipboard.0.clear();
+        rig.right_press(Point::new(20.0, 8.0));
+        rig.click_row(0);
+        assert_eq!(
+            rig.clipboard.0,
+            vec![(clipboard::Kind::Standard, "hello world".to_owned())]
+        );
+        assert!(rig.menu().is_none());
+    }
+
+    #[test]
+    fn copy_is_disabled_without_a_selection() {
+        let mut rig = Rig::new("hello world");
+        rig.right_press(Point::new(20.0, 8.0));
+        rig.click_row(0);
+        assert!(rig.clipboard.0.is_empty());
+        assert!(rig.menu().is_some());
+    }
+
+    #[test]
+    fn select_all_selects_the_block_and_closes_the_menu() {
+        let mut rig = Rig::new("hello world");
+        rig.right_press(Point::new(20.0, 8.0));
+        rig.click_row(1);
+        assert!(rig.menu().is_none());
+        assert_eq!(
+            rig.clipboard.0,
+            vec![(clipboard::Kind::Primary, "hello world".to_owned())]
+        );
+        rig.send(key(Modifiers::COMMAND), Point::new(1.0, 5.0));
+        assert_eq!(
+            rig.clipboard.0.last(),
+            Some(&(clipboard::Kind::Standard, "hello world".to_owned()))
+        );
+    }
+
+    #[test]
+    fn escape_and_an_outside_left_press_close_the_menu() {
+        let mut rig = Rig::new("hello world");
+        rig.right_press(Point::new(20.0, 8.0));
+        assert!(rig.send(escape(), Point::new(20.0, 8.0)));
+        assert!(rig.menu().is_none());
+        rig.right_press(Point::new(20.0, 8.0));
+        assert!(rig.send(press(), Point::new(350.0, 250.0)));
+        assert!(rig.menu().is_none());
+        // A press inside the menu is used up by it.
+        rig.right_press(Point::new(20.0, 8.0));
+        let menu = rig.menu().expect("open");
+        assert!(rig.send(press(), row_bounds(menu, 0).center()));
+        assert!(rig.menu().is_some());
+    }
+
+    // ---- the selection rectangles ----
 
     fn built() -> usize {
         BUILT.with(std::cell::Cell::get)
@@ -1259,6 +1878,7 @@ mod tests {
                 wrapping: Wrapping::WordOrGlyph,
                 muted: false,
             },
+            on_escape: None,
         }
     }
 
@@ -1317,111 +1937,121 @@ mod tests {
         }
     }
 
-    /// A laid-out widget that its events can be sent to.
-    struct Bench {
-        ui: Element<'static, u8>,
-        tree: Tree,
-        node: layout::Node,
-        renderer: iced::Renderer,
-        clipboard: Recorder,
-    }
-
-    impl Bench {
-        fn new(text: &str) -> Self {
-            let renderer = renderer();
-            let mut ui = element(text);
-            let mut tree = Tree::new(ui.as_widget());
-            let limits = layout::Limits::new(Size::ZERO, Size::new(400.0, 4000.0));
-            let node = ui.as_widget_mut().layout(&mut tree, &renderer, &limits);
-            Self {
-                ui,
-                tree,
-                node,
-                renderer,
-                clipboard: Recorder::default(),
-            }
-        }
-
-        fn send(&mut self, event: Event, at: Point) {
-            let mut messages = Vec::new();
-            let mut shell = Shell::new(&mut messages);
-            self.ui.as_widget_mut().update(
-                &mut self.tree,
-                &event,
-                Layout::new(&self.node),
-                mouse::Cursor::Available(at),
-                &self.renderer,
-                &mut self.clipboard,
-                &mut shell,
-                &Rectangle::new(Point::ORIGIN, Size::new(400.0, 4000.0)),
-            );
-        }
-
-        fn state(&self) -> &State {
-            self.tree.state.downcast_ref::<State>()
-        }
-    }
-
     #[test]
     fn a_drag_over_a_long_block_lays_out_only_its_edge_lines() {
         let text = (0..60)
             .map(|i| format!("line number {i}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let mut bench = Bench::new(&text);
-        bench.send(press(), Point::new(1.0, 5.0));
+        let mut rig = Rig::new(&text);
+        rig.send(press(), Point::new(1.0, 5.0));
         let mut most = 0;
+        let mut moves = 0;
         for i in 1..60 {
             let at = Point::new(30.0, 3.0 + 20.0 * i as f32);
             let before = built();
-            bench.send(moved(at), at);
+            rig.send(moved(at), at);
             most = most.max(built() - before);
+            moves += 1;
         }
+        assert_eq!(moves, 59);
         assert!(most <= 2, "a CursorMoved built {most} paragraphs");
-        let quads = bench.state().quads.len();
-        assert!(quads >= 50, "{quads} quads");
+        assert!(!rig.ui.as_widget().children().is_empty());
+        let state = rig.tree.state.downcast_ref::<State>();
+        assert!(state.quads.len() >= 50, "{} quads", state.quads.len());
+    }
+
+    fn holds_nothing(rig: &Rig) -> bool {
+        let state = rig.tree.state.downcast_ref::<State>();
+        state.model.is_none() && state.shadow.is_none()
     }
 
     #[test]
     fn a_cleared_selection_keeps_no_model_or_shadow() {
-        let mut bench = Bench::new("hello world");
-        let (a, b) = (Point::new(1.0, 5.0), Point::new(300.0, 5.0));
-        let nothing =
-            |bench: &Bench| bench.state().model.is_none() && bench.state().shadow.is_none();
-        assert!(nothing(&bench));
-        for clear in [
-            (press(), Point::new(350.0, 250.0)),
-            (key_event(Named::Escape), a),
-        ] {
-            bench.send(press(), a);
-            bench.send(moved(b), b);
-            bench.send(release(), b);
-            assert!(!nothing(&bench));
-            bench.send(clear.0, clear.1);
-            assert!(nothing(&bench));
-        }
+        let outside = Point::new(350.0, 250.0);
+        let mut rig = Rig::new("hello world");
+        assert!(holds_nothing(&rig));
+        rig.drag_all();
+        assert!(!holds_nothing(&rig));
+        // A press outside clears it.
+        rig.send(press(), outside);
+        assert!(holds_nothing(&rig));
         // A new press in the same block still selects and copies.
-        let c = Point::new(40.0, 5.0);
-        bench.send(press(), c);
-        bench.send(moved(b), b);
-        bench.send(release(), b);
-        bench.send(key(Modifiers::COMMAND), c);
-        let (_, copied) = bench.clipboard.0.last().expect("copied").clone();
+        // (Another start point, so it is not a double click.)
+        rig.clipboard.0.clear();
+        let (a, b) = (Point::new(40.0, 5.0), Point::new(300.0, 5.0));
+        rig.send(press(), a);
+        rig.send(moved(b), b);
+        rig.send(release(), b);
+        rig.send(key(Modifiers::COMMAND), a);
+        let (_, copied) = rig.clipboard.0.last().expect("copied").clone();
         assert!(
             !copied.is_empty() && "hello world".ends_with(&copied),
             "{copied:?}"
         );
+        // So does Esc.
+        assert!(rig.send(escape(), Point::new(1.0, 5.0)));
+        assert!(holds_nothing(&rig));
     }
 
-    fn key_event(named: Named) -> Event {
-        Event::Keyboard(keyboard::Event::KeyPressed {
-            key: Key::Named(named),
-            modified_key: Key::Named(named),
-            physical_key: Physical::Code(iced::keyboard::key::Code::Escape),
-            location: keyboard::Location::Standard,
-            modifiers: Modifiers::empty(),
-            text: None,
-            repeat: false,
-        })
+    #[test]
+    fn escape_is_published_exactly_when_it_is_used() {
+        let at = Point::new(1.0, 5.0);
+        // Neither a selection nor a menu: not captured, nothing published.
+        let mut rig = Rig::new("hello world");
+        assert!(!rig.send(escape(), at));
+        assert!(rig.messages.is_empty());
+        // A selection: cleared, captured, one message.
+        rig.drag_all();
+        assert!(rig.send(escape(), at));
+        assert_eq!(rig.messages, vec![ESCAPED]);
+        // Cleared, so the next Esc is not ours.
+        assert!(!rig.send(escape(), at));
+        assert_eq!(rig.messages, vec![ESCAPED]);
+        // An open menu: closed, captured, one more message.
+        rig.right_press(Point::new(20.0, 8.0));
+        assert!(rig.send(escape(), at));
+        assert!(rig.menu().is_none());
+        assert_eq!(rig.messages, vec![ESCAPED, ESCAPED]);
+        assert!(holds_nothing(&rig));
+    }
+
+    #[test]
+    fn an_esc_that_no_shortcut_follows_is_not_used() {
+        let at = Point::new(1.0, 5.0);
+        for event in [
+            escape_with(Modifiers::CTRL, false),
+            escape_with(Modifiers::SHIFT, false),
+            escape_with(Modifiers::empty(), true),
+        ] {
+            let mut rig = Rig::new("hello world");
+            rig.drag_all();
+            assert!(!rig.send(event.clone(), at));
+            assert!(rig.messages.is_empty());
+            // The selection is still there for the next plain Esc.
+            assert!(rig.send(escape(), at));
+            assert_eq!(rig.messages, vec![ESCAPED]);
+
+            let mut rig = Rig::new("hello world");
+            rig.right_press(Point::new(20.0, 8.0));
+            assert!(!rig.send(event, at));
+            assert!(rig.menu().is_some());
+            assert!(rig.messages.is_empty());
+        }
+    }
+
+    #[test]
+    fn closing_the_menu_keeps_what_a_selection_needs() {
+        let mut rig = Rig::new("hello world");
+        rig.drag_all();
+        rig.right_press(Point::new(20.0, 8.0));
+        rig.send(press(), Point::new(350.0, 250.0));
+        assert!(rig.menu().is_none());
+        // The press outside the menu was used up; the selection stays.
+        rig.send(key(Modifiers::COMMAND), Point::new(1.0, 5.0));
+        assert_eq!(
+            rig.clipboard.0.last(),
+            Some(&(clipboard::Kind::Standard, "hello world".to_owned()))
+        );
     }
 }

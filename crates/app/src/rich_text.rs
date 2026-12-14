@@ -441,6 +441,7 @@ fn paragraph<'a>(
             muted: false,
         },
         Message::LinkClicked,
+        Some(Message::EscapeSpent),
     ))
 }
 
@@ -465,6 +466,7 @@ pub fn plain_view<'a>(shown: String, dim: bool) -> Element<'a, Message> {
             muted: dim,
         },
         Message::LinkClicked,
+        Some(Message::EscapeSpent),
     )
 }
 
@@ -564,6 +566,7 @@ fn code_block<'a>(code: String) -> Element<'a, Message> {
                     muted: false,
                 },
                 Message::LinkClicked,
+                Some(Message::EscapeSpent),
             )
         ]
         .spacing(8)

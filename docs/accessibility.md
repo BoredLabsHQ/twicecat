@@ -74,6 +74,9 @@ Rules the code follows (all in tests):
 - Tab moves the focus only when no widget used the key and no suggestion list
   is open. The order is the widget tree's order; overlays are layers in a
   fixed stack of two, so opening one never reshuffles the base.
+- An Esc that clears a selection of message text, or closes its right-click
+  menu, does only that and closes no layer below (the block tells the app
+  with `Message::EscapeSpent`).
 - Esc closes one layer per press, topmost first, in the order the layers are
   drawn (tests open several and check that each press closes the one on top):
   1. the incoming-call card (hidden, and its ringtone silenced; the room keeps
