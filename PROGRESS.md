@@ -4882,3 +4882,20 @@ Plan: `docs/plans/clear-notifications-on-read.md`; ledger: `docs/plans/clear-not
 - [ ] Human (Windows): log out with toasts in the action centre: they are removed.
 - [ ] Human (Windows): clicking a toast does what it did before (known limit: it does not open the room). Dismissing one by hand causes no error, and later toasts still work.
 - [ ] Human (Windows): with Focus assist / Do not disturb on, nothing errors.
+
+## Message text selection steps (plan docs/plans/message-text-select.md; branch feat/message-text-select)
+- [x] 1. Selectable message text: drag, word and line click, Ctrl+C (sel.1)
+  - **What changed (`crates/app` only, no dependency, feature or version change):** new `ui/selectable.rs`. `selectable_rich` wraps the existing `rich_text` element, so layout, drawing and link clicks are iced's own (the widget's `layout` returns the child's node; a test compares it with the bare child). A pure `Model` (hard lines, word and line picks, the selected substring, pill margins left out) and `split_lines` / `split_for_selection` give the geometry, built from per-hard-line "shadow" paragraphs only after the first press in a block. `rich_text::paragraph`, `rich_text::code_block` and the plain-text body (`rich_text::plain_view`) now build it. The hover bar's **Copy** button is unchanged.
+  - **Behaviour:** drag selects inside one block; double click a word; triple click a hard line; Ctrl+C (Cmd+C on macOS, no Shift or Alt) copies to the standard clipboard only when that block has a selection; the end of a drag or a double or triple click writes the primary selection; Esc clears; a left press anywhere else clears (one selection at a time); links and spoilers still click, and a drag that starts on one selects nothing (known limitation). A hidden spoiler is copied as "Spoiler".
+  - **Estimate calibration:** plain bodies are now laid out by `rich_text` (Advanced shaping), which is slightly narrower than the old `text` (Basic), so one wrapped row of `tests/timeline_layout.rs` came out a line shorter than its estimate; `timeline::CHAR_W` went from 8.2 to 7.8 px (the estimate stays within the test's 25 %). Open: check the scrollbar does not jump in a long room with plain messages.
+  - **Checked:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-app-deps.sh`.
+
+## Message text selection human checkpoint
+- [ ] Human: drag over text in a message, over wrapped lines, over a multi-line message and a code block: the highlight must sit on the glyphs (also with emoji, CJK, combining marks and right-to-left text) and use the theme's selection colour in the light, dark and a custom theme.
+- [ ] Human: double click selects a word, triple click a line; a click without a drag selects nothing.
+- [ ] Human: Ctrl+C (Cmd+C on macOS) pastes the selected text elsewhere; with no selection Ctrl+C does nothing here (the composer's own Ctrl+C still works).
+- [ ] Human: middle-click paste of the selection on Linux X11 and Wayland.
+- [ ] Human: links still open the link dialog and spoilers still reveal on click; a hidden spoiler copies as "Spoiler".
+- [ ] Human: the pointer is a text cursor over message text, and a hand over links.
+- [ ] Human: only one selection at a time (selecting in another message, or clicking elsewhere, clears the first); Esc clears it, and does not also close a dialog, the room switcher or the composer's reply or edit mode while a selection exists (Esc is captured only then).
+- [ ] Human: no scroll jump when selecting, and the timeline does not slow down in a long room.

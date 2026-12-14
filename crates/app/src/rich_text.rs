@@ -15,7 +15,7 @@ use std::fmt;
 
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::text::{Span, Wrapping};
-use iced::widget::{Column, container, rich_text, row, rule, text};
+use iced::widget::{Column, container, row, rule, text};
 use iced::{Background, Border, Color, Element, Fill, Font, Length, Pixels, Shrink, Theme};
 use twicecat_core::api::{
     Block, Inline, MentionTarget, RichText, RoomMemberView, RoomSummary, TextStyle, UserId,
@@ -28,6 +28,7 @@ use crate::text_safety::{
 };
 use crate::theme;
 use crate::ui::kit;
+use crate::ui::selectable::{Params, selectable_rich};
 
 /// Spoilers the user revealed, as (item ID, spoiler index).
 pub type Revealed = HashSet<(String, usize)>;
@@ -430,14 +431,41 @@ fn paragraph<'a>(
     }
     let spans: Vec<Span<'static, LinkTarget>> =
         models.iter().map(|model| to_span(model, theme)).collect();
-    let mut rich = rich_text(spans)
-        .on_link_click(Message::LinkClicked)
-        .wrapping(Wrapping::WordOrGlyph)
-        .width(Fill);
-    if let Some(size) = size {
-        rich = rich.size(Pixels(size));
-    }
-    Some(rich.into())
+    Some(selectable_rich(
+        spans,
+        pill_flags(models),
+        Params {
+            size: size.map(Pixels),
+            font: None,
+            wrapping: Wrapping::WordOrGlyph,
+            muted: false,
+        },
+        Message::LinkClicked,
+    ))
+}
+
+/// Which of `models` are pills: their spans carry a margin on each side
+/// that is layout, not text.
+pub fn pill_flags(models: &[SpanModel]) -> Vec<bool> {
+    models
+        .iter()
+        .map(|model| matches!(model.look, Look::Mention { .. } | Look::SpoilerPill))
+        .collect()
+}
+
+/// A body with no formatting: `shown` as selectable text, muted when `dim`.
+pub fn plain_view<'a>(shown: String, dim: bool) -> Element<'a, Message> {
+    selectable_rich(
+        vec![Span::new(shown)],
+        Vec::new(),
+        Params {
+            size: None,
+            font: None,
+            wrapping: Wrapping::WordOrGlyph,
+            muted: dim,
+        },
+        Message::LinkClicked,
+    )
 }
 
 fn cut_marker<'a>() -> Element<'a, Message> {
@@ -526,10 +554,17 @@ fn code_block<'a>(code: String) -> Element<'a, Message> {
     container(
         row![
             kit::quote_bar(),
-            text(code)
-                .font(Font::MONOSPACE)
-                .wrapping(Wrapping::WordOrGlyph)
-                .width(Fill)
+            selectable_rich(
+                vec![Span::new(code)],
+                Vec::new(),
+                Params {
+                    size: None,
+                    font: Some(Font::MONOSPACE),
+                    wrapping: Wrapping::WordOrGlyph,
+                    muted: false,
+                },
+                Message::LinkClicked,
+            )
         ]
         .spacing(8)
         .height(Shrink),
@@ -988,6 +1023,25 @@ mod tests {
         RichText {
             blocks: vec![block],
         }
+    }
+
+    #[test]
+    fn a_hidden_spoiler_is_copied_as_its_label_never_its_text() {
+        use crate::ui::selectable::Model;
+        let theme = theme::test_themes().remove(0);
+        let revealed = Revealed::new();
+        let c = ctx(&revealed, None);
+        let inlines = [
+            plain("before "),
+            Inline::Spoiler(vec![plain("secret")]),
+            plain(" after"),
+        ];
+        let models = spans_for(&inlines, &c, &mut Walk::default());
+        let spans: Vec<_> = models.iter().map(|m| to_span(m, &theme)).collect();
+        let model = Model::new(spans.iter().map(|s| s.text.as_ref()), &pill_flags(&models));
+        let all = model.selected_text(0..model.text().len());
+        assert_eq!(all, "before Spoiler after");
+        assert!(!all.contains("secret"));
     }
 
     #[test]
