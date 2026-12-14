@@ -14,3 +14,8 @@ Task 1: implemented (sel.1), awaiting review
     - Cursor::position, position_in: iced_core-0.14.0/src/mouse/cursor.rs:19,40; Shell::capture_event/is_event_captured/request_redraw: shell.rs:49,61,66
     - Tree::new, diff_children: iced_core-0.14.0/src/widget/tree.rs:34,71
     - mouse::Interaction::Text: iced_core-0.14.0/src/mouse/interaction.rs
+
+Task 1: complete (6df7367..f0623c6, gate ok, review PASS)
+  notes: W1 one Esc clears the selection AND still reaches keys.rs on_escape (closes dialogs/panels); PROGRESS.md checkpoint text claims otherwise -> fix text in Task 2. W2 a press inside an overlay/modal that doesn't forward events leaves the selection (low impact) -> add to "one selection at a time" checkpoint. Suggestions: cache split_lines in quads_for; drop no-op `let _ = &shell;` in drive_with test helper. CHAR_W 8.2->7.8 judged sound (plain bodies now Advanced shaping).
+
+Task 2: started
