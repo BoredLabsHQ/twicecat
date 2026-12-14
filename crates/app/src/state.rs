@@ -34,7 +34,7 @@ use crate::keys;
 use crate::links::{self, LinkBar};
 use crate::list_drop::ListKey;
 use crate::media::{self, Decoded, MediaModel, SavePath};
-use crate::notifications::{self, Folding, ModeChoice, NoNotifier, Notifier};
+use crate::notifications::{self, Folding, ModeChoice, NoNotifier, Notifier, Shown};
 use crate::ptt::{PttMessage, PttModel, PttStarter, ServiceStarter};
 use crate::rail_reorder::RailReorder;
 use crate::rich_text::{LinkTarget, MAX_REVEALED, Revealed};
@@ -611,6 +611,8 @@ pub struct App {
     pub(crate) escape_spent: bool,
     notifier: Box<dyn Notifier>,
     folding: Folding,
+    /// The OS IDs of the notifications shown per room, to close them on read.
+    shown_notifications: Shown,
     pub(crate) dialogs: Box<dyn Dialogs>,
     pub(crate) clipboard: Box<dyn Clipboard>,
     /// The signed-in account.
@@ -784,6 +786,7 @@ impl App {
             escape_spent: false,
             notifier: Box::new(NoNotifier),
             folding: Folding::default(),
+            shown_notifications: Shown::default(),
             dialogs: Box::new(SystemDialogs),
             clipboard: Box::new(SystemClipboard),
             user_id: None,
@@ -860,7 +863,7 @@ impl App {
             // The first read of the themes folder runs off the UI thread; the
             // window shows Twicecat until it is done.
             let task = Task::batch([task, app.reload_themes()]);
-            app.set_notifier(Box::new(notifications::SystemNotifier));
+            app.set_notifier(Box::new(notifications::SystemNotifier::default()));
             app.set_tray_factory(Box::new(SystemTrayFactory));
             if let Some(runtime) = app.sink.runtime() {
                 app.set_ptt_starter(
@@ -1479,7 +1482,14 @@ impl App {
                 self.cap_window_size()
             }
             Message::NotificationShown { room_id, id } => {
-                self.folding.shown(&room_id, id);
+                if self.user_id.is_none() {
+                    // A late answer of a session that is gone: nothing to
+                    // fold into, so close the notification right away.
+                    self.notifier.dismiss(&[id]);
+                } else {
+                    self.folding.shown(&room_id, id);
+                    self.shown_notifications.record(&room_id, id);
+                }
                 Task::none()
             }
             Message::OpenRoomFromNotification(room) => self.open_room_from_notification(room),
@@ -1901,6 +1911,10 @@ impl App {
                 self.security.fresh_login = !restored;
                 self.room_modes.clear();
                 self.folding.clear();
+                let shown = self.shown_notifications.take_all();
+                if !shown.is_empty() {
+                    self.notifier.dismiss(&shown);
+                }
                 // A question about another session's layout is not this one's.
                 self.settings_ui.reset_sidebar_ask = false;
                 // The layout of this account only; nothing is written.
@@ -1961,9 +1975,21 @@ impl App {
             CoreEvent::OAuthUrl(url) => task = self.on_oauth_url(url.expose()),
             CoreEvent::SyncState(state) => self.sync_state = state,
             CoreEvent::RoomListChanged(diffs) => {
+                let unread_before = self.rooms_with_unread_notifications();
                 room_list::apply_room_diffs(&mut self.rooms, &diffs);
                 // The sections under a drag were placed anew.
                 self.list_drag.forget_seen();
+                // Read elsewhere: the count dropped to zero. A room that is
+                // only missing now (a filter) was not read.
+                for room_id in unread_before {
+                    if self
+                        .rooms
+                        .iter()
+                        .any(|r| r.id == room_id && r.unread_notifications + r.unread_mentions == 0)
+                    {
+                        self.dismiss_room_notifications(&room_id);
+                    }
+                }
                 self.reconcile_room_modes();
                 // A search or tab filters the list, so an open room missing
                 // from it is only hidden: keep it and its draft. Without a
@@ -2893,6 +2919,12 @@ impl App {
     fn back_to_login(&mut self, notice: &str) -> Task<Message> {
         self.pending_cancel = false;
         self.user_id = None;
+        // Nothing of the old account stays on screen.
+        let shown = self.shown_notifications.take_all();
+        if !shown.is_empty() {
+            self.notifier.dismiss(&shown);
+        }
+        self.folding.clear();
         self.rooms.clear();
         self.total_rooms = None;
         self.load_more_at = None;
@@ -3228,6 +3260,30 @@ impl App {
         })
     }
 
+    /// The rooms with shown notifications that have unread notifications or
+    /// mentions in the list now.
+    fn rooms_with_unread_notifications(&self) -> Vec<RoomId> {
+        self.shown_notifications
+            .rooms()
+            .filter(|id| {
+                self.rooms
+                    .iter()
+                    .any(|r| r.id == **id && r.unread_notifications + r.unread_mentions > 0)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The room was read: closes its shown notifications and forgets its
+    /// fold, so the next message makes a new notification.
+    fn dismiss_room_notifications(&mut self, room_id: &RoomId) {
+        let ids = self.shown_notifications.take(room_id);
+        if !ids.is_empty() {
+            self.notifier.dismiss(&ids);
+        }
+        self.folding.forget(room_id);
+    }
+
     /// Sends the read receipt when one is due, or starts the timer that
     /// asks again (plan Q12). `now` is a parameter for the tests.
     fn read_receipt(&mut self, now: Instant) -> Task<Message> {
@@ -3241,10 +3297,13 @@ impl App {
         }
         match self.timeline.read_step(self.window_focused, now) {
             timeline::ReadStep::Idle => Task::none(),
-            timeline::ReadStep::Send => self.send(Command::MarkRead {
-                room_id,
-                fully_read: false,
-            }),
+            timeline::ReadStep::Send => {
+                self.dismiss_room_notifications(&room_id);
+                self.send(Command::MarkRead {
+                    room_id,
+                    fully_read: false,
+                })
+            }
             timeline::ReadStep::Wait(after) => self.sink.timer(after, Message::ReadDue(room_id)),
         }
     }
@@ -10920,6 +10979,7 @@ mod tests {
             app: App,
             rx: mpsc::Receiver<Command>,
             shown: Arc<std::sync::Mutex<Vec<Request>>>,
+            dismissed: Arc<std::sync::Mutex<Vec<u32>>>,
             tray: FakeTray,
         }
 
@@ -10927,6 +10987,7 @@ mod tests {
             let (mut app, rx) = main_app();
             let notifier = RecordingNotifier::default();
             let shown = notifier.shown.clone();
+            let dismissed = notifier.dismissed.clone();
             app.set_notifier(Box::new(notifier));
             let factory = FakeTrayFactory {
                 fail: tray_fails,
@@ -10938,6 +10999,7 @@ mod tests {
                 app,
                 rx,
                 shown,
+                dismissed,
                 tray,
             }
         }
@@ -11083,6 +11145,153 @@ mod tests {
             // Another room is not folded in.
             let _ = notify(&mut rig.app, view("a", NotificationKind::Message, false));
             assert_eq!(requests(&rig)[3].replace, None);
+        }
+
+        fn dismissed(rig: &Rig) -> Vec<u32> {
+            rig.dismissed.lock().expect("test mutex").clone()
+        }
+
+        fn shown_as(rig: &mut Rig, room: &str, id: u32) {
+            let _ = rig.app.update(Message::NotificationShown {
+                room_id: RoomId::from(format!("!{room}:x")),
+                id,
+            });
+        }
+
+        fn unread(rig: &mut Rig, room: &str, notifications: u64, mentions: u64) {
+            let index = rig
+                .app
+                .rooms
+                .iter()
+                .position(|r| r.id == RoomId::from(format!("!{room}:x")))
+                .expect("room in the list");
+            let mut value = rig.app.rooms[index].clone();
+            value.unread_notifications = notifications;
+            value.unread_mentions = mentions;
+            let _ = rig
+                .app
+                .update(core(CoreEvent::RoomListChanged(vec![ListDiff::Set {
+                    index,
+                    value,
+                }])));
+        }
+
+        /// Room `b` has a shown notification (OS ID 41) and 2 unread.
+        fn rig_with_b_notified() -> Rig {
+            let mut rig = rig();
+            unfocus(&mut rig.app);
+            let _ = rig.app.update(Message::SelectRoom(RoomId::from("!b:x")));
+            let _ = notify(&mut rig.app, view("b", NotificationKind::Message, false));
+            shown_as(&mut rig, "b", 41);
+            unread(&mut rig, "b", 2, 0);
+            let _ = drain(&mut rig.rx);
+            rig
+        }
+
+        #[test]
+        fn reading_the_room_here_closes_its_notification_and_forgets_the_fold() {
+            let mut rig = rig_with_b_notified();
+            let _ = rig.app.update(core(CoreEvent::TimelineDiff {
+                room_id: RoomId::from("!b:x"),
+                diffs: vec![ListDiff::Append {
+                    values: vec![message_item("b", "hi", false, ALL_ACTIONS)],
+                }],
+            }));
+            assert!(dismissed(&rig).is_empty(), "the window is unfocused");
+            let _ = rig.app.update(Message::WindowFocus(true));
+            assert!(
+                drain(&mut rig.rx)
+                    .iter()
+                    .any(|c| matches!(c, Command::MarkRead { room_id, .. } if *room_id == RoomId::from("!b:x")))
+            );
+            assert_eq!(dismissed(&rig), [41]);
+            unfocus(&mut rig.app);
+            let _ = notify(&mut rig.app, view("b", NotificationKind::Message, false));
+            let shown = requests(&rig);
+            assert_eq!(shown.len(), 2);
+            assert_eq!(shown[1].replace, None);
+            assert!(!shown[1].toast.body.contains("new messages"));
+        }
+
+        #[test]
+        fn reading_elsewhere_closes_the_notification() {
+            for (notifications, mentions) in [(2, 0), (0, 1)] {
+                let mut rig = rig_with_b_notified();
+                unread(&mut rig, "b", notifications, mentions);
+                assert!(dismissed(&rig).is_empty());
+                unread(&mut rig, "b", 0, 0);
+                assert_eq!(dismissed(&rig), [41], "{notifications} {mentions}");
+            }
+        }
+
+        #[test]
+        fn counts_that_do_not_drop_to_zero_close_nothing() {
+            let mut rig = rig_with_b_notified();
+            unread(&mut rig, "b", 3, 0);
+            assert!(dismissed(&rig).is_empty(), "2 to 3");
+            let mut fresh = self::rig();
+            unfocus(&mut fresh.app);
+            let _ = notify(&mut fresh.app, view("b", NotificationKind::Message, false));
+            shown_as(&mut fresh, "b", 41);
+            unread(&mut fresh, "b", 1, 0);
+            assert!(dismissed(&fresh).is_empty(), "0 to 1");
+        }
+
+        #[test]
+        fn a_room_hidden_by_a_filter_is_not_read() {
+            let mut rig = rig_with_b_notified();
+            let _ = rig
+                .app
+                .update(core(CoreEvent::RoomListChanged(vec![ListDiff::Clear])));
+            assert!(dismissed(&rig).is_empty());
+        }
+
+        #[test]
+        fn another_rooms_receipt_leaves_the_notification_alone() {
+            let mut rig = rig_with_b_notified();
+            let _ = rig.app.update(Message::SelectRoom(RoomId::from("!a:x")));
+            append(
+                &mut rig.app,
+                vec![message_item("a", "hi", false, ALL_ACTIONS)],
+            );
+            let _ = rig.app.update(Message::WindowFocus(true));
+            assert!(
+                drain(&mut rig.rx)
+                    .iter()
+                    .any(|c| matches!(c, Command::MarkRead { room_id, .. } if *room_id == RoomId::from("!a:x")))
+            );
+            assert!(dismissed(&rig).is_empty());
+        }
+
+        #[test]
+        fn logging_out_closes_every_notification() {
+            let mut rig = rig();
+            unfocus(&mut rig.app);
+            shown_as(&mut rig, "a", 40);
+            shown_as(&mut rig, "b", 41);
+            let _ = rig.app.update(core(CoreEvent::LoggedOut));
+            let mut closed = dismissed(&rig);
+            closed.sort_unstable();
+            assert_eq!(closed, [40, 41]);
+            // A late answer of the old session is closed at once, not kept.
+            shown_as(&mut rig, "b", 42);
+            assert_eq!(dismissed(&rig).last(), Some(&42));
+            logged_in(&mut rig.app);
+            let _ = rig.app.update(core(room_event(&["a", "b"])));
+            unread(&mut rig, "b", 1, 0);
+            unread(&mut rig, "b", 0, 0);
+            assert_eq!(dismissed(&rig).len(), 3);
+        }
+
+        #[test]
+        fn a_notification_shown_between_logout_and_login_is_closed_at_login() {
+            let mut rig = rig();
+            unfocus(&mut rig.app);
+            // Logged in without a user id cannot happen, so model the window
+            // between login start and `LoggedIn` as no user.
+            rig.app.user_id = None;
+            shown_as(&mut rig, "b", 50);
+            assert_eq!(dismissed(&rig), [50]);
         }
 
         #[test]

@@ -12,7 +12,7 @@
 //! message content" off the preview is dropped before a [`Toast`] is built, so
 //! it never leaves the app.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::convert::identity;
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -128,9 +128,118 @@ impl Folding {
         }
     }
 
+    /// Forgets the room's fold, so its next notification is a new one. Used
+    /// when the room is read: the shown notification is gone.
+    pub fn forget(&mut self, room: &RoomId) {
+        self.rooms.remove(room);
+    }
+
     /// Forgets everything (a new session).
     pub fn clear(&mut self) {
         self.rooms.clear();
+    }
+}
+
+/// How many OS notification IDs [`Shown`] keeps per room.
+pub const MAX_IDS_PER_ROOM: usize = 4;
+
+/// The OS IDs of the notifications shown for each room, so that reading a
+/// room can close them. Bounded like [`Folding`]: past [`MAX_FOLDED_ROOMS`]
+/// rooms the oldest room is forgotten, and its notifications are simply not
+/// closed.
+#[derive(Debug, Default)]
+pub struct Shown {
+    rooms: HashMap<RoomId, Vec<u32>>,
+    /// Rooms in the order they first appeared, oldest first.
+    order: VecDeque<RoomId>,
+}
+
+impl Shown {
+    /// The OS gave a notification of `room` this ID.
+    pub fn record(&mut self, room: &RoomId, id: u32) {
+        if let Some(ids) = self.rooms.get_mut(room) {
+            if !ids.contains(&id) {
+                if ids.len() >= MAX_IDS_PER_ROOM {
+                    ids.remove(0);
+                }
+                ids.push(id);
+            }
+            return;
+        }
+        while self.rooms.len() >= MAX_FOLDED_ROOMS {
+            let Some(oldest) = self.order.pop_front() else {
+                self.rooms.clear();
+                break;
+            };
+            self.rooms.remove(&oldest);
+        }
+        self.rooms.insert(room.clone(), vec![id]);
+        self.order.push_back(room.clone());
+    }
+
+    /// The IDs shown for `room`, forgotten as they are returned.
+    pub fn take(&mut self, room: &RoomId) -> Vec<u32> {
+        self.order.retain(|r| r != room);
+        self.rooms.remove(room).unwrap_or_default()
+    }
+
+    /// Every ID of every room, forgotten as they are returned.
+    pub fn take_all(&mut self) -> Vec<u32> {
+        self.order.clear();
+        self.rooms.drain().flat_map(|(_, ids)| ids).collect()
+    }
+
+    /// The rooms that have tracked notifications.
+    pub fn rooms(&self) -> impl Iterator<Item = &RoomId> {
+        self.rooms.keys()
+    }
+
+    /// Forgets everything without returning it (a new session).
+    pub fn clear(&mut self) {
+        self.rooms.clear();
+        self.order.clear();
+    }
+}
+
+/// Close requests for the notifications whose threads are waiting for a click
+/// (Linux). Each waiting thread registers the OS ID of its notification and
+/// selects between the click and the request.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[derive(Debug, Default)]
+pub struct Closers {
+    next_generation: u64,
+    entries: HashMap<u32, (u64, iced::futures::channel::oneshot::Sender<()>)>,
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+impl Closers {
+    /// Registers a waiter for notification `id`. A second registration for
+    /// the same ID (a fold replaces a notification and reuses its ID) replaces
+    /// the first, whose receiver then resolves as cancelled. Returns the
+    /// registration's generation for [`Closers::finish`].
+    pub fn register(&mut self, id: u32) -> (u64, iced::futures::channel::oneshot::Receiver<()>) {
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        self.next_generation += 1;
+        let generation = self.next_generation;
+        self.entries.insert(id, (generation, tx));
+        (generation, rx)
+    }
+
+    /// Asks the waiters of these notifications to close them.
+    pub fn close(&mut self, ids: &[u32]) {
+        for id in ids {
+            if let Some((_, tx)) = self.entries.remove(id) {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    /// The waiter of registration `generation` is done: removes its entry,
+    /// unless a later registration took the ID over.
+    pub fn finish(&mut self, id: u32, generation: u64) {
+        if self.entries.get(&id).is_some_and(|(g, _)| *g == generation) {
+            self.entries.remove(&id);
+        }
     }
 }
 
@@ -281,6 +390,19 @@ pub trait Notifier: Send {
     /// [`Message::NotificationShown`] with the OS ID, and (on Linux) a
     /// [`Message::OpenRoomFromNotification`] when the user clicks it.
     fn show(&self, request: Request) -> Task<Message>;
+
+    /// Closes the notifications with these OS IDs, as far as the platform
+    /// allows. It does not block.
+    ///
+    /// Known limits, on every platform: a notification of a room that is not
+    /// in the app's room list when it is read (hidden by the search, tab or
+    /// space filter, or not loaded yet) is not closed; a
+    /// [`Message::NotificationShown`] that arrives just after this device's
+    /// read receipt is not closed; an ID evicted from the tracker
+    /// ([`MAX_FOLDED_ROOMS`] rooms, [`MAX_IDS_PER_ROOM`] IDs per room) is not
+    /// closed. On Linux a notification shown while 16 others are already
+    /// waiting cannot be closed either; on macOS nothing is closed.
+    fn dismiss(&self, ids: &[u32]);
 }
 
 /// A notifier that shows nothing: the default until the real one is
@@ -292,11 +414,20 @@ impl Notifier for NoNotifier {
     fn show(&self, _request: Request) -> Task<Message> {
         Task::none()
     }
+
+    fn dismiss(&self, _ids: &[u32]) {}
 }
 
 /// The desktop's notification service through `notify-rust`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SystemNotifier;
+///
+/// Linux and Windows close notifications; Windows shows them through WinRT
+/// with a tag and a group, macOS through notify-rust and shows only (see
+/// [`Notifier::dismiss`] for the limits).
+#[derive(Debug, Clone, Default)]
+pub struct SystemNotifier {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    closers: std::sync::Arc<std::sync::Mutex<Closers>>,
+}
 
 /// Most notifications whose click is awaited at once; each waits on its own
 /// thread until the notification is closed.
@@ -309,11 +440,18 @@ static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 impl Notifier for SystemNotifier {
     fn show(&self, request: Request) -> Task<Message> {
         let (tx, rx) = mpsc::unbounded_channel();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let closers = self.closers.clone();
         // If the thread cannot start, `tx` is dropped with the closure and
         // the stream below ends at once.
         let _ = std::thread::Builder::new()
             .name("notification".into())
-            .spawn(move || deliver(request, &tx));
+            .spawn(move || {
+                #[cfg(all(unix, not(target_os = "macos")))]
+                deliver(request, &tx, &closers);
+                #[cfg(not(all(unix, not(target_os = "macos"))))]
+                deliver(request, &tx);
+            });
         Task::run(
             stream::unfold(rx, |mut rx| async move {
                 let message = rx.recv().await?;
@@ -322,11 +460,39 @@ impl Notifier for SystemNotifier {
             identity,
         )
     }
+
+    fn dismiss(&self, ids: &[u32]) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.closers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .close(ids);
+        #[cfg(windows)]
+        if !ids.is_empty() {
+            let ids = ids.to_vec();
+            // WinRT is never waited on from the UI thread. If the thread
+            // cannot start, nothing is dismissed.
+            let _ = std::thread::Builder::new()
+                .name("notification".into())
+                .spawn(move || remove_toasts(&ids));
+        }
+        #[cfg(target_os = "macos")]
+        let _ = ids;
+    }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn deliver(request: Request, tx: &mpsc::UnboundedSender<Message>) {
+fn deliver(
+    request: Request,
+    tx: &mpsc::UnboundedSender<Message>,
+    closers: &std::sync::Mutex<Closers>,
+) {
+    use std::pin::pin;
     use std::sync::atomic::Ordering;
+
+    use iced::futures::executor::block_on;
+    use iced::futures::future::{Either, select};
+    use notify_rust::NotificationResponse;
 
     let Request {
         room_id,
@@ -346,25 +512,48 @@ fn deliver(request: Request, tx: &mpsc::UnboundedSender<Message>) {
     let Ok(handle) = notification.show() else {
         return;
     };
-    let _ = tx.send(Message::NotificationShown {
-        room_id: room_id.clone(),
-        id: handle.id(),
-    });
+    let id = handle.id();
     if WAITING.fetch_add(1, Ordering::AcqRel) >= MAX_WAITING {
         WAITING.fetch_sub(1, Ordering::AcqRel);
+        // Nobody waits on it, so it cannot be closed (a known limit).
+        let _ = tx.send(Message::NotificationShown { room_id, id });
         return;
     }
-    handle.wait_for_action(|action| {
-        if action == "default" {
-            let _ = tx.send(Message::OpenRoomFromNotification(room_id));
+    // Registered before the app learns the ID, so that a close request for
+    // it always finds the waiter.
+    let (generation, close_rx) = closers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .register(id);
+    let _ = tx.send(Message::NotificationShown {
+        room_id: room_id.clone(),
+        id,
+    });
+    block_on(async {
+        let wait = pin!(handle.wait_for_action_async(|response| {
+            if matches!(response, NotificationResponse::Default)
+                || matches!(response, NotificationResponse::Action(key) if key == "default")
+            {
+                let _ = tx.send(Message::OpenRoomFromNotification(room_id));
+            }
+        }));
+        // Only a close request closes it; a click or a sender dropped by a
+        // newer registration just ends the wait. `_wait` binds the wait
+        // future so that it stays alive, unpolled, until after `close_async`.
+        if let Either::Right((Ok(()), _wait)) = select(wait, close_rx).await {
+            handle.close_async().await;
         }
     });
+    closers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .finish(id, generation);
     WAITING.fetch_sub(1, Ordering::AcqRel);
 }
 
-/// Windows and macOS: show only; a click raises the OS default behaviour
-/// (plan Q10, not tested).
-#[cfg(not(all(unix, not(target_os = "macos"))))]
+/// macOS: show only; a click raises the OS default behaviour (plan Q10, not
+/// tested). Notifications are not closed by the app.
+#[cfg(target_os = "macos")]
 fn deliver(request: Request, _tx: &mpsc::UnboundedSender<Message>) {
     let mut notification = notify_rust::Notification::new();
     notification
@@ -372,6 +561,112 @@ fn deliver(request: Request, _tx: &mpsc::UnboundedSender<Message>) {
         .summary(&request.toast.title)
         .body(&request.toast.body);
     let _ = notification.show();
+}
+
+/// The group every Windows toast of the app belongs to. A toast is addressed
+/// by tag (its numeric ID) and group; both are limited to 64 characters, so
+/// the group is a constant and never a room ID.
+#[cfg(windows)]
+const GROUP: &str = "twicecat";
+
+/// The application user model ID the toasts come from: the one notify-rust
+/// uses when no `app_id` is set, i.e. `Toast::POWERSHELL_APP_ID`
+/// (tauri-winrt-notification 0.8.1 `src/lib.rs:328-329`, notify-rust 4.19.0
+/// `src/windows.rs:76-79`). A real one needs a Start-menu shortcut from the
+/// installer (a known limit).
+#[cfg(windows)]
+const WINDOWS_APP_ID: &str =
+    "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+/// `text` without the characters XML 1.0 does not allow, so that `LoadXml`
+/// cannot fail on message text.
+#[cfg(any(windows, test))]
+fn xml_safe(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            !matches!(
+                u32::from(*c),
+                0x0..=0x8 | 0xB | 0xC | 0xE..=0x1F | 0xFFFE | 0xFFFF
+            )
+        })
+        .collect()
+}
+
+/// The toast document: title, an empty subtitle and the body, short, silent.
+/// `title` is plain text and is escaped here; `body` is already
+/// [`escape_markup`] output (valid XML character data), so the XML parser
+/// decodes it and `&` shows as `&`. Message text never reaches an attribute.
+#[cfg(any(windows, test))]
+fn toast_xml(title: &str, body: &str) -> String {
+    format!(
+        "<toast duration=\"short\"><visual><binding template=\"ToastGeneric\">\
+<text id=\"1\">{}</text><text id=\"2\"></text><text id=\"3\">{}</text>\
+</binding></visual><audio silent=\"true\"/></toast>",
+        escape_markup(&xml_safe(title)),
+        xml_safe(body),
+    )
+}
+
+/// The next toast ID from `counter`; never 0.
+#[cfg(any(windows, test))]
+fn next_toast_id(counter: &std::sync::atomic::AtomicU32) -> u32 {
+    loop {
+        let id = counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if id != 0 {
+            return id;
+        }
+    }
+}
+
+/// Windows: the toast is shown through WinRT with the ID as its tag, so that
+/// a fold replaces it and [`SystemNotifier::dismiss`] can remove it. A click
+/// does what the OS does by default (it does not open the room).
+#[cfg(windows)]
+fn deliver(request: Request, tx: &mpsc::UnboundedSender<Message>) {
+    use std::sync::atomic::AtomicU32;
+
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+    use windows::core::HSTRING;
+
+    static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+
+    let Request {
+        room_id,
+        toast,
+        replace,
+    } = request;
+    let id = replace.unwrap_or_else(|| next_toast_id(&NEXT_ID));
+    let show = || -> windows::core::Result<()> {
+        let doc = XmlDocument::new()?;
+        doc.LoadXml(&HSTRING::from(toast_xml(&toast.title, &toast.body)))?;
+        let notification = ToastNotification::CreateToastNotification(&doc)?;
+        notification.SetTag(&HSTRING::from(id.to_string()))?;
+        notification.SetGroup(&HSTRING::from(GROUP))?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(WINDOWS_APP_ID))?
+            .Show(&notification)
+    };
+    // No service, or a refusal: nothing to tell the user about.
+    if show().is_ok() {
+        let _ = tx.send(Message::NotificationShown { room_id, id });
+    }
+}
+
+/// Windows: removes the toasts with these IDs from the screen and the action
+/// centre. Errors are ignored.
+#[cfg(windows)]
+fn remove_toasts(ids: &[u32]) {
+    use windows::UI::Notifications::ToastNotificationManager;
+    use windows::core::HSTRING;
+
+    let Ok(history) = ToastNotificationManager::History() else {
+        return;
+    };
+    let group = HSTRING::from(GROUP);
+    let app = HSTRING::from(WINDOWS_APP_ID);
+    for id in ids {
+        let _ = history.RemoveGroupedTagWithId(&HSTRING::from(id.to_string()), &group, &app);
+    }
 }
 
 /// The choices of the room header's notification menu (plan Q11).
@@ -472,12 +767,18 @@ mod fake {
     pub struct RecordingNotifier {
         /// Every request, in order.
         pub shown: Arc<Mutex<Vec<Request>>>,
+        /// Every ID asked to close, in order.
+        pub dismissed: Arc<Mutex<Vec<u32>>>,
     }
 
     impl Notifier for RecordingNotifier {
         fn show(&self, request: Request) -> Task<Message> {
             self.shown.lock().expect("test mutex").push(request);
             Task::none()
+        }
+
+        fn dismiss(&self, ids: &[u32]) {
+            self.dismissed.lock().expect("test mutex").extend(ids);
         }
     }
 }
@@ -701,6 +1002,174 @@ mod tests {
         for (mode, choice) in HeaderMode::ALL.iter().zip(ModeChoice::ALL) {
             assert_eq!(mode.0, choice);
         }
+    }
+
+    #[test]
+    fn closers_fire_the_registered_receiver() {
+        let mut closers = Closers::default();
+        let (_, mut rx) = closers.register(7);
+        closers.close(&[8]);
+        assert_eq!(rx.try_recv(), Ok(None), "an unknown id is a no-op");
+        closers.close(&[7]);
+        assert_eq!(rx.try_recv(), Ok(Some(())));
+    }
+
+    #[test]
+    fn registering_an_id_again_cancels_the_first_wait() {
+        let mut closers = Closers::default();
+        let (old, mut first) = closers.register(7);
+        let (new, mut second) = closers.register(7);
+        assert_ne!(old, new);
+        assert!(first.try_recv().is_err(), "the old sender was dropped");
+        // The old thread finishing must not remove the new entry.
+        closers.finish(7, old);
+        closers.close(&[7]);
+        assert_eq!(second.try_recv(), Ok(Some(())));
+    }
+
+    #[test]
+    fn finish_removes_only_its_own_entry() {
+        let mut closers = Closers::default();
+        let (generation, mut rx) = closers.register(7);
+        closers.finish(7, generation);
+        closers.close(&[7]);
+        assert!(rx.try_recv().is_err(), "the sender went with the entry");
+        assert!(closers.entries.is_empty());
+    }
+
+    fn texts(xml: &str) -> usize {
+        xml.matches("<text").count()
+    }
+
+    #[test]
+    fn toast_xml_is_todays_template() {
+        assert_eq!(
+            toast_xml("Alice", "hello"),
+            "<toast duration=\"short\"><visual><binding template=\"ToastGeneric\">\
+<text id=\"1\">Alice</text><text id=\"2\"></text><text id=\"3\">hello</text>\
+</binding></visual><audio silent=\"true\"/></toast>"
+        );
+    }
+
+    #[test]
+    fn toast_xml_escapes_the_title_and_not_the_body_twice() {
+        let xml = toast_xml("<b>&\"'", &escape_markup("a & <b>"));
+        assert!(
+            xml.contains("<text id=\"1\">&lt;b&gt;&amp;\"'</text>"),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<text id=\"3\">a &amp; &lt;b&gt;</text>"),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn toast_xml_drops_characters_xml_forbids() {
+        let bad = "a\u{0}b\u{8}c\u{b}d\u{c}e\u{e}f\u{1F}g\u{FFFE}h\u{FFFF}i\tj\nk\rl";
+        let xml = toast_xml(bad, &escape_markup(bad));
+        let want = "abcdefghi\tj\nk\rl";
+        assert!(
+            xml.contains(&format!("<text id=\"1\">{want}</text>")),
+            "{xml:?}"
+        );
+        assert!(
+            xml.contains(&format!("<text id=\"3\">{want}</text>")),
+            "{xml:?}"
+        );
+    }
+
+    #[test]
+    fn toast_xml_cannot_gain_an_element() {
+        let hostile = "</text><text id=\"9\">";
+        let xml = toast_xml(hostile, &escape_markup(hostile));
+        assert_eq!(texts(&xml), 3, "{xml}");
+    }
+
+    #[test]
+    fn toast_ids_are_never_zero() {
+        use std::sync::atomic::AtomicU32;
+        let counter = AtomicU32::new(u32::MAX);
+        assert_eq!(next_toast_id(&counter), u32::MAX);
+        assert_eq!(next_toast_id(&counter), 1);
+        assert_eq!(next_toast_id(&AtomicU32::new(0)), 1);
+    }
+
+    /// The toast documents of the hostile inputs load (the body is always
+    /// `escape_markup` output, as `toast_xml` requires), and a toast built
+    /// from one reads its tag and group back. Nothing is shown.
+    #[cfg(windows)]
+    #[test]
+    fn windows_accepts_the_toast_documents() {
+        use windows::Data::Xml::Dom::XmlDocument;
+        use windows::UI::Notifications::ToastNotification;
+        use windows::core::HSTRING;
+
+        let hostile = "</text><text id=\"9\">\u{0}\u{8}<b>&\"'\u{FFFE}";
+        for (title, body) in [("Alice", "hello"), (hostile, &escape_markup(hostile))] {
+            let doc = XmlDocument::new().expect("XmlDocument");
+            doc.LoadXml(&HSTRING::from(toast_xml(title, body)))
+                .expect("LoadXml accepts it");
+            let toast = ToastNotification::CreateToastNotification(&doc).expect("toast");
+            toast.SetTag(&HSTRING::from("42")).expect("SetTag");
+            toast.SetGroup(&HSTRING::from(GROUP)).expect("SetGroup");
+            assert_eq!(toast.Tag().expect("Tag"), "42");
+            assert_eq!(toast.Group().expect("Group"), GROUP);
+        }
+    }
+
+    #[test]
+    fn shown_returns_a_rooms_ids_once() {
+        let a = RoomId::from("!a:x");
+        let b = RoomId::from("!b:x");
+        let mut shown = Shown::default();
+        shown.record(&a, 1);
+        shown.record(&a, 1);
+        shown.record(&a, 2);
+        shown.record(&b, 3);
+        assert_eq!(shown.take(&a), [1, 2]);
+        assert!(shown.take(&a).is_empty());
+        assert_eq!(shown.take(&b), [3]);
+    }
+
+    #[test]
+    fn shown_is_bounded_and_take_all_empties_it() {
+        let mut shown = Shown::default();
+        for i in 0..(MAX_FOLDED_ROOMS * 3) {
+            shown.record(&RoomId::from(format!("!r{i}:x")), i as u32);
+        }
+        assert!(shown.rooms.len() <= MAX_FOLDED_ROOMS);
+        let last = RoomId::from(format!("!r{}:x", MAX_FOLDED_ROOMS * 3 - 1));
+        for id in 0..(MAX_IDS_PER_ROOM as u32 * 3) {
+            shown.record(&last, id);
+        }
+        assert!(shown.take(&last).len() <= MAX_IDS_PER_ROOM);
+        assert!(!shown.take_all().is_empty());
+        assert!(shown.take_all().is_empty());
+        shown.record(&last, 1);
+        shown.clear();
+        assert!(shown.take(&last).is_empty());
+    }
+
+    #[test]
+    fn forgetting_a_room_makes_its_next_notification_new() {
+        let room = RoomId::from("!a:x");
+        let other = RoomId::from("!b:x");
+        let t0 = Instant::now();
+        let mut folding = Folding::default();
+        folding.admit(&room, t0);
+        folding.shown(&room, 41);
+        folding.admit(&other, t0);
+        folding.forget(&room);
+        let soon = t0 + Duration::from_secs(1);
+        assert_eq!(folding.admit(&room, soon), Delivery::New);
+        assert_eq!(
+            folding.admit(&other, soon),
+            Delivery::Fold {
+                count: 2,
+                replace: None
+            }
+        );
     }
 
     #[test]

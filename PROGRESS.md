@@ -4827,3 +4827,58 @@ What cannot be verified headlessly (all of it is on the items above):
 - **Checked:** `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (with `CC=clang-22 CXX=clang++-22`); the SVG rendered at 256 and 16 px and looked at.
 - [ ] Human: look at the icon in Pop!_OS/GNOME (dock, app grid, Alt+Tab), the Windows 11 taskbar and installer, and the macOS dock if available.
 - [ ] Human: the tray icon with and without the unread badge on a light and a dark panel: the dot must be clear, and the cat readable at the panel's size.
+
+## Notifications cleared on read (#93; branch feat/clear-notifications-on-read)
+Plan: `docs/plans/clear-notifications-on-read.md`; ledger: `docs/plans/clear-notifications-on-read.progress.md`.
+
+### Step issue-93.1: close a room's notifications once it is read (Linux and app state)
+- **What changed (crates/app only):**
+  - `Notifier::dismiss(&[u32])`; `SystemNotifier` now holds an `Arc<Mutex<Closers>>` on Linux, `NoNotifier` ignores it, `RecordingNotifier.dismissed` records it.
+  - The Linux waiting thread selects between `wait_for_action_async` and a close request (a `oneshot` registered in `Closers` before `NotificationShown` is sent); a close request calls `close_async`. A click still opens the room (`Default` or `Action("default")`).
+  - `Shown` tracks the OS IDs per room (bounded like `Folding`); `Folding::forget` drops a room's fold.
+  - `App::dismiss_room_notifications` runs on this device's read receipt, when a room's unread notification and mention counts drop from above 0 to 0 in `RoomListChanged` (a room only missing after the diffs is skipped), and on logout (`back_to_login`, all rooms). `LoggedIn` closes anything still tracked; a `NotificationShown` with no logged-in user is closed at once.
+- **APIs cited (rule 2, notify-rust 4.19.0):** `src/xdg/mod.rs` `NotificationHandle::id` (:320), `wait_for_action_async` (:183), `close_async` (:229); `src/response.rs:64` `NotificationResponse`; futures re-exports used through iced: `iced::futures::executor::block_on`, `future::{select, Either}`, `channel::oneshot`.
+- **Checked:** `cargo fmt --all`; `cargo clippy --workspace --all-targets -- -D warnings` (also `--all-features`); `cargo test --workspace`; `cargo check --workspace --lib --bins --locked`; `scripts/check-app-deps.sh`; `scripts/check-core-api.sh`; `git diff main -- crates/core Cargo.lock crates/app/Cargo.toml` empty. New unit tests: `Closers`, `Shown`, `Folding::forget`; app tests in `state::tests::notification_flow` (read here, read elsewhere, no-dismissal cases, logout). Mutations are in the ledger.
+- **Known limits:**
+  - Linux: a notification shown while 16 others are already waiting cannot be closed.
+  - Windows: toasts are not closed and `NotificationShown` is not sent until step issue-93.3 (fixed there).
+  - Late `NotificationShown` of a session that is gone (no logged-in user) is closed at once; `LoggedIn` closes anything still tracked.
+  - All platforms: a tracked room that is not in the room list when it is read (hidden by the search, tab or space filter, or not loaded yet) is not closed; a `NotificationShown` that arrives just after this device's read-receipt dismiss is not closed; an ID evicted from `Shown` (64 rooms or 4 IDs per room) is not closed, on Linux too.
+  - macOS: notifications are not closed by the app (needs notify-rust's `preview-macos-un` and a signed bundle; a follow-up issue).
+
+### Step issue-93.2: bump `windows` to 0.101.0
+- **Approval:** the user answered yes to plan Q3 (bump `windows-core` to `=0.101.0` in crates/audio), on the plan's approval.
+- **What changed:** `windows` `=0.62.2` -> `=0.101.0` in crates/app and crates/audio (approved by the user, rule 3); `windows-core` `=0.62.2` -> `=0.101.0` in crates/audio; crates/audio's `windows` gains `Win32_System_Com_StructuredStorage` and `Win32_System_Variant` (no longer unified with cpal's copy; needed by `IMMDevice::Activate`). `Cargo.lock` gains the 13 `windows*` 0.101.0 packages, removes none, and re-points the nine edges listed in the plan; `packaging/flatpak/cargo-sources.json` regenerated. cpal, gilrs-core and tauri-winrt-notification keep `windows 0.62.2`. No Rust source change.
+- **APIs cited (rule 2, windows 0.101.0):** `src/Windows/Win32/Media/Audio/mod.rs:5598-5599` `IMMDevice::Activate`, `#[cfg(all(feature = "Win32_Foundation", feature = "Win32_System_Com_StructuredStorage", feature = "Win32_System_Variant"))]`; `Win32/System/Console/mod.rs` `AttachConsole` (:27), `GetStdHandle` (:327), `ATTACH_PARENT_PROCESS` (:594), `STD_OUTPUT_HANDLE` (:1001); `src/lib.rs:16` `pub use windows_core as core`; `windows-implement-0.101.0/src/gen.rs` uses `::windows_core::...` paths, so `windows-core` stays a direct dependency of crates/audio. Feature definitions in `windows-0.101.0/Cargo.toml`: `Win32_System_Com_StructuredStorage = ["Win32_System_Com"]` (:572), `Win32_System_Console = ["Win32_System"]` (:576), `Win32_System_Variant = ["Win32_System"]` (:656).
+- **Checked:** `cargo fmt --all --check`; `cargo clippy --workspace --all-targets -- -D warnings` (also `--all-features`); `cargo test --workspace`; `cargo check --workspace --lib --bins --locked`; `scripts/check-app-deps.sh`; `scripts/check-core-api.sh`; `cargo clippy -p twicecat-audio --target x86_64-pc-windows-gnu --all-targets --locked -- -D warnings` (mutation in the ledger); `cargo deny --workspace check` (all four ok); `scripts/flatpak.sh sources` and `check`; structural lock compare and `cargo tree` outputs in the ledger.
+- **Open:** the Windows workspace clippy and unit tests (user or CI Windows leg) are not run yet.
+
+### Step issue-93.3: show and close Windows toasts through WinRT
+- **What changed (crates/app only):** on Windows `deliver` builds the toast itself (`XmlDocument` + `LoadXml(toast_xml(..))`, `ToastNotification`, tag = numeric ID from `replace` or a non-zero `AtomicU32` counter, group `twicecat`, `CreateToastNotifierWithId(WINDOWS_APP_ID).Show`) and sends `NotificationShown` on success, so folds replace one toast and `Shown` tracks it. `SystemNotifier::dismiss` starts a short-lived "notification" thread that calls `History().RemoveGroupedTagWithId` per ID and ignores errors. macOS keeps the notify-rust show-only `deliver`. `toast_xml` escapes the title, embeds the already escaped body unchanged, and drops XML-illegal characters from both (this also fixes `&amp;` showing literally on Windows). `crates/app/Cargo.toml`: `windows` gains `UI_Notifications` and `Data_Xml_Dom`; no lock or flatpak change.
+- **APIs cited (rule 2, windows 0.101.0, `src/Windows/`):** `UI/Notifications/mod.rs` `ToastNotification::SetTag` (:2685), `Tag` (:2689), `SetGroup` (:2696), `Group` (:2700), `CreateToastNotification` (:2777, `Data_Xml_Dom`), `ToastNotificationHistory::RemoveGroupedTagWithId` (:2846), `ToastNotificationManager::CreateToastNotifierWithId` (:2925), `History` (:2938), `ToastNotifier::Show` (:3110); `Data/Xml/Dom/mod.rs` `XmlDocument::new` (:3105), `LoadXml` (:3223); `windows-strings-0.101.0/src/hstring.rs` `From<&str>`/`From<String>` for `HSTRING` (:124, :130), `PartialEq<&str>` (:231). Features in `windows-0.101.0/Cargo.toml`: `UI_Notifications = ["UI"]` (:330), `Data_Xml_Dom = ["Data_Xml"]` (:102). Today's toast shape and AUMID: tauri-winrt-notification 0.8.1 `src/lib.rs:328-329` (`POWERSHELL_APP_ID`), `:553-690` (template), notify-rust 4.19.0 `src/windows.rs:49-89`.
+- **Checked (Linux):** `cargo test -p twicecat-app --lib notifications` (new `toast_xml` and ID counter tests); mutation in the ledger; full gate in the ledger. The `cfg(windows)` code and its test `windows_accepts_the_toast_documents` cannot be built on Linux and are not run.
+- **Known limits (Windows):** toasts keep the PowerShell origin; a click does not open the room; an ID evicted from `Shown` is not dismissed (also on Linux, see step issue-93.1).
+- **Open:** Windows workspace clippy and unit tests (user or CI Windows leg), and the on-device items below.
+
+### Notifications cleared on read human checkpoint
+- [ ] Human (Linux, GNOME and KDE Plasma): with the window unfocused, receive a message in room B, then focus the window, open B and scroll to the bottom: B's notification closes. Try with content on and off.
+- [ ] Human: several messages in B fold into "N new messages". Reading B closes it, and the next message shows a fresh single-message notification.
+- [ ] Human: read B on another client (Element) while this app is in the background: B's notification closes within a sync.
+- [ ] Human: with unread notifications in two rooms, reading one closes only that one.
+- [ ] Human: clicking a notification still opens its room. Closing one by hand causes no error, and later notifications still work.
+- [ ] Human: log out with notifications on screen: they close.
+- [ ] Human: with a room hidden by the search, tab or space filter, read it elsewhere or here: its notification stays (known limit).
+- [ ] Human: with more than 16 open notifications, the 17th does not close on read (known limit). Note what the server does.
+- [ ] Human (macOS): notifications are not closed by the app (known limit).
+- [ ] Human (Windows 10/11, step issue-93.2): `twicecat.exe --help` and `--version` from a terminal still print (console attach).
+- [ ] Human (Windows): the three ignored device tests pass: `cargo test -p twicecat-audio --lib io::cpal -- --ignored` (`crates/audio/src/io/cpal.rs:875`, `:915`, `:960`).
+- [ ] Human (Windows): in a call, microphone and speaker work on the default communications devices; unplugging and replugging a headset, and changing the default device in Sound settings, moves the stream (MMDevice notifications through `#[implement]`); the processing thread still reports MMCSS.
+- [ ] Human or CI (Windows): workspace clippy and unit tests pass (`cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`; `cargo test --workspace --locked $(scripts/unit-test-targets.sh) -- --skip perf_`).
+- [ ] Human (Windows 10/11, step issue-93.3): with the window unfocused, receive a message in room B: a toast shows with the same title, body, origin (PowerShell) and silence as before. A message with `&` or `<` shows those characters, not `&amp;`.
+- [ ] Human (Windows): several messages in B within the fold window replace one toast that says "N new messages". They do not stack.
+- [ ] Human (Windows): focus the window, open B and scroll to the bottom: B's toast leaves the screen and the action centre.
+- [ ] Human (Windows): read B on another client while this app is in the background: B's toast is removed within a sync.
+- [ ] Human (Windows): with toasts in two rooms, reading one removes only that one.
+- [ ] Human (Windows): log out with toasts in the action centre: they are removed.
+- [ ] Human (Windows): clicking a toast does what it did before (known limit: it does not open the room). Dismissing one by hand causes no error, and later toasts still work.
+- [ ] Human (Windows): with Focus assist / Do not disturb on, nothing errors.
