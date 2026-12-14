@@ -44,7 +44,7 @@ twicecat-perf = { path = "../perf" }
 [build-dependencies]
 # WGSL compute shaders to SPIR-V, validated at build time (plan Q11, approved
 # 2026-10-13): the version already locked through wgpu.
-naga = { version = "=27.0.3", default-features = false, features = ["wgsl-in", "spv-out"] }
+naga = { version = "=31.0.1", default-features = false, features = ["wgsl-in", "spv-out"] }
 
 [features]
 # Hardware tests (Vulkan device, conversion, DMA-BUF import): they need a
