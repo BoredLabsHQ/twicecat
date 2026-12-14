@@ -1,0 +1,13 @@
+# Dev-only application service registration for lk-jwt-service >= 0.11.0
+# (docker-compose.yml). Throwaway tokens for the local test stack, which
+# listens on 127.0.0.1 only: never reuse them anywhere else.
+id: lk-jwt-service-b
+as_token: "twicecat-dev-lk-jwt-as-token-b"
+hs_token: "twicecat-dev-lk-jwt-hs-token-b"
+sender_localpart: _lk_jwt_service_b
+namespaces:
+  users:
+    - exclusive: false
+      regex: ".*"
+url: null
+io.element.msc4502.scopes: ["urn:matrix:client:io.element.msc4502:rooms:is_joined"]

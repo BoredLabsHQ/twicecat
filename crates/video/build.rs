@@ -20,7 +20,7 @@ fn main() {
         let source = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let module = naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string_with_path(&source, &path)));
-        let info = Validator::new(ValidationFlags::all(), Capabilities::PUSH_CONSTANT)
+        let info = Validator::new(ValidationFlags::all(), Capabilities::IMMEDIATES)
             .validate(&module)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string_with_path(&source, &path)));
         let options = spv::Options {
