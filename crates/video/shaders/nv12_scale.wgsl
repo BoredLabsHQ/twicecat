@@ -11,7 +11,7 @@ struct Params {
     pad: u32,
 }
 
-var<push_constant> p: Params;
+var<immediate> p: Params;
 
 @group(0) @binding(0) var src_luma: texture_2d<f32>;
 @group(0) @binding(1) var src_chroma: texture_2d<f32>;

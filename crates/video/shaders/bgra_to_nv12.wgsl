@@ -13,7 +13,7 @@ struct Params {
     pad: u32,
 }
 
-var<push_constant> p: Params;
+var<immediate> p: Params;
 
 // Read through a B8G8R8A8 or R8G8B8A8 view, so `.rgb` is in order.
 @group(0) @binding(0) var src: texture_2d<f32>;

@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 cpal = "=0.18.2"
 rtrb = "=0.4.1"
-rubato = "=5.0.1"
+rubato = "=5.1.0"
 sonora = "=0.2.0"
 nnnoiseless = { version = "=0.5.2", default-features = false }
 thiserror = "2"

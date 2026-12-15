@@ -38,6 +38,8 @@ services:
     volumes:
       - synapse-data:/data
       - ./dev/synapse/start.sh:/start-dev.sh:ro
+      - ./dev/synapse/lk-jwt-registration-a.yaml:/etc/lk-jwt-registration-a.yaml:ro
+      - ./dev/synapse/lk-jwt-registration-b.yaml:/etc/lk-jwt-registration-b.yaml:ro
     healthcheck:
       test: ["CMD", "curl", "-fSs", "http://localhost:8008/health"]
       interval: 2s
@@ -82,7 +84,7 @@ services:
   # namespace so that "localhost:8448" (the federation address it derives from
   # the server name "localhost") is Synapse's dev-only TLS listener.
   lk-jwt:
-    image: ghcr.io/element-hq/lk-jwt-service:0.10.0
+    image: ghcr.io/element-hq/lk-jwt-service:0.11.0
     network_mode: "service:synapse"
     depends_on:
       livekit:
@@ -91,9 +93,16 @@ services:
     environment:
       LIVEKIT_JWT_BIND: ":8080"
       LIVEKIT_URL: ${LIVEKIT_URL:?run through scripts/stack.sh}
-      LIVEKIT_FULL_ACCESS_HOMESERVERS: localhost
-      # Dev only: Synapse's federation listener uses a self-signed certificate.
+      # lk-jwt-service >= 0.11.0 runs only as an application service of its
+      # homeserver; the registration is the same file Synapse loads.
+      LIVEKIT_HS_SERVER_NAME: localhost
+      LIVEKIT_AS_REGISTRATION_FILE: /etc/lk-jwt-registration-a.yaml
+      # Same network namespace as Synapse: reach its client API directly.
+      LIVEKIT_CS_API_URL_OVERRIDES: localhost=http://127.0.0.1:8008
+      # Dev only: Synapse's federation listener (OpenID userinfo) uses a self-signed certificate.
       LIVEKIT_INSECURE_SKIP_VERIFY_TLS: YES_I_KNOW_WHAT_I_AM_DOING
+    volumes:
+      - ./dev/synapse/lk-jwt-registration-a.yaml:/etc/lk-jwt-registration-a.yaml:ro
     healthcheck:
       test: ["CMD", "/lk-jwt-service-healthcheck"]
       interval: 2s
@@ -130,7 +139,7 @@ services:
       start_period: 2s
 
   lk-jwt-b:
-    image: ghcr.io/element-hq/lk-jwt-service:0.10.0
+    image: ghcr.io/element-hq/lk-jwt-service:0.11.0
     network_mode: "service:synapse"
     depends_on:
       livekit-b:
@@ -139,9 +148,16 @@ services:
     environment:
       LIVEKIT_JWT_BIND: ":8081"
       LIVEKIT_URL: ${LIVEKIT_URL_B:?run through scripts/stack.sh}
-      LIVEKIT_FULL_ACCESS_HOMESERVERS: localhost
-      # Dev only: Synapse's federation listener uses a self-signed certificate.
+      # lk-jwt-service >= 0.11.0 runs only as an application service of its
+      # homeserver; the registration is the same file Synapse loads.
+      LIVEKIT_HS_SERVER_NAME: localhost
+      LIVEKIT_AS_REGISTRATION_FILE: /etc/lk-jwt-registration-b.yaml
+      # Same network namespace as Synapse: reach its client API directly.
+      LIVEKIT_CS_API_URL_OVERRIDES: localhost=http://127.0.0.1:8008
+      # Dev only: Synapse's federation listener (OpenID userinfo) uses a self-signed certificate.
       LIVEKIT_INSECURE_SKIP_VERIFY_TLS: YES_I_KNOW_WHAT_I_AM_DOING
+    volumes:
+      - ./dev/synapse/lk-jwt-registration-b.yaml:/etc/lk-jwt-registration-b.yaml:ro
     healthcheck:
       test: ["CMD", "/lk-jwt-service-healthcheck"]
       interval: 2s

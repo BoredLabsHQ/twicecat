@@ -56,6 +56,7 @@ tls_private_key_path: /data/localhost.tls.key
 # local lk-jwt-service, and MSC4140 delayed events for crash-safe call leave.
 experimental_features:
   msc4143_enabled: true
+  msc4502_enabled: true
 matrix_rtc:
   transports:
     - type: livekit
@@ -67,6 +68,18 @@ fi
 # settings): set on every start, so a changed port applies to an existing
 # volume too.
 sed -i "s|^      livekit_service_url:.*|      livekit_service_url: ${TWICECAT_LK_JWT_URL:?}|" /data/homeserver.yaml
+# lk-jwt-service >= 0.11.0 is an application service of this homeserver.
+# Added separately so existing volumes get it too.
+if ! grep -q '^# twicecat-dev-lk-jwt-as' /data/homeserver.yaml; then
+    cat >> /data/homeserver.yaml <<'YAML'
+# twicecat-dev-lk-jwt-as
+app_service_config_files:
+  - /etc/lk-jwt-registration-a.yaml
+  - /etc/lk-jwt-registration-b.yaml
+YAML
+    grep -q '^  msc4502_enabled' /data/homeserver.yaml ||
+        sed -i 's|^  msc4143_enabled: true|  msc4143_enabled: true\n  msc4502_enabled: true|' /data/homeserver.yaml
+fi
 # The tests share three accounts and create rooms, invites and messages from
 # the same user in bursts. Synapse's defaults (e.g. 10 room creations, then
 # one per minute) answer with 429 and the SDK sleeps out `retry_after`, which
