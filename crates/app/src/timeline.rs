@@ -93,7 +93,7 @@ pub fn top_pad(continuation: bool, density: Density) -> f32 {
 pub const INDENT_PX: f32 = 64.0;
 /// Right margin of the content column.
 pub const SIDE_PAD_PX: f32 = 16.0;
-const CHAR_W: f32 = 8.2;
+const CHAR_W: f32 = 7.8;
 const MIN_CHARS_PER_LINE: usize = 8;
 const BLOCK_GAP: f32 = 6.0;
 const REPLY_H: f32 = 44.0;
