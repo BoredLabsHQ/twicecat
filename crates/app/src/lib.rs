@@ -34,6 +34,7 @@ pub mod sections;
 pub mod security;
 pub mod sessions;
 pub mod settings;
+pub mod shortcut_settings;
 pub mod sidebar;
 pub mod sidebar_menu;
 pub mod sidebar_store;

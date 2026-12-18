@@ -1057,6 +1057,10 @@ impl App {
         self.settings_ui.reset_sidebar_ask = false;
         let ui = &self.settings_ui;
         let (open, page) = (ui.open, ui.page);
+        // A key pressed on another page would become a shortcut unseen.
+        if !(open && page == SettingsPage::Keyboard) {
+            self.stop_shortcut_capture();
+        }
         Task::batch([
             self.audio_inline(open && page.is_audio()),
             self.video_inline(open && page == SettingsPage::Video),
