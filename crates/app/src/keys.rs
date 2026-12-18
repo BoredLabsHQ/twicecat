@@ -22,7 +22,7 @@ use crate::verification::VerificationMessage;
 use crate::video::VideoMessage;
 
 /// Which modifier is "Command" for the shortcuts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Platform {
     /// Cmd is the command key.
     Mac,
@@ -42,7 +42,7 @@ impl Platform {
 }
 
 /// What a shortcut asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Shortcut {
     /// Open Settings.
     Settings,
@@ -91,20 +91,23 @@ pub enum Shortcut {
     ZoomReset,
 }
 
-/// The key of a trigger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeySpec {
+/// The key of a trigger or a chord.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeySpec {
+    /// A character key, lowercase.
     Char(char),
+    /// A named key (an arrow, Tab, F5, ...).
     Named(Named),
 }
 
-/// The keys that produce a shortcut. `command` is Ctrl (Cmd on macOS).
+/// The default keys of a shortcut. `command` is Ctrl (Cmd on macOS); see
+/// `keymap::Chord::from_trigger`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Trigger {
-    key: KeySpec,
-    command: bool,
-    shift: bool,
-    alt: bool,
+pub(crate) struct Trigger {
+    pub(crate) key: KeySpec,
+    pub(crate) command: bool,
+    pub(crate) shift: bool,
+    pub(crate) alt: bool,
 }
 
 /// A row of the table: how it reads in Settings and, when the app (and not a
@@ -115,7 +118,7 @@ pub struct Binding {
     pub keys: &'static str,
     /// What they do.
     pub action: &'static str,
-    bound: Option<(Trigger, Shortcut)>,
+    pub(crate) bound: Option<(Trigger, Shortcut)>,
 }
 
 const fn bound(
@@ -152,8 +155,9 @@ const fn widget(keys: &'static str, action: &'static str) -> Binding {
     }
 }
 
-/// Every keyboard shortcut. The Settings list shows these rows, and
-/// [`shortcut_for`] matches the same rows.
+/// Every keyboard shortcut, with its default keys. The Settings list shows
+/// these rows, and [`crate::keymap::Keymap`] matches the same rows (with the
+/// user's changes on top).
 pub const SHORTCUTS: &[Binding] = &[
     bound(
         "Ctrl+K",
@@ -357,36 +361,11 @@ pub const SHORTCUTS: &[Binding] = &[
     widget("Shift+Enter", "New line in the message"),
 ];
 
-fn matches(trigger: &Trigger, key: &Key, modifiers: Modifiers, platform: Platform) -> bool {
-    let command = match platform {
-        Platform::Mac => modifiers.logo() && !modifiers.control(),
-        Platform::Other => modifiers.control() && !modifiers.logo(),
-    };
-    let command_ok = if trigger.command {
-        command
-    } else {
-        !modifiers.control() && !modifiers.logo()
-    };
-    if !command_ok || trigger.shift != modifiers.shift() || trigger.alt != modifiers.alt() {
-        return false;
-    }
-    match (trigger.key, key.as_ref()) {
-        (KeySpec::Named(want), Key::Named(got)) => want == got,
-        (KeySpec::Char(want), Key::Character(got)) => {
-            let mut chars = got.chars().flat_map(char::to_lowercase);
-            chars.next() == Some(want) && chars.next().is_none()
-        }
-        _ => false,
-    }
-}
-
 /// The shortcut the key press stands for, if any. `key` is the key with the
 /// modifiers applied (Shift does not turn `,` into another shortcut).
+/// With the default keys of `platform`.
 pub fn shortcut_for(key: &Key, modifiers: Modifiers, platform: Platform) -> Option<Shortcut> {
-    SHORTCUTS.iter().find_map(|row| {
-        let (trigger, shortcut) = row.bound.as_ref()?;
-        matches(trigger, key, modifiers, platform).then_some(*shortcut)
-    })
+    crate::keymap::Keymap::new(platform).shortcut_for(key, modifiers)
 }
 
 /// Where a key was pressed.
