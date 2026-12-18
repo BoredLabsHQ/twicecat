@@ -3448,17 +3448,33 @@ impl App {
                     other => crate::audio_settings::capture_message(&other),
                 })
             } else {
+                // The key events are matched against the keymap, which the
+                // listener gets through `with` (its closures cannot capture):
+                // a changed keymap restarts the listener.
                 iced::event::listen_with(|event, status, _id| match event {
-                    iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocus(true)),
+                    iced::Event::Window(window::Event::Focused) => {
+                        Some(Heard::Message(Message::WindowFocus(true)))
+                    }
                     iced::Event::Window(window::Event::Unfocused) => {
-                        Some(Message::WindowFocus(false))
+                        Some(Heard::Message(Message::WindowFocus(false)))
                     }
                     iced::Event::Window(window::Event::Rescaled(scale)) => {
-                        Some(Message::WindowScale(scale))
+                        Some(Heard::Message(Message::WindowScale(scale)))
                     }
-                    other => upload::event_message(&other).or_else(|| {
-                        keys::event_message(&other, status == iced::event::Status::Captured)
-                    }),
+                    other => match upload::event_message(&other) {
+                        Some(message) => Some(Heard::Message(message)),
+                        None => matches!(other, iced::Event::Keyboard(_)).then(|| Heard::Key {
+                            event: other,
+                            captured: status == iced::event::Status::Captured,
+                        }),
+                    },
+                })
+                .with(self.keymap.clone())
+                .filter_map(|(keymap, heard)| match heard {
+                    Heard::Message(message) => Some(message),
+                    Heard::Key { event, captured } => {
+                        keys::event_message_in(&keymap, &event, captured)
+                    }
                 })
             },
             system::theme_changes().map(Message::ThemeMode),
@@ -3474,6 +3490,14 @@ impl App {
     pub fn theme(&self) -> Option<Theme> {
         Some(self.current_theme())
     }
+}
+
+/// What the window listener heard: a message already, or a key event still
+/// to be matched against the keymap.
+#[derive(Debug, Clone)]
+enum Heard {
+    Message(Message),
+    Key { event: iced::Event, captured: bool },
 }
 
 /// The IDs of the image messages within one screen of `view`'s viewport.
@@ -13899,6 +13923,47 @@ mod tests {
             rig.app.set_ui_settings(UiSettings::default());
             assert!(rig.app.keymap.is_default());
             assert_eq!(rig.app.keymap_dropped, 0);
+        }
+
+        #[test]
+        fn a_rebound_chord_opens_the_switcher_and_the_old_one_does_not() {
+            use crate::keymap::Chord;
+            use crate::keys::Shortcut;
+            use iced::keyboard::{Key, Modifiers};
+            let press = |c: &str, modifiers: Modifiers| {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: Key::Character(c.into()),
+                    modified_key: Key::Character(c.into()),
+                    physical_key: iced::keyboard::key::Physical::Unidentified(
+                        iced::keyboard::key::NativeCode::Unidentified,
+                    ),
+                    location: iced::keyboard::Location::Standard,
+                    modifiers,
+                    text: None,
+                    repeat: false,
+                })
+            };
+            let mut rig = rig();
+            let mut keymap = rig.app.keymap.clone();
+            keymap
+                .set(Shortcut::Switcher, "Alt+j".parse::<Chord>().expect("chord"))
+                .expect("free");
+            let _ = rig.app.set_keymap(keymap);
+            // The old chord is no message at all.
+            assert!(
+                crate::keys::event_message_in(
+                    &rig.app.keymap,
+                    &press("k", Modifiers::COMMAND),
+                    false
+                )
+                .is_none()
+            );
+            assert!(!rig.app.switcher.open);
+            let message =
+                crate::keys::event_message_in(&rig.app.keymap, &press("j", Modifiers::ALT), false)
+                    .expect("the new chord");
+            let _ = rig.app.update(message);
+            assert!(rig.app.switcher.open);
         }
 
         #[test]
