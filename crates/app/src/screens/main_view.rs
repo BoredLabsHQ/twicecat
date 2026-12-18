@@ -767,6 +767,7 @@ fn composer_field<'a>(
     suggestions_open: bool,
     enabled: bool,
     can_send: bool,
+    keymap: &'a crate::keymap::Keymap,
 ) -> Element<'a, Message> {
     let mut editor = text_editor(content)
         .id(composer::COMPOSER_ID)
@@ -774,7 +775,9 @@ fn composer_field<'a>(
         .padding(tokens::S)
         .max_height(EDITOR_MAX_HEIGHT)
         .style(editor_style)
-        .key_binding(move |press| composer::gated_binding(press, suggestions_open, enabled));
+        .key_binding(move |press| {
+            composer::gated_binding(press, suggestions_open, enabled, keymap)
+        });
     if enabled {
         editor = editor.on_action(|action| Message::Composer(EditorAction(action)));
     }
@@ -807,6 +810,7 @@ fn editor(app: &App, enabled: bool) -> Element<'_, Message> {
         app.composer.suggestions.is_open(),
         enabled,
         can_send,
+        &app.keymap,
     )
 }
 
@@ -1830,8 +1834,16 @@ mod tests {
     fn the_composer_field_keeps_its_widget_tree_whatever_is_enabled() {
         use iced::advanced::widget::Tree;
         let content = text_editor::Content::new();
+        let keymap = crate::keymap::Keymap::default();
         let build = |open: bool, enabled: bool, can_send: bool| {
-            composer_field(&content, "Message".to_owned(), open, enabled, can_send)
+            composer_field(
+                &content,
+                "Message".to_owned(),
+                open,
+                enabled,
+                can_send,
+                &keymap,
+            )
         };
         let mut tree = Tree::new(build(false, true, true));
         let shape = |tree: &Tree| -> Vec<_> { tree.children.iter().map(|c| c.tag).collect() };

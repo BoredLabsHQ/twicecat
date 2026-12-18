@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use crate::api::sidebar::limits::MAX_SIDEBAR_BYTES;
 use crate::api::sidebar::{is_valid_room_id, is_valid_user_id};
 use crate::api::{
-    CustomSection, DensityChoice, FolderLayout, RailEntry, RoomId, RoomListChoice, RoomSortChoice,
-    SectionKey, SidebarLabel, SidebarLayout, SidebarRead, SpaceLayout, SpacesRailChoice,
-    ThemeChoice, ThemeName, UiSettings, UpdateCheckChoice, UserId,
+    CustomSection, DensityChoice, FolderLayout, MAX_SAVED_SHORTCUTS, RailEntry, RoomId,
+    RoomListChoice, RoomSortChoice, SectionKey, SidebarLabel, SidebarLayout, SidebarRead,
+    SpaceLayout, SpacesRailChoice, ThemeChoice, ThemeName, UiSettings, UpdateCheckChoice, UserId,
+    is_valid_shortcut_text,
 };
 
 /// Largest view file read (4 KiB); anything bigger is ignored.
@@ -78,7 +79,30 @@ fn settings_from_map(map: &serde_json::Map<String, serde_json::Value>) -> UiSett
             _ => defaults.room_sort,
         },
         unread_first: flag("unread_first", defaults.unread_first),
+        shortcuts: map
+            .get("shortcuts")
+            .map_or_else(Vec::new, shortcuts_from_value),
     }
+}
+
+/// The saved shortcuts: an object of id to chord text. More than
+/// [`MAX_SAVED_SHORTCUTS`] entries, or anything but an object, is none at
+/// all; an entry whose chord is not a string, or whose id or chord breaks
+/// [`is_valid_shortcut_text`], is skipped. The app checks the text itself.
+fn shortcuts_from_value(value: &serde_json::Value) -> Vec<(String, String)> {
+    let Some(map) = value.as_object() else {
+        return Vec::new();
+    };
+    if map.len() > MAX_SAVED_SHORTCUTS {
+        return Vec::new();
+    }
+    map.iter()
+        .filter_map(|(id, chord)| {
+            let chord = chord.as_str()?;
+            (!id.is_empty() && is_valid_shortcut_text(id) && is_valid_shortcut_text(chord))
+                .then(|| (id.clone(), chord.to_owned()))
+        })
+        .collect()
 }
 
 /// Clamps a text scale to 80-200 % and rounds it to a step of 10.
@@ -529,6 +553,22 @@ impl DataPaths {
         // app's default reaches this user. `palette` is never written again.
         if let (Some(name), Some(map)) = (settings.theme_name, json.as_object_mut()) {
             map.insert("theme_name".into(), name.as_str().into());
+        }
+        // No key while every shortcut has its default keys, so later default
+        // changes reach this user. Only what the reader keeps is written.
+        if !settings.shortcuts.is_empty()
+            && settings.shortcuts.len() <= MAX_SAVED_SHORTCUTS
+            && let Some(map) = json.as_object_mut()
+        {
+            let shortcuts: serde_json::Map<String, serde_json::Value> = settings
+                .shortcuts
+                .iter()
+                .filter(|(id, chord)| {
+                    !id.is_empty() && is_valid_shortcut_text(id) && is_valid_shortcut_text(chord)
+                })
+                .map(|(id, chord)| (id.clone(), chord.as_str().into()))
+                .collect();
+            map.insert("shortcuts".into(), shortcuts.into());
         }
         let json = json.to_string();
         let tmp = self.root.join("settings.json.tmp");
@@ -1314,10 +1354,95 @@ mod tests {
     }
 
     #[test]
-    fn ui_settings_stays_copy() {
-        fn is_copy<T: Copy>() {}
-        is_copy::<UiSettings>();
+    fn the_room_sort_defaults_to_activity() {
+        // `UiSettings` stopped being `Copy` when it gained the saved
+        // shortcuts (plan docs/plans/rebind-shortcuts.md, Task 2).
         assert_eq!(RoomSortChoice::default(), RoomSortChoice::Activity);
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(id, chord)| ((*id).to_owned(), (*chord).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn saved_shortcuts_round_trip_and_none_writes_no_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = DataPaths::at(tmp.path().join("root"));
+        p.write_settings(&UiSettings::default()).unwrap();
+        let text = std::fs::read_to_string(p.settings_file()).unwrap();
+        assert!(!text.contains("shortcuts"), "{text}");
+        let s = UiSettings {
+            shortcuts: pairs(&[
+                ("attach", "Ctrl+k"),
+                ("switcher", "Ctrl+u"),
+                ("zoom_reset", ""),
+                ("toggle_mute", "Alt+\u{2da}"),
+            ]),
+            theme: ThemeChoice::Dark,
+            ..UiSettings::default()
+        };
+        p.write_settings(&s).unwrap();
+        let mut read = p.read_settings();
+        read.shortcuts.sort();
+        let mut want = s.clone();
+        want.shortcuts.sort();
+        assert_eq!(read, want);
+    }
+
+    #[test]
+    fn bad_saved_shortcuts_are_skipped_and_the_rest_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = DataPaths::at(tmp.path().join("root"));
+        // Not an object: no shortcuts, every other field read.
+        for text in [
+            r#"{"shortcuts":["switcher","Ctrl+j"],"theme":"Dark"}"#,
+            r#"{"shortcuts":"Ctrl+j","theme":"Dark"}"#,
+            r#"{"shortcuts":null,"theme":"Dark"}"#,
+        ] {
+            let s = read_text(&p, text);
+            assert!(s.shortcuts.is_empty(), "{text}");
+            assert_eq!(s.theme, ThemeChoice::Dark, "{text}");
+        }
+        // Bad entries are skipped, good ones kept.
+        let long = "a".repeat(crate::api::MAX_SHORTCUT_TEXT_BYTES + 1);
+        let text = format!(
+            r#"{{"shortcuts":{{"switcher":"Ctrl+j","attach":3,"settings":"Ctrl+\n","{long}":"Ctrl+q","zoom_in":"{long}","":"Ctrl+w"}},"tray_badge":false}}"#
+        );
+        let s = read_text(&p, &text);
+        assert_eq!(s.shortcuts, pairs(&[("switcher", "Ctrl+j")]));
+        assert!(!s.tray_badge);
+        // Too many entries: none at all.
+        let many: Vec<String> = (0..=MAX_SAVED_SHORTCUTS)
+            .map(|i| format!(r#""row{i}":"Ctrl+j""#))
+            .collect();
+        let text = format!(r#"{{"shortcuts":{{{}}},"theme":"Light"}}"#, many.join(","));
+        let s = read_text(&p, &text);
+        assert!(s.shortcuts.is_empty());
+        assert_eq!(s.theme, ThemeChoice::Light);
+        // Exactly the cap is kept.
+        let text = format!(r#"{{"shortcuts":{{{}}}}}"#, many[1..].join(","));
+        assert_eq!(read_text(&p, &text).shortcuts.len(), MAX_SAVED_SHORTCUTS);
+    }
+
+    #[test]
+    fn only_shortcuts_the_reader_keeps_are_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = DataPaths::at(tmp.path().join("root"));
+        let s = UiSettings {
+            shortcuts: pairs(&[
+                ("switcher", "Ctrl+j"),
+                ("attach", "Ctrl+\n"),
+                ("", "Ctrl+q"),
+            ]),
+            ..UiSettings::default()
+        };
+        p.write_settings(&s).unwrap();
+        assert_eq!(
+            p.read_settings().shortcuts,
+            pairs(&[("switcher", "Ctrl+j")])
+        );
     }
 
     #[test]

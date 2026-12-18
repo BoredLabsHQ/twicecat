@@ -453,6 +453,8 @@ pub enum Message {
     Settings(SettingsMessage),
     /// A control of the Voice & audio card.
     Audio(crate::audio_settings::AudioMessage),
+    /// A control of the Keyboard page of Settings, or a key it waits for.
+    Shortcuts(crate::shortcut_settings::ShortcutsMessage),
     /// A control of the call's video: the stage, the camera, sharing.
     Video(crate::video::VideoMessage),
     /// A control of the Video page of Settings.
@@ -553,6 +555,16 @@ pub struct App {
     /// Notification, tray and theme settings kept on this device. Until the
     /// local settings storage exists these are the defaults.
     pub ui_settings: UiSettings,
+    /// The keyboard shortcuts: the defaults plus the changes saved in
+    /// `ui_settings.shortcuts` (kept in step by `set_ui_settings` and
+    /// `set_keymap`).
+    pub keymap: crate::keymap::Keymap,
+    /// How many saved shortcuts could not be used at load and fell back to
+    /// their default (Settings → Keyboard says so).
+    pub keymap_dropped: usize,
+    /// The Keyboard page of Settings: the row waiting for keys, a refusal
+    /// note, the swap question.
+    pub shortcuts_ui: crate::shortcut_settings::ShortcutsUi,
     /// The account's notification defaults and keywords, as the core last
     /// reported them.
     pub notification_settings: Option<NotificationSettingsView>,
@@ -760,6 +772,9 @@ impl App {
             media: MediaModel::default(),
             uploads: UploadModel::default(),
             ui_settings: UiSettings::default(),
+            keymap: crate::keymap::Keymap::default(),
+            keymap_dropped: 0,
+            shortcuts_ui: crate::shortcut_settings::ShortcutsUi::default(),
             notification_settings: None,
             room_modes: HashMap::new(),
             // Inert until `booter` installs the real ones, so tests never
@@ -852,7 +867,7 @@ impl App {
                 .take()
                 .expect("iced boots the application exactly once");
             let (mut app, task) = App::new(startup);
-            app.set_ui_settings(ui_settings);
+            app.set_ui_settings(ui_settings.clone());
             app.set_crash_reports(crash.0.clone(), crash.1.clone());
             app.updates.mechanism = twicecat_core::api::UpdateMechanism::current();
             let task = Task::batch([task, app.start_update_checks()]);
@@ -888,7 +903,19 @@ impl App {
     }
 
     /// Replaces the local settings (read from the settings file at boot).
-    pub fn set_ui_settings(&mut self, settings: UiSettings) {
+    /// The saved shortcuts become the keymap; the ones it cannot use are
+    /// counted and left out, so the next save does not write them again.
+    pub fn set_ui_settings(&mut self, mut settings: UiSettings) {
+        let (keymap, dropped) = crate::keymap::Keymap::from_saved(
+            settings
+                .shortcuts
+                .iter()
+                .map(|(id, chord)| (id.as_str(), chord.as_str())),
+            crate::keys::Platform::current(),
+        );
+        settings.shortcuts = keymap.saved();
+        self.keymap = keymap;
+        self.keymap_dropped = dropped;
         self.ui_settings = settings;
         self.timeline.set_density(self.density());
     }
@@ -1646,6 +1673,7 @@ impl App {
                 Task::none()
             }
             Message::Audio(message) => self.on_audio(message),
+            Message::Shortcuts(message) => self.on_shortcuts(message),
             Message::Video(message) => self.on_video(message),
             Message::VideoSettings(message) => self.on_video_settings(message),
             Message::Ptt(PttMessage::Update(update)) => {
@@ -3426,8 +3454,9 @@ impl App {
                     }
                     other => crate::audio_settings::capture_message(&other),
                 })
-            } else {
-                iced::event::listen_with(|event, status, _id| match event {
+            } else if self.shortcuts_ui.capturing.is_some() {
+                // The same for a shortcut's row of Settings → Keyboard.
+                iced::event::listen_with(|event, _status, _id| match event {
                     iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocus(true)),
                     iced::Event::Window(window::Event::Unfocused) => {
                         Some(Message::WindowFocus(false))
@@ -3435,9 +3464,36 @@ impl App {
                     iced::Event::Window(window::Event::Rescaled(scale)) => {
                         Some(Message::WindowScale(scale))
                     }
-                    other => upload::event_message(&other).or_else(|| {
-                        keys::event_message(&other, status == iced::event::Status::Captured)
-                    }),
+                    other => crate::shortcut_settings::capture_message(&other),
+                })
+            } else {
+                // The key events are matched against the keymap, which the
+                // listener gets through `with` (its closures cannot capture):
+                // a changed keymap restarts the listener.
+                iced::event::listen_with(|event, status, _id| match event {
+                    iced::Event::Window(window::Event::Focused) => {
+                        Some(Heard::Message(Message::WindowFocus(true)))
+                    }
+                    iced::Event::Window(window::Event::Unfocused) => {
+                        Some(Heard::Message(Message::WindowFocus(false)))
+                    }
+                    iced::Event::Window(window::Event::Rescaled(scale)) => {
+                        Some(Heard::Message(Message::WindowScale(scale)))
+                    }
+                    other => match upload::event_message(&other) {
+                        Some(message) => Some(Heard::Message(message)),
+                        None => matches!(other, iced::Event::Keyboard(_)).then(|| Heard::Key {
+                            event: other,
+                            captured: status == iced::event::Status::Captured,
+                        }),
+                    },
+                })
+                .with(self.keymap.clone())
+                .filter_map(|(keymap, heard)| match heard {
+                    Heard::Message(message) => Some(message),
+                    Heard::Key { event, captured } => {
+                        keys::event_message_in(&keymap, &event, captured)
+                    }
                 })
             },
             system::theme_changes().map(Message::ThemeMode),
@@ -3453,6 +3509,14 @@ impl App {
     pub fn theme(&self) -> Option<Theme> {
         Some(self.current_theme())
     }
+}
+
+/// What the window listener heard: a message already, or a key event still
+/// to be matched against the keymap.
+#[derive(Debug, Clone)]
+enum Heard {
+    Message(Message),
+    Key { event: iced::Event, captured: bool },
 }
 
 /// The IDs of the image messages within one screen of `view`'s viewport.
@@ -13839,6 +13903,384 @@ mod tests {
             assert!(rig.app.settings_ui.open);
         }
 
+        fn saved_pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+            list.iter()
+                .map(|(id, chord)| ((*id).to_owned(), (*chord).to_owned()))
+                .collect()
+        }
+
+        #[test]
+        fn saved_shortcuts_become_the_keymap_at_load() {
+            use crate::keymap::Chord;
+            use crate::keys::Shortcut;
+            let mut rig = rig();
+            assert!(rig.app.keymap.is_default());
+            rig.app.set_ui_settings(UiSettings {
+                shortcuts: saved_pairs(&[
+                    ("switcher", "Alt+j"),
+                    ("no_such_row", "Alt+q"),
+                    // Refused on every platform (no Ctrl, Alt or Super); a
+                    // reserved chord like Ctrl+c is allowed on macOS.
+                    ("attach", "Shift+q"),
+                    ("zoom_reset", ""),
+                ]),
+                ..UiSettings::default()
+            });
+            assert_eq!(
+                rig.app.keymap.effective(Shortcut::Switcher),
+                "Alt+j".parse::<Chord>().ok()
+            );
+            assert_eq!(rig.app.keymap.effective(Shortcut::ZoomReset), None);
+            assert!(!rig.app.keymap.is_custom(Shortcut::Attach));
+            assert_eq!(rig.app.keymap_dropped, 2);
+            // What could not be used is not saved again.
+            assert_eq!(
+                rig.app.ui_settings.shortcuts,
+                saved_pairs(&[("switcher", "Alt+j"), ("zoom_reset", "")])
+            );
+            // Settings with no shortcuts: every default again.
+            rig.app.set_ui_settings(UiSettings::default());
+            assert!(rig.app.keymap.is_default());
+            assert_eq!(rig.app.keymap_dropped, 0);
+        }
+
+        #[test]
+        fn a_rebound_chord_opens_the_switcher_and_the_old_one_does_not() {
+            use crate::keymap::Chord;
+            use crate::keys::Shortcut;
+            use iced::keyboard::{Key, Modifiers};
+            let press = |c: &str, modifiers: Modifiers| {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: Key::Character(c.into()),
+                    modified_key: Key::Character(c.into()),
+                    physical_key: iced::keyboard::key::Physical::Unidentified(
+                        iced::keyboard::key::NativeCode::Unidentified,
+                    ),
+                    location: iced::keyboard::Location::Standard,
+                    modifiers,
+                    text: None,
+                    repeat: false,
+                })
+            };
+            let mut rig = rig();
+            let mut keymap = rig.app.keymap.clone();
+            keymap
+                .set(Shortcut::Switcher, "Alt+j".parse::<Chord>().expect("chord"))
+                .expect("free");
+            let _ = rig.app.set_keymap(keymap);
+            // The old chord is no message at all.
+            assert!(
+                crate::keys::event_message_in(
+                    &rig.app.keymap,
+                    &press("k", Modifiers::COMMAND),
+                    false
+                )
+                .is_none()
+            );
+            assert!(!rig.app.switcher.open);
+            let message =
+                crate::keys::event_message_in(&rig.app.keymap, &press("j", Modifiers::ALT), false)
+                    .expect("the new chord");
+            let _ = rig.app.update(message);
+            assert!(rig.app.switcher.open);
+        }
+
+        fn keyboard_page(rig: &mut Rig) {
+            use crate::settings::SettingsPage;
+            open(rig);
+            st(rig, S::Page(SettingsPage::Keyboard));
+            assert_eq!(rig.app.settings_ui.page, SettingsPage::Keyboard);
+        }
+
+        fn sh(rig: &mut Rig, message: crate::shortcut_settings::ShortcutsMessage) {
+            let _ = rig.app.update(Message::Shortcuts(message));
+        }
+
+        fn pressed(
+            key: iced::keyboard::Key,
+            modifiers: iced::keyboard::Modifiers,
+        ) -> crate::shortcut_settings::ShortcutsMessage {
+            crate::shortcut_settings::ShortcutsMessage::Captured { key, modifiers }
+        }
+
+        fn letter(c: &str) -> iced::keyboard::Key {
+            iced::keyboard::Key::Character(c.into())
+        }
+
+        fn saves(rig: &Rig) -> usize {
+            rig.saved.lock().expect("mutex").len()
+        }
+
+        fn last_shortcuts(rig: &Rig) -> Vec<(String, String)> {
+            rig.saved
+                .lock()
+                .expect("mutex")
+                .last()
+                .map(|s| s.shortcuts.clone())
+                .unwrap_or_default()
+        }
+
+        #[test]
+        fn change_waits_for_keys_and_saves_them() {
+            use crate::keymap::Chord;
+            use crate::keys::Shortcut;
+            use crate::shortcut_settings::ShortcutsMessage as K;
+            use iced::keyboard::Modifiers as Mods;
+            use iced::keyboard::key::Named;
+            let mut rig = rig();
+            keyboard_page(&mut rig);
+            sh(&mut rig, K::Change(Shortcut::Switcher));
+            assert_eq!(rig.app.shortcuts_ui.capturing, Some(Shortcut::Switcher));
+            // Nothing acts while it waits, not even the shortcut itself.
+            let _ = rig.app.update(Message::Shortcut {
+                shortcut: Shortcut::Switcher,
+                captured: false,
+            });
+            assert!(!rig.app.switcher.open);
+            // A modifier alone: still waiting.
+            sh(
+                &mut rig,
+                pressed(iced::keyboard::Key::Named(Named::Alt), Mods::ALT),
+            );
+            assert_eq!(rig.app.shortcuts_ui.capturing, Some(Shortcut::Switcher));
+            let before = saves(&rig);
+            sh(&mut rig, pressed(letter("j"), Mods::ALT));
+            assert_eq!(rig.app.shortcuts_ui, Default::default());
+            assert_eq!(
+                rig.app.keymap.effective(Shortcut::Switcher),
+                "Alt+j".parse::<Chord>().ok()
+            );
+            assert_eq!(saves(&rig), before + 1);
+            assert_eq!(
+                last_shortcuts(&rig),
+                vec![("switcher".to_owned(), "Alt+j".to_owned())]
+            );
+            let _ = rig.app.view();
+        }
+
+        #[test]
+        fn refused_keys_keep_waiting_with_the_reason_and_esc_cancels() {
+            use crate::keys::Shortcut;
+            use crate::shortcut_settings::{
+                NEEDS_MODIFIER_NOTE, RESERVED_NOTE, ShortcutsMessage as K, UNSUPPORTED_NOTE,
+            };
+            use iced::keyboard::Modifiers as Mods;
+            use iced::keyboard::key::Named;
+            let mut rig = rig();
+            keyboard_page(&mut rig);
+            let before = saves(&rig);
+            sh(&mut rig, K::Change(Shortcut::Attach));
+            for (message, why) in [
+                (pressed(letter("c"), Mods::COMMAND), RESERVED_NOTE),
+                (
+                    pressed(iced::keyboard::Key::Named(Named::Enter), Mods::empty()),
+                    RESERVED_NOTE,
+                ),
+                (pressed(letter("q"), Mods::SHIFT), NEEDS_MODIFIER_NOTE),
+                (
+                    pressed(
+                        iced::keyboard::Key::Named(Named::MediaPlayPause),
+                        Mods::COMMAND,
+                    ),
+                    UNSUPPORTED_NOTE,
+                ),
+            ] {
+                sh(&mut rig, message);
+                assert_eq!(rig.app.shortcuts_ui.capturing, Some(Shortcut::Attach));
+                assert_eq!(rig.app.shortcuts_ui.note, Some(why));
+            }
+            let _ = rig.app.view();
+            sh(
+                &mut rig,
+                pressed(iced::keyboard::Key::Named(Named::Escape), Mods::empty()),
+            );
+            assert_eq!(rig.app.shortcuts_ui, Default::default());
+            assert!(rig.app.keymap.is_default());
+            assert_eq!(saves(&rig), before);
+            // Esc closes nothing else while waiting: Settings stays open.
+            sh(&mut rig, K::Change(Shortcut::Attach));
+            let _ = rig.app.update(Message::Shortcut {
+                shortcut: Shortcut::Escape,
+                captured: false,
+            });
+            assert!(rig.app.settings_ui.open);
+        }
+
+        #[test]
+        fn keys_another_shortcut_has_ask_to_swap() {
+            use crate::keys::Shortcut;
+            use crate::shortcut_settings::{Conflict, ShortcutsMessage as K};
+            use iced::keyboard::Modifiers as Mods;
+            let mut rig = rig();
+            keyboard_page(&mut rig);
+            let attach = rig.app.keymap.effective(Shortcut::Attach).expect("bound");
+            let switcher = rig.app.keymap.effective(Shortcut::Switcher).expect("bound");
+            let before = saves(&rig);
+            sh(&mut rig, K::Change(Shortcut::Switcher));
+            sh(&mut rig, pressed(letter("u"), Mods::COMMAND));
+            assert_eq!(rig.app.shortcuts_ui.capturing, None);
+            assert_eq!(
+                rig.app.shortcuts_ui.conflict,
+                Some(Conflict {
+                    shortcut: Shortcut::Switcher,
+                    chord: attach,
+                    other: Shortcut::Attach,
+                })
+            );
+            assert_eq!(saves(&rig), before);
+            let _ = rig.app.view();
+            // Cancel: nothing changes.
+            sh(&mut rig, K::CancelSwap);
+            assert_eq!(rig.app.shortcuts_ui.conflict, None);
+            assert!(rig.app.keymap.is_default());
+            // Swap: the two trade keys, saved once.
+            sh(&mut rig, K::Change(Shortcut::Switcher));
+            sh(&mut rig, pressed(letter("u"), Mods::COMMAND));
+            sh(&mut rig, K::Swap);
+            assert_eq!(rig.app.keymap.effective(Shortcut::Switcher), Some(attach));
+            assert_eq!(rig.app.keymap.effective(Shortcut::Attach), Some(switcher));
+            assert_eq!(saves(&rig), before + 1);
+            assert_eq!(rig.app.shortcuts_ui, Default::default());
+            // Reset onto keys the other row holds asks again; Swap puts both back.
+            sh(&mut rig, K::Reset(Shortcut::Switcher));
+            assert_eq!(
+                rig.app.shortcuts_ui.conflict.map(|c| c.other),
+                Some(Shortcut::Attach)
+            );
+            sh(&mut rig, K::Swap);
+            assert!(rig.app.keymap.is_default());
+            assert!(last_shortcuts(&rig).is_empty());
+        }
+
+        #[test]
+        fn clear_and_reset_all() {
+            use crate::keys::Shortcut;
+            use crate::shortcut_settings::ShortcutsMessage as K;
+            let mut rig = rig();
+            keyboard_page(&mut rig);
+            sh(&mut rig, K::Clear(Shortcut::ZoomIn));
+            assert_eq!(rig.app.keymap.effective(Shortcut::ZoomIn), None);
+            assert_eq!(
+                last_shortcuts(&rig),
+                vec![("zoom_in".to_owned(), String::new())]
+            );
+            let _ = rig.app.view();
+            // Clearing it again, or a fixed key, saves nothing.
+            let before = saves(&rig);
+            sh(&mut rig, K::Clear(Shortcut::ZoomIn));
+            sh(&mut rig, K::Clear(Shortcut::Escape));
+            assert_eq!(saves(&rig), before);
+            sh(&mut rig, K::Reset(Shortcut::ZoomIn));
+            assert!(rig.app.keymap.is_default());
+            assert_eq!(saves(&rig), before + 1);
+            // Reset all with nothing changed saves nothing.
+            sh(&mut rig, K::ResetAll);
+            assert_eq!(saves(&rig), before + 1);
+            // The load notice goes with Reset all, even with nothing changed.
+            rig.app.keymap_dropped = 2;
+            let _ = rig.app.view();
+            sh(&mut rig, K::ResetAll);
+            assert_eq!(rig.app.keymap_dropped, 0);
+            assert_eq!(saves(&rig), before + 2);
+        }
+
+        #[test]
+        fn the_wait_ends_with_the_page_and_off_the_page_nothing_happens() {
+            use crate::keys::Shortcut;
+            use crate::settings::SettingsPage;
+            use crate::shortcut_settings::ShortcutsMessage as K;
+            use iced::keyboard::Modifiers as Mods;
+            let mut rig = rig();
+            keyboard_page(&mut rig);
+            sh(&mut rig, K::Change(Shortcut::Switcher));
+            st(&mut rig, S::Page(SettingsPage::About));
+            assert_eq!(rig.app.shortcuts_ui, Default::default());
+            st(&mut rig, S::Page(SettingsPage::Keyboard));
+            sh(&mut rig, K::Change(Shortcut::Switcher));
+            st(&mut rig, S::Close);
+            assert_eq!(rig.app.shortcuts_ui, Default::default());
+            // With the page gone, controls and key presses change nothing.
+            let before = saves(&rig);
+            sh(&mut rig, K::Change(Shortcut::Switcher));
+            sh(&mut rig, pressed(letter("j"), Mods::ALT));
+            sh(&mut rig, K::Clear(Shortcut::Switcher));
+            assert_eq!(rig.app.shortcuts_ui, Default::default());
+            assert!(rig.app.keymap.is_default());
+            assert_eq!(saves(&rig), before);
+            // A fixed key cannot be changed.
+            keyboard_page(&mut rig);
+            sh(&mut rig, K::Change(Shortcut::FocusNext));
+            assert_eq!(rig.app.shortcuts_ui.capturing, None);
+        }
+
+        #[test]
+        fn the_capture_listener_sends_presses_but_not_repeats() {
+            use crate::shortcut_settings::{ShortcutsMessage as K, capture_message};
+            use iced::keyboard::Modifiers as Mods;
+            let event = |repeat: bool| {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: letter("j"),
+                    modified_key: letter("j"),
+                    physical_key: iced::keyboard::key::Physical::Unidentified(
+                        iced::keyboard::key::NativeCode::Unidentified,
+                    ),
+                    location: iced::keyboard::Location::Standard,
+                    modifiers: Mods::ALT,
+                    text: None,
+                    repeat,
+                })
+            };
+            assert!(matches!(
+                capture_message(&event(false)),
+                Some(Message::Shortcuts(K::Captured { modifiers, .. })) if modifiers == Mods::ALT
+            ));
+            assert!(capture_message(&event(true)).is_none());
+            assert!(capture_message(&iced::Event::Window(iced::window::Event::Focused)).is_none());
+        }
+
+        #[test]
+        fn a_changed_keymap_is_saved_with_the_other_settings() {
+            use crate::keymap::Chord;
+            use crate::keys::Shortcut;
+            let mut first = rig();
+            first.app.ui_settings.tray_badge = false;
+            let mut keymap = first.app.keymap.clone();
+            keymap
+                .set(Shortcut::Switcher, "Alt+j".parse::<Chord>().expect("chord"))
+                .expect("free");
+            keymap.clear(Shortcut::ZoomIn).expect("rebindable");
+            let _ = first.app.set_keymap(keymap.clone());
+            assert_eq!(first.app.keymap, keymap);
+            let last = first
+                .saved
+                .lock()
+                .expect("mutex")
+                .last()
+                .cloned()
+                .expect("a save");
+            assert_eq!(
+                last.shortcuts,
+                saved_pairs(&[("switcher", "Alt+j"), ("zoom_in", "")])
+            );
+            assert!(!last.tray_badge);
+            // Read back at the next start, it is the same keymap.
+            let mut next = rig();
+            next.app.set_ui_settings(last);
+            assert_eq!(next.app.keymap, keymap);
+            assert_eq!(next.app.keymap_dropped, 0);
+            // Reset all saves no shortcuts at all.
+            keymap.reset_all();
+            let _ = first.app.set_keymap(keymap);
+            let last = first
+                .saved
+                .lock()
+                .expect("mutex")
+                .last()
+                .cloned()
+                .expect("a save");
+            assert!(last.shortcuts.is_empty());
+        }
+
         fn st(rig: &mut Rig, message: S) {
             let _ = rig.app.update(Message::Settings(message));
         }
@@ -16132,14 +16574,14 @@ mod tests {
         #[test]
         fn the_toggle_saves_collapsed_then_expanded_and_changes_nothing_else() {
             let mut rig = rig();
-            let before = rig.app.ui_settings;
+            let before = rig.app.ui_settings.clone();
             toggle(&mut rig);
             assert_eq!(rig.app.ui_settings.spaces_rail, SpacesRailChoice::Collapsed);
             assert_eq!(
                 rig.app.ui_settings,
                 UiSettings {
                     spaces_rail: SpacesRailChoice::Collapsed,
-                    ..before
+                    ..before.clone()
                 }
             );
             assert!(!rig.app.rail_expanded());
@@ -16358,7 +16800,7 @@ mod tests {
             let (mut app, mut rx) = main_app();
             open_thread(&mut app);
             let _ = drain(&mut rx);
-            let saved = app.ui_settings;
+            let saved = app.ui_settings.clone();
             for width in [1280.0, 1000.0, 700.0, 1280.0] {
                 let _ = resize(&mut app, width);
             }

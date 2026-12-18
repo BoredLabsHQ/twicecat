@@ -22,7 +22,7 @@ use crate::verification::VerificationMessage;
 use crate::video::VideoMessage;
 
 /// Which modifier is "Command" for the shortcuts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Platform {
     /// Cmd is the command key.
     Mac,
@@ -42,7 +42,7 @@ impl Platform {
 }
 
 /// What a shortcut asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Shortcut {
     /// Open Settings.
     Settings,
@@ -91,20 +91,23 @@ pub enum Shortcut {
     ZoomReset,
 }
 
-/// The key of a trigger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeySpec {
+/// The key of a trigger or a chord.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeySpec {
+    /// A character key, lowercase.
     Char(char),
+    /// A named key (an arrow, Tab, F5, ...).
     Named(Named),
 }
 
-/// The keys that produce a shortcut. `command` is Ctrl (Cmd on macOS).
+/// The default keys of a shortcut. `command` is Ctrl (Cmd on macOS); see
+/// `keymap::Chord::from_trigger`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Trigger {
-    key: KeySpec,
-    command: bool,
-    shift: bool,
-    alt: bool,
+pub(crate) struct Trigger {
+    pub(crate) key: KeySpec,
+    pub(crate) command: bool,
+    pub(crate) shift: bool,
+    pub(crate) alt: bool,
 }
 
 /// A row of the table: how it reads in Settings and, when the app (and not a
@@ -115,7 +118,7 @@ pub struct Binding {
     pub keys: &'static str,
     /// What they do.
     pub action: &'static str,
-    bound: Option<(Trigger, Shortcut)>,
+    pub(crate) bound: Option<(Trigger, Shortcut)>,
 }
 
 const fn bound(
@@ -152,8 +155,9 @@ const fn widget(keys: &'static str, action: &'static str) -> Binding {
     }
 }
 
-/// Every keyboard shortcut. The Settings list shows these rows, and
-/// [`shortcut_for`] matches the same rows.
+/// Every keyboard shortcut, with its default keys. The Settings list shows
+/// these rows, and [`crate::keymap::Keymap`] matches the same rows (with the
+/// user's changes on top).
 pub const SHORTCUTS: &[Binding] = &[
     bound(
         "Ctrl+K",
@@ -357,36 +361,11 @@ pub const SHORTCUTS: &[Binding] = &[
     widget("Shift+Enter", "New line in the message"),
 ];
 
-fn matches(trigger: &Trigger, key: &Key, modifiers: Modifiers, platform: Platform) -> bool {
-    let command = match platform {
-        Platform::Mac => modifiers.logo() && !modifiers.control(),
-        Platform::Other => modifiers.control() && !modifiers.logo(),
-    };
-    let command_ok = if trigger.command {
-        command
-    } else {
-        !modifiers.control() && !modifiers.logo()
-    };
-    if !command_ok || trigger.shift != modifiers.shift() || trigger.alt != modifiers.alt() {
-        return false;
-    }
-    match (trigger.key, key.as_ref()) {
-        (KeySpec::Named(want), Key::Named(got)) => want == got,
-        (KeySpec::Char(want), Key::Character(got)) => {
-            let mut chars = got.chars().flat_map(char::to_lowercase);
-            chars.next() == Some(want) && chars.next().is_none()
-        }
-        _ => false,
-    }
-}
-
 /// The shortcut the key press stands for, if any. `key` is the key with the
 /// modifiers applied (Shift does not turn `,` into another shortcut).
+/// With the default keys of `platform`.
 pub fn shortcut_for(key: &Key, modifiers: Modifiers, platform: Platform) -> Option<Shortcut> {
-    SHORTCUTS.iter().find_map(|row| {
-        let (trigger, shortcut) = row.bound.as_ref()?;
-        matches(trigger, key, modifiers, platform).then_some(*shortcut)
-    })
+    crate::keymap::Keymap::new(platform).shortcut_for(key, modifiers)
 }
 
 /// Where a key was pressed.
@@ -444,9 +423,18 @@ pub const fn composer_takes(shortcut: Shortcut) -> bool {
     )
 }
 
-/// The message for a window event, if it is a shortcut. `captured` says a
-/// widget used the key already.
+/// [`event_message_in`] with the default keys.
 pub fn event_message(event: &iced::Event, captured: bool) -> Option<Message> {
+    event_message_in(&crate::keymap::Keymap::default(), event, captured)
+}
+
+/// The message for a window event, if it is a shortcut of `keymap`.
+/// `captured` says a widget used the key already.
+pub fn event_message_in(
+    keymap: &crate::keymap::Keymap,
+    event: &iced::Event,
+    captured: bool,
+) -> Option<Message> {
     use iced::keyboard::Event;
     match event {
         iced::Event::Keyboard(Event::KeyPressed {
@@ -455,7 +443,7 @@ pub fn event_message(event: &iced::Event, captured: bool) -> Option<Message> {
             repeat,
             ..
         }) => {
-            let shortcut = shortcut_for(modified_key, *modifiers, Platform::current())?;
+            let shortcut = keymap.shortcut_for(modified_key, *modifiers)?;
             // Answering a call is never repeated: a held chord must not
             // answer the next ring that takes the card.
             if *repeat && matches!(shortcut, Shortcut::AcceptRing | Shortcut::DeclineRing) {
@@ -471,14 +459,18 @@ pub fn event_message(event: &iced::Event, captured: bool) -> Option<Message> {
         }
         iced::Event::Keyboard(Event::KeyReleased { key, .. }) => {
             use iced::keyboard::key::Named;
-            let part = match key {
-                Key::Character(c) => c.eq_ignore_ascii_case("a") || c.eq_ignore_ascii_case("x"),
-                Key::Named(named) => matches!(
-                    named,
-                    Named::Control | Named::Shift | Named::Super | Named::Meta
-                ),
-                Key::Unidentified => false,
+            // The keys of the accept and decline chords as they are now.
+            let rings: Vec<_> = [Shortcut::AcceptRing, Shortcut::DeclineRing]
+                .into_iter()
+                .filter_map(|shortcut| keymap.effective(shortcut))
+                .collect();
+            let modifier = match key {
+                Key::Named(Named::Control | Named::Shift | Named::Super | Named::Meta) => true,
+                // Alt counts only when a ring chord uses it.
+                Key::Named(Named::Alt) => rings.iter().any(|chord| chord.alt),
+                _ => false,
             };
+            let part = modifier || rings.iter().any(|chord| chord.is_key(key));
             part.then_some(Message::RingChordReleased)
         }
         _ => None,
@@ -549,8 +541,9 @@ impl App {
             suggestions_open: self.composer.suggestions.is_open(),
         };
         let spent = std::mem::take(&mut self.escape_spent);
-        // The Voice & audio page is waiting for the push-to-talk key.
-        if self.audio_ui.capturing {
+        // The Voice & audio page is waiting for the push-to-talk key, or the
+        // Keyboard page for a shortcut's new keys.
+        if self.audio_ui.capturing || self.shortcuts_ui.capturing.is_some() {
             return Task::none();
         }
         if !accepts(shortcut, context) {
@@ -1085,6 +1078,64 @@ mod tests {
             ),
             "a repeat of another shortcut is unchanged"
         );
+    }
+
+    #[test]
+    fn a_rebound_chord_fires_and_the_old_one_does_not() {
+        use crate::keymap::{Chord, Keymap};
+        let mut keymap = Keymap::default();
+        keymap
+            .set(Shortcut::Switcher, "Alt+j".parse::<Chord>().expect("chord"))
+            .expect("free");
+        keymap.clear(Shortcut::Settings).expect("rebindable");
+        assert!(matches!(
+            event_message_in(&keymap, &key_event(ch("j"), Modifiers::ALT), false),
+            Some(Message::Shortcut {
+                shortcut: Shortcut::Switcher,
+                captured: false
+            })
+        ));
+        assert!(
+            event_message_in(&keymap, &key_event(ch("k"), Modifiers::COMMAND), false).is_none()
+        );
+        assert!(
+            event_message_in(&keymap, &key_event(ch(","), Modifiers::COMMAND), false).is_none()
+        );
+        // The rows nobody changed keep their keys.
+        assert!(matches!(
+            event_message_in(&keymap, &key_event(ch("u"), Modifiers::COMMAND), false),
+            Some(Message::Shortcut {
+                shortcut: Shortcut::Attach,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn letting_go_of_a_rebound_ring_chord_is_a_message() {
+        use crate::keymap::{Chord, Keymap};
+        let mut keymap = Keymap::default();
+        keymap
+            .set(
+                Shortcut::DeclineRing,
+                "Alt+Shift+q".parse::<Chord>().expect("chord"),
+            )
+            .expect("free");
+        for key in [ch("q"), ch("a"), named(Named::Alt), named(Named::Shift)] {
+            assert!(
+                matches!(
+                    event_message_in(&keymap, &release_event(key.clone()), false),
+                    Some(Message::RingChordReleased)
+                ),
+                "{key:?}"
+            );
+        }
+        // X is no ring key any more.
+        assert!(event_message_in(&keymap, &release_event(ch("x")), false).is_none());
+        // A cleared ring chord has no key to let go of.
+        keymap.clear(Shortcut::DeclineRing).expect("rebindable");
+        assert!(event_message_in(&keymap, &release_event(ch("q")), false).is_none());
+        assert!(event_message_in(&keymap, &release_event(named(Named::Alt)), false).is_none());
     }
 
     #[test]
