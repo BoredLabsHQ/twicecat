@@ -553,6 +553,13 @@ pub struct App {
     /// Notification, tray and theme settings kept on this device. Until the
     /// local settings storage exists these are the defaults.
     pub ui_settings: UiSettings,
+    /// The keyboard shortcuts: the defaults plus the changes saved in
+    /// `ui_settings.shortcuts` (kept in step by `set_ui_settings` and
+    /// `set_keymap`).
+    pub keymap: crate::keymap::Keymap,
+    /// How many saved shortcuts could not be used at load and fell back to
+    /// their default (Settings → Keyboard says so).
+    pub keymap_dropped: usize,
     /// The account's notification defaults and keywords, as the core last
     /// reported them.
     pub notification_settings: Option<NotificationSettingsView>,
@@ -760,6 +767,8 @@ impl App {
             media: MediaModel::default(),
             uploads: UploadModel::default(),
             ui_settings: UiSettings::default(),
+            keymap: crate::keymap::Keymap::default(),
+            keymap_dropped: 0,
             notification_settings: None,
             room_modes: HashMap::new(),
             // Inert until `booter` installs the real ones, so tests never
@@ -852,7 +861,7 @@ impl App {
                 .take()
                 .expect("iced boots the application exactly once");
             let (mut app, task) = App::new(startup);
-            app.set_ui_settings(ui_settings);
+            app.set_ui_settings(ui_settings.clone());
             app.set_crash_reports(crash.0.clone(), crash.1.clone());
             app.updates.mechanism = twicecat_core::api::UpdateMechanism::current();
             let task = Task::batch([task, app.start_update_checks()]);
@@ -888,7 +897,19 @@ impl App {
     }
 
     /// Replaces the local settings (read from the settings file at boot).
-    pub fn set_ui_settings(&mut self, settings: UiSettings) {
+    /// The saved shortcuts become the keymap; the ones it cannot use are
+    /// counted and left out, so the next save does not write them again.
+    pub fn set_ui_settings(&mut self, mut settings: UiSettings) {
+        let (keymap, dropped) = crate::keymap::Keymap::from_saved(
+            settings
+                .shortcuts
+                .iter()
+                .map(|(id, chord)| (id.as_str(), chord.as_str())),
+            crate::keys::Platform::current(),
+        );
+        settings.shortcuts = keymap.saved();
+        self.keymap = keymap;
+        self.keymap_dropped = dropped;
         self.ui_settings = settings;
         self.timeline.set_density(self.density());
     }
@@ -13839,6 +13860,90 @@ mod tests {
             assert!(rig.app.settings_ui.open);
         }
 
+        fn saved_pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+            list.iter()
+                .map(|(id, chord)| ((*id).to_owned(), (*chord).to_owned()))
+                .collect()
+        }
+
+        #[test]
+        fn saved_shortcuts_become_the_keymap_at_load() {
+            use crate::keymap::Chord;
+            use crate::keys::Shortcut;
+            let mut rig = rig();
+            assert!(rig.app.keymap.is_default());
+            rig.app.set_ui_settings(UiSettings {
+                shortcuts: saved_pairs(&[
+                    ("switcher", "Alt+j"),
+                    ("no_such_row", "Alt+q"),
+                    // Refused on every platform (no Ctrl, Alt or Super); a
+                    // reserved chord like Ctrl+c is allowed on macOS.
+                    ("attach", "Shift+q"),
+                    ("zoom_reset", ""),
+                ]),
+                ..UiSettings::default()
+            });
+            assert_eq!(
+                rig.app.keymap.effective(Shortcut::Switcher),
+                "Alt+j".parse::<Chord>().ok()
+            );
+            assert_eq!(rig.app.keymap.effective(Shortcut::ZoomReset), None);
+            assert!(!rig.app.keymap.is_custom(Shortcut::Attach));
+            assert_eq!(rig.app.keymap_dropped, 2);
+            // What could not be used is not saved again.
+            assert_eq!(
+                rig.app.ui_settings.shortcuts,
+                saved_pairs(&[("switcher", "Alt+j"), ("zoom_reset", "")])
+            );
+            // Settings with no shortcuts: every default again.
+            rig.app.set_ui_settings(UiSettings::default());
+            assert!(rig.app.keymap.is_default());
+            assert_eq!(rig.app.keymap_dropped, 0);
+        }
+
+        #[test]
+        fn a_changed_keymap_is_saved_with_the_other_settings() {
+            use crate::keymap::Chord;
+            use crate::keys::Shortcut;
+            let mut first = rig();
+            first.app.ui_settings.tray_badge = false;
+            let mut keymap = first.app.keymap.clone();
+            keymap
+                .set(Shortcut::Switcher, "Alt+j".parse::<Chord>().expect("chord"))
+                .expect("free");
+            keymap.clear(Shortcut::ZoomIn).expect("rebindable");
+            let _ = first.app.set_keymap(keymap.clone());
+            assert_eq!(first.app.keymap, keymap);
+            let last = first
+                .saved
+                .lock()
+                .expect("mutex")
+                .last()
+                .cloned()
+                .expect("a save");
+            assert_eq!(
+                last.shortcuts,
+                saved_pairs(&[("switcher", "Alt+j"), ("zoom_in", "")])
+            );
+            assert!(!last.tray_badge);
+            // Read back at the next start, it is the same keymap.
+            let mut next = rig();
+            next.app.set_ui_settings(last);
+            assert_eq!(next.app.keymap, keymap);
+            assert_eq!(next.app.keymap_dropped, 0);
+            // Reset all saves no shortcuts at all.
+            keymap.reset_all();
+            let _ = first.app.set_keymap(keymap);
+            let last = first
+                .saved
+                .lock()
+                .expect("mutex")
+                .last()
+                .cloned()
+                .expect("a save");
+            assert!(last.shortcuts.is_empty());
+        }
+
         fn st(rig: &mut Rig, message: S) {
             let _ = rig.app.update(Message::Settings(message));
         }
@@ -16132,14 +16237,14 @@ mod tests {
         #[test]
         fn the_toggle_saves_collapsed_then_expanded_and_changes_nothing_else() {
             let mut rig = rig();
-            let before = rig.app.ui_settings;
+            let before = rig.app.ui_settings.clone();
             toggle(&mut rig);
             assert_eq!(rig.app.ui_settings.spaces_rail, SpacesRailChoice::Collapsed);
             assert_eq!(
                 rig.app.ui_settings,
                 UiSettings {
                     spaces_rail: SpacesRailChoice::Collapsed,
-                    ..before
+                    ..before.clone()
                 }
             );
             assert!(!rig.app.rail_expanded());
@@ -16358,7 +16463,7 @@ mod tests {
             let (mut app, mut rx) = main_app();
             open_thread(&mut app);
             let _ = drain(&mut rx);
-            let saved = app.ui_settings;
+            let saved = app.ui_settings.clone();
             for width in [1280.0, 1000.0, 700.0, 1280.0] {
                 let _ = resize(&mut app, width);
             }

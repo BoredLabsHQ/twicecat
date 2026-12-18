@@ -552,8 +552,9 @@ pub enum UpdateCheckChoice {
 /// assert!(!s.unread_first);
 /// assert_eq!(s.update_check, twicecat_core::api::UpdateCheckChoice::Unasked);
 /// assert_eq!(s.update_checked_at, 0);
+/// assert!(s.shortcuts.is_empty());
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiSettings {
     /// Theme override.
     pub theme: ThemeChoice,
@@ -586,6 +587,33 @@ pub struct UiSettings {
     pub room_sort: RoomSortChoice,
     /// Put rooms with unread messages before the rest.
     pub unread_first: bool,
+    /// The keyboard shortcuts the user changed, as (id, chord) pairs; an
+    /// empty chord is a shortcut the user cleared. The core only stores the
+    /// text (at most [`MAX_SAVED_SHORTCUTS`] pairs, each part at most
+    /// [`MAX_SHORTCUT_TEXT_BYTES`] bytes with no control character); the app
+    /// reads it. Empty: every shortcut has its default keys.
+    pub shortcuts: Vec<(String, String)>,
+}
+
+/// The most changed shortcuts `settings.json` keeps.
+pub const MAX_SAVED_SHORTCUTS: usize = 64;
+
+/// The longest shortcut id or chord text `settings.json` keeps, in bytes.
+pub const MAX_SHORTCUT_TEXT_BYTES: usize = 64;
+
+/// Whether `text` may be a saved shortcut id or chord: at most
+/// [`MAX_SHORTCUT_TEXT_BYTES`] bytes and no control character. An empty text
+/// is allowed (a cleared chord).
+///
+/// ```
+/// use twicecat_core::api::is_valid_shortcut_text;
+/// assert!(is_valid_shortcut_text("Ctrl+Shift+m"));
+/// assert!(is_valid_shortcut_text(""));
+/// assert!(!is_valid_shortcut_text("Ctrl+\n"));
+/// assert!(!is_valid_shortcut_text(&"a".repeat(65)));
+/// ```
+pub fn is_valid_shortcut_text(text: &str) -> bool {
+    text.len() <= MAX_SHORTCUT_TEXT_BYTES && !text.chars().any(char::is_control)
 }
 
 impl Default for UiSettings {
@@ -605,6 +633,7 @@ impl Default for UiSettings {
             update_checked_at: 0,
             room_sort: RoomSortChoice::Activity,
             unread_first: false,
+            shortcuts: Vec::new(),
         }
     }
 }

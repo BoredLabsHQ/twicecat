@@ -395,7 +395,7 @@ impl SettingsStore for DiskSettings {
         Task::future(async move {
             blocking::run(move || {
                 let _guard = unpoisoned(writing.lock());
-                let newest = *unpoisoned(latest.lock());
+                let newest = unpoisoned(latest.lock()).clone();
                 paths.write_settings(&newest).is_ok()
             })
             .await
@@ -1331,10 +1331,18 @@ impl App {
         )
     }
 
+    /// Makes `keymap` the keyboard shortcuts and saves its changed rows with
+    /// the other local settings.
+    pub fn set_keymap(&mut self, keymap: crate::keymap::Keymap) -> Task<Message> {
+        self.ui_settings.shortcuts = keymap.saved();
+        self.keymap = keymap;
+        self.save_local()
+    }
+
     pub(crate) fn save_local(&mut self) -> Task<Message> {
         self.settings_ui.error = None;
         self.settings_store
-            .save(self.ui_settings)
+            .save(self.ui_settings.clone())
             .map(|ok| Message::Settings(SettingsMessage::Saved(ok)))
     }
 

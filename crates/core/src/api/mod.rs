@@ -33,11 +33,12 @@ pub use media::{
     UploadProgress, UploadThumbnail,
 };
 pub use rooms::{
-    CreateRoomRequest, DensityChoice, MAX_SPACE_ROOMS, MembershipView, NotificationKind,
-    NotificationSettingsView, NotificationView, OwnProfileView, PowerLevelView, Role,
-    RoomDetailsView, RoomListChoice, RoomMemberView, RoomNotificationModeView, RoomPermissions,
-    RoomSortChoice, RoomVisibility, SpaceUnreadView, SpaceView, SpacesRailChoice, ThemeChoice,
-    ThemeName, ThemeNameError, ThreadSummaryView, UiSettings, UnreadCountsView, UpdateCheckChoice,
+    CreateRoomRequest, DensityChoice, MAX_SAVED_SHORTCUTS, MAX_SHORTCUT_TEXT_BYTES,
+    MAX_SPACE_ROOMS, MembershipView, NotificationKind, NotificationSettingsView, NotificationView,
+    OwnProfileView, PowerLevelView, Role, RoomDetailsView, RoomListChoice, RoomMemberView,
+    RoomNotificationModeView, RoomPermissions, RoomSortChoice, RoomVisibility, SpaceUnreadView,
+    SpaceView, SpacesRailChoice, ThemeChoice, ThemeName, ThemeNameError, ThreadSummaryView,
+    UiSettings, UnreadCountsView, UpdateCheckChoice, is_valid_shortcut_text,
 };
 pub use security::{
     CancelReason, CrossSigning, DeviceSummary, DeviceTrust, DeviceVerification, QrImage,
