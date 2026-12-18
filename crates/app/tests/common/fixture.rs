@@ -2337,7 +2337,7 @@ fn voice_page_with(
 
 /// The Settings switch **Show advanced settings** on or off.
 fn advanced(app: &mut App, on: bool) {
-    let mut settings = app.ui_settings;
+    let mut settings = app.ui_settings.clone();
     settings.advanced_settings = on;
     app.set_ui_settings(settings);
 }
@@ -2557,7 +2557,7 @@ fn refused_line(name: &str) -> twicecat_app::themes::ReportLine {
 /// The Appearance page with the fixture themes read and `selected` stored.
 fn themes_page(selected: Option<&str>, mode: iced::theme::Mode) -> App {
     let mut app = settings_appearance();
-    let mut settings = app.ui_settings;
+    let mut settings = app.ui_settings.clone();
     settings.theme_name =
         selected.map(|n| twicecat_core::api::ThemeName::try_from(n).expect("a valid name"));
     app.set_ui_settings(settings);
