@@ -453,6 +453,9 @@ impl FromStr for Chord {
     }
 }
 
+/// What an on-screen hint says in place of the keys of a cleared shortcut.
+pub const NO_KEY: &str = "no key";
+
 /// Why [`Keymap::set`] (or a sibling) changed nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetError {
@@ -511,6 +514,63 @@ impl Keymap {
             Some(custom) => *custom,
             None => self.default_chord(shortcut),
         }
+    }
+
+    /// The keys that fire `shortcut` now, as the user reads them
+    /// ("Ctrl+Shift+A", "Cmd+K" on macOS). `None` when the user cleared it.
+    pub fn label(&self, shortcut: Shortcut) -> Option<String> {
+        self.effective(shortcut)
+            .map(|chord| chord.label(self.platform))
+    }
+
+    /// `words` with the keys of `shortcut` in brackets, for a button or a
+    /// tooltip: "Search rooms (Ctrl+K)", or just "Search rooms" when the
+    /// shortcut has no keys.
+    pub fn with_keys(&self, words: &str, shortcut: Shortcut) -> String {
+        match self.label(shortcut) {
+            Some(keys) => format!("{words} ({keys})"),
+            None => words.to_owned(),
+        }
+    }
+
+    /// The incoming-call card's line about the keys that answer it.
+    pub fn ring_keys_line(&self) -> String {
+        match (
+            self.label(Shortcut::AcceptRing),
+            self.label(Shortcut::DeclineRing),
+        ) {
+            (None, None) => "No keys accept or decline a call.".to_owned(),
+            (accept, decline) => format!(
+                "Keys: {} accepts, {} declines.",
+                accept.as_deref().unwrap_or(NO_KEY),
+                decline.as_deref().unwrap_or(NO_KEY),
+            ),
+        }
+    }
+
+    /// The Appearance page's note about the text-size keys, or `None` when
+    /// all three are cleared.
+    pub fn zoom_note(&self) -> Option<String> {
+        let larger = self.label(Shortcut::ZoomIn);
+        let smaller = self.label(Shortcut::ZoomOut);
+        let reset = self.label(Shortcut::ZoomReset);
+        let mut clauses = Vec::new();
+        match (larger, smaller) {
+            (Some(larger), Some(smaller)) => {
+                clauses.push(format!("{larger} and {smaller} change the text size"));
+            }
+            (Some(larger), None) => clauses.push(format!("{larger} makes the text larger")),
+            (None, Some(smaller)) => clauses.push(format!("{smaller} makes the text smaller")),
+            (None, None) => {}
+        }
+        if let Some(reset) = reset {
+            clauses.push(if clauses.is_empty() {
+                format!("{reset} resets the text size")
+            } else {
+                format!("{reset} resets it")
+            });
+        }
+        (!clauses.is_empty()).then(|| format!("{}.", clauses.join(", ")))
     }
 
     /// Whether the user changed (or cleared) `shortcut`.
@@ -997,6 +1057,74 @@ mod tests {
             assert_eq!(chord(text).refusal(OTHER), None, "{text}");
             assert_eq!(chord(text).refusal(MAC), None, "{text} on macOS");
         }
+    }
+
+    #[test]
+    fn hints_name_the_keys_in_use() {
+        let mut map = Keymap::new(OTHER);
+        assert_eq!(map.label(Shortcut::Switcher).as_deref(), Some("Ctrl+K"));
+        assert_eq!(
+            map.with_keys("Search rooms", Shortcut::Switcher),
+            "Search rooms (Ctrl+K)"
+        );
+        assert_eq!(
+            map.ring_keys_line(),
+            "Keys: Ctrl+Shift+A accepts, Ctrl+Shift+X declines."
+        );
+        assert_eq!(
+            map.zoom_note().as_deref(),
+            Some("Ctrl+= and Ctrl+- change the text size, Ctrl+0 resets it.")
+        );
+        assert_eq!(
+            Keymap::new(MAC).ring_keys_line(),
+            "Keys: Shift+Cmd+A accepts, Shift+Cmd+X declines."
+        );
+
+        // A rebound row shows its new keys; a cleared one shows none.
+        map.set(Shortcut::AcceptRing, chord("Alt+j")).expect("free");
+        map.clear(Shortcut::Switcher).expect("clear");
+        map.set(Shortcut::ZoomIn, chord("Ctrl+Alt+="))
+            .expect("free");
+        assert_eq!(map.label(Shortcut::Switcher), None);
+        assert_eq!(
+            map.with_keys("Search rooms", Shortcut::Switcher),
+            "Search rooms"
+        );
+        assert_eq!(
+            map.ring_keys_line(),
+            "Keys: Alt+J accepts, Ctrl+Shift+X declines."
+        );
+        assert_eq!(
+            map.zoom_note().as_deref(),
+            Some("Ctrl+Alt+= and Ctrl+- change the text size, Ctrl+0 resets it.")
+        );
+
+        map.clear(Shortcut::DeclineRing).expect("clear");
+        assert_eq!(
+            map.ring_keys_line(),
+            "Keys: Alt+J accepts, no key declines."
+        );
+        map.clear(Shortcut::AcceptRing).expect("clear");
+        assert_eq!(map.ring_keys_line(), "No keys accept or decline a call.");
+
+        map.clear(Shortcut::ZoomOut).expect("clear");
+        assert_eq!(
+            map.zoom_note().as_deref(),
+            Some("Ctrl+Alt+= makes the text larger, Ctrl+0 resets it.")
+        );
+        map.clear(Shortcut::ZoomIn).expect("clear");
+        assert_eq!(
+            map.zoom_note().as_deref(),
+            Some("Ctrl+0 resets the text size.")
+        );
+        map.reset(Shortcut::ZoomOut).expect("default is free");
+        assert_eq!(
+            map.zoom_note().as_deref(),
+            Some("Ctrl+- makes the text smaller, Ctrl+0 resets it.")
+        );
+        map.clear(Shortcut::ZoomOut).expect("clear");
+        map.clear(Shortcut::ZoomReset).expect("clear");
+        assert_eq!(map.zoom_note(), None);
     }
 
     #[test]

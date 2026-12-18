@@ -49,8 +49,14 @@ pub const INTER_ATTRIBUTION: &str =
     "Inter typeface \u{a9} 2016 The Inter Project Authors, SIL Open Font License 1.1.";
 /// Where the typeface's licence is, shown under [`INTER_ATTRIBUTION`].
 pub const INTER_NOTICES: &str = "The licence text is in OFL.txt in the source (crates/app/assets/fonts/inter) and in THIRD-PARTY-NOTICES.md; see also https://openfontlicense.org";
-/// The note about dropping files, on the About page.
-pub const DRAG_AND_DROP_NOTE: &str = "Dragging files into the window does not work on a native Wayland window (an upstream limit). Use Attach (Ctrl+U) or paste instead.";
+/// The note about dropping files, on the About page, with the keys that
+/// fire Attach now ("Use Attach (Ctrl+U) or paste instead.").
+pub fn drag_and_drop_note(keymap: &crate::keymap::Keymap) -> String {
+    format!(
+        "Dragging files into the window does not work on a native Wayland window (an upstream limit). Use {} or paste instead.",
+        keymap.with_keys("Attach", crate::keys::Shortcut::Attach)
+    )
+}
 
 /// Why a field is not sent, or a change did not happen. The words are fixed;
 /// they never repeat the input.
@@ -1057,6 +1063,10 @@ impl App {
         self.settings_ui.reset_sidebar_ask = false;
         let ui = &self.settings_ui;
         let (open, page) = (ui.open, ui.page);
+        // A key pressed on another page would become a shortcut unseen.
+        if !(open && page == SettingsPage::Keyboard) {
+            self.stop_shortcut_capture();
+        }
         Task::batch([
             self.audio_inline(open && page.is_audio()),
             self.video_inline(open && page == SettingsPage::Video),

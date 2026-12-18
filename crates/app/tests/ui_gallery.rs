@@ -375,6 +375,8 @@ fn the_fixture_reaches_every_screen_it_names() {
         "settings-video-advanced",
         "settings-video-advanced-call",
         "settings-keyboard",
+        "settings-keyboard-waiting",
+        "settings-keyboard-swap",
         "settings-sessions",
         "settings-about",
         "sessions",
@@ -4580,7 +4582,7 @@ mod settings_pages {
     use super::*;
 
     /// Every page at the simple level, then at the advanced one.
-    const PAGE_SCENARIOS: [(&str, SettingsPage); 24] = [
+    const PAGE_SCENARIOS: [(&str, SettingsPage); 26] = [
         ("settings", SettingsPage::Profile),
         ("settings-appearance", SettingsPage::Appearance),
         ("settings-notifications", SettingsPage::Notifications),
@@ -4614,6 +4616,8 @@ mod settings_pages {
             "settings-appearance-sidebar-other",
             SettingsPage::Appearance,
         ),
+        ("settings-keyboard-waiting", SettingsPage::Keyboard),
+        ("settings-keyboard-swap", SettingsPage::Keyboard),
     ];
 
     /// A scenario with the switch on.

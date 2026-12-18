@@ -1205,28 +1205,30 @@ pub fn top_bar_compact(width: f32) -> bool {
     width < TOP_BAR_COMPACT_BELOW
 }
 
-/// A top-bar button: the icon and, unless `compact`, the word. Compact keeps
-/// a tooltip with the word, so the button is still named.
+/// A top-bar button: the icon and, unless `compact`, the word. The word is
+/// also the tooltip, so a compact button is still named.
 fn top_bar_button<'a>(
     icon: Icon,
-    word: &'static str,
-    tip: String,
+    word: String,
     compact: bool,
     press: Message,
 ) -> Element<'a, Message> {
     let content: Element<'a, Message> = if compact {
         icons::icon(icon)
     } else {
-        row![icons::icon(icon), text(word).wrapping(Wrapping::None)]
-            .spacing(tokens::XS)
-            .align_y(iced::Center)
-            .into()
+        row![
+            icons::icon(icon),
+            text(word.clone()).wrapping(Wrapping::None)
+        ]
+        .spacing(tokens::XS)
+        .align_y(iced::Center)
+        .into()
     };
     let button = button(content)
         .on_press(press)
         .padding([tokens::XS, tokens::S])
         .style(kit::secondary_style);
-    kit::tip(button, tip)
+    kit::tip(button, word)
 }
 
 /// The top bar, one row for the whole app: the app name and **Search rooms**
@@ -1266,8 +1268,7 @@ fn top_bar(app: &App, compact: bool) -> Element<'_, Message> {
         text("Twicecat").size(tokens::BODY),
         top_bar_button(
             Icon::Search,
-            "Search rooms (Ctrl+K)",
-            "Search rooms (Ctrl+K)".to_owned(),
+            app.keymap.with_keys("Search rooms", Shortcut::Switcher),
             compact,
             Message::Shortcut {
                 shortcut: Shortcut::Switcher,

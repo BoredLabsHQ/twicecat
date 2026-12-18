@@ -16,6 +16,7 @@ use iced::widget::{
 use iced::{Background, Border, Color, Element, Fill, Length, Rectangle, Size, Theme};
 use twicecat_core::api::{ScreenSourceKind, VideoKind};
 
+use crate::keys::Shortcut;
 use crate::screens::call::{DockLock, dock_call};
 use crate::state::{App, Message};
 use crate::theme;
@@ -494,7 +495,7 @@ pub fn sharing_bar(app: &App) -> Option<Element<'_, Message>> {
                     "Stop sharing",
                     (!video.share_busy).then(|| msg(VideoMessage::StopShare)),
                 ),
-                "Stop sharing (Ctrl+Shift+E)",
+                app.keymap.with_keys("Stop sharing", Shortcut::ToggleShare),
             ),
         ]
         .spacing(tokens::S)

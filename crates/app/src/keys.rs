@@ -541,8 +541,9 @@ impl App {
             suggestions_open: self.composer.suggestions.is_open(),
         };
         let spent = std::mem::take(&mut self.escape_spent);
-        // The Voice & audio page is waiting for the push-to-talk key.
-        if self.audio_ui.capturing {
+        // The Voice & audio page is waiting for the push-to-talk key, or the
+        // Keyboard page for a shortcut's new keys.
+        if self.audio_ui.capturing || self.shortcuts_ui.capturing.is_some() {
             return Task::none();
         }
         if !accepts(shortcut, context) {
