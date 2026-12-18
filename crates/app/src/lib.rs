@@ -15,6 +15,7 @@ pub mod dates;
 pub mod dialogs;
 pub mod drag;
 pub mod emoji;
+pub mod keymap;
 pub mod keys;
 pub mod layout;
 pub mod links;

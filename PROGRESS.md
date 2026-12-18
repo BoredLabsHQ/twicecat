@@ -4886,7 +4886,14 @@ Plan: `docs/plans/clear-notifications-on-read.md`; ledger: `docs/plans/clear-not
 
 ## Rebindable shortcuts steps (plan docs/plans/rebind-shortcuts.md; issue #96; branch feat/rebind-shortcuts)
 - [x] Plan approved by the human, 2026-12-18 (Q1: global call shortcuts out of scope; Q2: one binding per action plus a Clear button; Q3: rows on the Keyboard page)
-- [ ] 1. Keymap model: chords, ids, reserved keys, conflicts, overrides (keys.1)
+- [x] 1. Keymap model: chords, ids, reserved keys, conflicts, overrides (keys.1)
+  - **What changed (`crates/app` only, no dependency, feature or version change):** new `keymap.rs`. `Chord` is a key with the real modifiers (Ctrl, Alt, Shift, Super/Cmd), read and written as text ("Ctrl+Shift+m", "Alt+ArrowDown", "Ctrl++") and labelled per platform ("Cmd+K" on macOS, "Super+K" elsewhere). `Keymap` is the `SHORTCUTS` defaults plus the changed rows only: `set` (refuses a chord another row has), `swap`, `clear` (Q2), `reset`, `reset_all`, `saved` and `from_saved` (an unusable or colliding saved row falls back to its default and is counted, for the Task 4 notice). The 17 chord rows are rebindable, under pinned ids; Tab, Shift+Tab, Esc and the switcher's arrows stay fixed. Refused: Enter, Tab and Esc; plain or Shift arrows Up/Down; Ctrl (Cmd on macOS) + C/V/X/A/Z/Y and +Shift+Z; any chord without Ctrl, Alt or Super/Cmd except F1-F24. `keys.rs` lost its private `matches`: `shortcut_for` now asks `Keymap::new(platform)`, so the defaults behave exactly as before (all existing `keys`, `calls` and composer tests pass unchanged). No UI and no storage yet.
+  - **Checked:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-app-deps.sh`.
+  - **Review follow-up (PR #107, folded in):** the keys the composer's editor gives a meaning of its own are reserved too, because the composer matches shortcuts first and a custom chord there would take the edit away: Backspace and Delete with any modifiers; Left/Right/Home/End with Ctrl (Alt on macOS), with or without Shift; on macOS Cmd+Left/Right and Ctrl+A/E/B/F/H/D. Taken from iced 0.14.2 `text_editor::Binding::from_key_press`, not from other apps' conventions, so Ctrl+Insert, Alt+Left/Right outside macOS and macOS Ctrl+K/N/P stay free (the editor does nothing of its own with them). Up/Down with Ctrl or Alt stay free: they move as the plain arrows do, and the default room keys use them. **Checked:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - [ ] 2. Store changed bindings in settings.json (keys.2)
 - [ ] 3. Match keys from the effective keymap (keys.3)
-- [ ] 4. Settings → Keyboard: Change…, Reset, Reset all, conflict swap (keys.4)
+- [ ] 4. Settings → Keyboard: Change…, Reset, Clear, Reset all, conflict swap (keys.4)
+
+## Rebindable shortcuts human checkpoint
+- [ ] Human: review Task 1 (the keymap rules: which keys are reserved, Clear stored as an empty chord, collisions dropped on load) before Task 2 starts.
+- [ ] Human (macOS, Task 4): a chord with Alt (Option) is stored with the symbol Option types (Alt+K is saved as Alt+˚); check it still fires and reads acceptably in Settings.

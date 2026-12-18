@@ -28,6 +28,7 @@ The work goes on the branch `feat/rebind-shortcuts`, with one commit per task: t
    - Enter, Tab and Esc, with any modifiers.
    - Up/Down with no modifier, or with Shift only.
    - Command+C/V/X/A/Z/Y and Command+Shift+Z (copy, paste, cut, select all, undo, redo), where Command means Ctrl, or Cmd on macOS.
+   - The keys the composer's editor gives a meaning of its own (iced 0.14.2 `text_editor::Binding::from_key_press`), because the composer matches shortcuts first: Backspace and Delete with any modifiers; Left/Right/Home/End with the jump modifier (Ctrl; Alt on macOS), with or without Shift; on macOS Cmd+Left/Right (with or without Shift) and Ctrl+A/E/B/F/H/D alone. Up/Down with Ctrl or Alt move as the plain arrows do and stay free (review of PR #107).
    - A lone modifier key. Capture keeps waiting, like push-to-talk's `Capture::Wait`.
    - A chord with no Ctrl, Alt or Cmd/Super. Exception: F1–F24, alone or with Shift. A bare letter must never fire while typing in the composer.
 
