@@ -4893,9 +4893,12 @@ Plan: `docs/plans/clear-notifications-on-read.md`; ledger: `docs/plans/clear-not
 - [x] 2. Store changed bindings in settings.json (keys.2)
   - **What changed (`crates/core` and `crates/app`, no dependency, feature or version change):** `UiSettings` is no longer `Copy` (call sites and tests now `.clone()`) and has `shortcuts`, the changed rows as (id, chord) text. `settings.json` gets a `shortcuts` object only when a row is changed; a bad value is skipped and the other settings still read; more than 64 entries, or an id or chord over 64 bytes or with a control character, is not kept. The core never reads a chord: the app builds `App::keymap` from the saved text at load (`set_ui_settings`), counts what it could not use (`keymap_dropped`, for Task 4's notice) and does not save those rows again. `App::set_keymap` stores a new keymap and saves it with the other local settings. Nothing in the UI uses it yet, and key matching still uses the defaults (Task 3).
   - **Checked:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-app-deps.sh`.
-- [ ] 3. Match keys from the effective keymap (keys.3)
+- [x] 3. Match keys from the effective keymap (keys.3)
+  - **What changed (`crates/app` only, no dependency, feature or version change):** the window listener and the composer now match keys against `App::keymap`, the defaults plus the saved changes, instead of the fixed table. The listener gets the keymap through `Subscription::with`, so a changed keymap restarts it. The incoming-call chord's release follows the accept/decline chords as they are now. With nothing changed every key does what it did before (all existing tests unchanged). There is still no way to change a shortcut in the UI (Task 4).
+  - **Checked:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-app-deps.sh`.
 - [ ] 4. Settings → Keyboard: Change…, Reset, Clear, Reset all, conflict swap (keys.4)
 
 ## Rebindable shortcuts human checkpoint
 - [ ] Human: review Task 1 (the keymap rules: which keys are reserved, Clear stored as an empty chord, collisions dropped on load) before Task 2 starts.
+- [ ] Human (after Task 4): change Ctrl+K in Settings, then without restarting press the new chord (the switcher opens) and the old one (nothing happens, and in the composer it types or does the editor's thing); also in an inert composer behind a dialog.
 - [ ] Human (macOS, Task 4): a chord with Alt (Option) is stored with the symbol Option types (Alt+K is saved as Alt+˚); check it still fires and reads acceptably in Settings.

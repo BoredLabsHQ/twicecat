@@ -203,13 +203,15 @@ impl Chord {
     /// Whether a key press is this chord. `key` is the key with the
     /// modifiers applied (iced's `modified_key`); every modifier must match.
     pub fn matches(&self, key: &Key, modifiers: Modifiers) -> bool {
-        if self.ctrl != modifiers.control()
-            || self.alt != modifiers.alt()
-            || self.shift != modifiers.shift()
-            || self.logo != modifiers.logo()
-        {
-            return false;
-        }
+        self.ctrl == modifiers.control()
+            && self.alt == modifiers.alt()
+            && self.shift == modifiers.shift()
+            && self.logo == modifiers.logo()
+            && self.is_key(key)
+    }
+
+    /// Whether `key` is this chord's key, whatever the modifiers.
+    pub fn is_key(&self, key: &Key) -> bool {
         match (self.key, key.as_ref()) {
             (KeySpec::Named(want), Key::Named(got)) => want == got,
             (KeySpec::Char(want), Key::Character(got)) => {
