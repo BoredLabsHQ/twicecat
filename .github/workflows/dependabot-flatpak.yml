@@ -1,0 +1,48 @@
+# Regenerates packaging/flatpak/cargo-sources.json on Dependabot pull requests
+# that change Cargo.lock, so `scripts/flatpak.sh check` in ci.yml passes
+# without a manual `scripts/flatpak.sh sources`.
+#
+# It pushes with the Dependabot secret DEPENDABOT_PUSH_TOKEN (a fine-grained
+# token with contents: write on this repository, or a GitHub App token), not
+# GITHUB_TOKEN: a push made with GITHUB_TOKEN starts no workflow runs, so CI
+# would never re-run on the new commit.
+#
+# pull_request_target gives a Dependabot run a token and secrets. The job runs
+# the head branch's scripts, so it only runs for branches Dependabot pushed to
+# this repository (never a fork), and only reads Cargo.lock as data.
+name: Dependabot Flatpak sources
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    paths: [Cargo.lock]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-flatpak-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  sources:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ secrets.DEPENDABOT_PUSH_TOKEN }}
+      - run: scripts/flatpak.sh sources
+      - name: Commit and push
+        run: |
+          if git diff --quiet -- packaging/flatpak/cargo-sources.json; then
+              echo "cargo-sources.json already matches Cargo.lock"
+              exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "fix(deps): regenerate flatpak cargo sources" packaging/flatpak/cargo-sources.json
+          git push
