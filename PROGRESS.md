@@ -4883,3 +4883,10 @@ Plan: `docs/plans/clear-notifications-on-read.md`; ledger: `docs/plans/clear-not
 - [ ] Human (Windows): log out with toasts in the action centre: they are removed.
 - [ ] Human (Windows): clicking a toast does what it did before (known limit: it does not open the room). Dismissing one by hand causes no error, and later toasts still work.
 - [ ] Human (Windows): with Focus assist / Do not disturb on, nothing errors.
+
+## Rebindable shortcuts steps (plan docs/plans/rebind-shortcuts.md; issue #96; branch feat/rebind-shortcuts)
+- [x] Plan approved by the human, 2026-12-18 (Q1: global call shortcuts out of scope; Q2: one binding per action plus a Clear button; Q3: rows on the Keyboard page)
+- [ ] 1. Keymap model: chords, ids, reserved keys, conflicts, overrides (keys.1)
+- [ ] 2. Store changed bindings in settings.json (keys.2)
+- [ ] 3. Match keys from the effective keymap (keys.3)
+- [ ] 4. Settings → Keyboard: Change…, Reset, Reset all, conflict swap (keys.4)
