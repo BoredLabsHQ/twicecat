@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 # Key names and parsing for bindings; the macOS global shortcut (the key is
 # grabbed there: other apps do not see it), and the fallback elsewhere.
-global-hotkey = "=0.9.0"
+global-hotkey = "=0.11.0"
 # Gamepads (Steam Input's virtual pads included).
 gilrs = "=0.11.2"
 thiserror = "2"
