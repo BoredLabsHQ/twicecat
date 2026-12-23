@@ -5148,3 +5148,8 @@ Setup: `docker compose --profile element up -d` (or a call.element.io build poin
 - [ ] Task 2: run `shellcheck dev/synapse/start.sh`.
 - [ ] Review the Task 3 to 7 open items in `docs/plans/matrix2-rtc-mode.progress.md` and decide which become issues.
 - [x] File the D3 follow-up issue from the draft (the controller does it after asking): #115.
+
+## PR #92 review: rebase onto main (2026-12-23)
+- **Checked:** `cargo check --workspace --all-targets --locked` at each of the nine `feat` commits; on the rebased head: fmt, clippy, `cargo test --workspace` (3300 passed, 0 failed, 209 ignored), `check-core-api.sh`, `check-app-deps.sh`, `integration-groups.sh --check`, `flatpak.sh check`; two starts of one volume leave one `msc4354_enabled` and one `msc4502_enabled` line.
+- **Open, blocks the task:** in the `calls` group, `call_sounds::joining_plays_a_rising_cue_to_the_one_who_joins` and `leaving_deafened_plays_the_falling_cue_without_delaying_left` failed in two runs out of two on a fresh stack (an extra sound before or instead of the cue). `call_sounds` alone on a fresh stack passes (8 of 8). Every other binary of the group passed both times. Cause not established; a ring left over from the earlier binaries is a guess. Not run because of this (AGENTS.md rule 8): the `e2ee`, `matrix` and `timeline` groups, and the three runs in a row of the two tests that flaked before.
+- **Open:** `cargo deny check` fails on the advisories above until the lock moves to matrix-sdk 0.20.1.
