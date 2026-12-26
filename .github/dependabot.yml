@@ -9,7 +9,8 @@
 # multi-ecosystem group, so one pull request carries their bumps. Cargo stays
 # out of it, so one crate that does not build cannot block the others: minor
 # and patch bumps share a pull request, and each pinned crate and each major
-# bump gets its own (see the cargo group's exclude-patterns).
+# bump gets its own (see the cargo group's exclude-patterns). Crates that only
+# build together at the same version (matrix-sdk*, tract-*) share one.
 #
 # Commit prefix: scripts/check-commits.sh (AGENTS.md rule 5) accepts only
 # feat/fix/docs on a pull request, and Dependabot's default subject
@@ -51,11 +52,22 @@ updates:
       prefix: "fix"
       include: "scope"
     groups:
+      # Families released in lockstep: each crate requires its siblings at the
+      # same version, so a bump of one alone does not build. A crate goes to
+      # the first group it matches, so these come before cargo-minor-patch.
+      # Without update-types they take majors too.
+      matrix-sdk:
+        patterns:
+          - "matrix-sdk*"
+      tract:
+        patterns:
+          - "tract-*"
       # The exact `=` pins stay out of the group: Dependabot calls 0.x bumps
       # such as matrix-sdk 0.19 -> 0.20 "minor", so without this they would
       # land in the grouped pull request. Each pinned crate gets its own pull
-      # request instead. The matrix-sdk crates are no longer pinned with `=`
-      # but stay listed for that reason. Keep in sync with the pins:
+      # request instead (or its family's, above). The matrix-sdk crates are no
+      # longer pinned with `=` but stay listed for that reason. Keep in sync
+      # with the pins:
       #   grep -ohE '^[a-z0-9_-]+ = (\{ version = )?"=' crates/*/Cargo.toml
       cargo-minor-patch:
         update-types:
