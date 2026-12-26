@@ -426,8 +426,8 @@ fn codec_note(app: &App, settings: &VideoSettings, kind: VideoKind) -> Option<St
     }
     if codec == VideoCodec::Av1 {
         line.push_str(
-            "Browsers and Element Call cannot decode AV1 in an encrypted call; it works \
-             between Twicecat apps and in calls that are not encrypted.",
+            "AV1 is sent only in calls that are not encrypted. Nobody can watch it in an \
+             encrypted call, so the automatic codec is sent there instead.",
         );
     }
     (!line.is_empty()).then_some(line)

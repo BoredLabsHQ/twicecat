@@ -455,7 +455,7 @@ impl Engine {
 
     /// How `kind` at `quality` is sent: the encoder the settings and this
     /// machine give (or `backend`), and what the settings ask, with what the
-    /// encoder could not do.
+    /// encoder could not do. In an encrypted call AV1 is never sent.
     async fn plan_video(
         &mut self,
         kind: VideoKind,
@@ -470,12 +470,14 @@ impl Engine {
                 self.video_encoders().await.choose(choice)
             }
         };
+        let encrypted = self.call.as_ref().is_some_and(|c| c.encrypted);
         crate::call::tuned(
             backend,
             kind,
             quality,
             settings.tuning(kind),
             settings.codec,
+            encrypted,
         )
     }
 

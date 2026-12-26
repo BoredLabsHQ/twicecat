@@ -140,9 +140,9 @@ pub enum VideoCodecChoice {
     /// H.264: every browser decodes it, also in encrypted calls.
     #[default]
     H264,
-    /// AV1 where the encoder has it and every receiver can decode it:
-    /// Element Call cannot decrypt AV1, so in practice Twicecat-only and
-    /// unencrypted calls. H.264 otherwise.
+    /// AV1 where a hardware encoder has it, in calls that are not encrypted:
+    /// neither Element Call nor LiveKit's native client can decrypt AV1. What
+    /// the encoder does best otherwise.
     Av1WhenPossible,
 }
 
@@ -270,7 +270,9 @@ pub struct VideoTuning {
     pub bitrate_kbps: Option<u32>,
     /// The codec; automatic is what the encoder does best (H.264 on a
     /// hardware encoder, VP8 in software), or AV1 where
-    /// [`VideoSettings::codec`] asks for it.
+    /// [`VideoSettings::codec`] asks for it. AV1 is never sent in an
+    /// encrypted call: the automatic codec is, and
+    /// [`CoreEvent::VideoSending`](super::CoreEvent::VideoSending) says so.
     pub codec: Option<VideoCodec>,
     /// The encoder, for this kind only; the one in [`VideoSettings::encoder`]
     /// when `None`.

@@ -458,7 +458,7 @@ impl fmt::Display for GeneralCodecOption {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self.0 {
             VideoCodecChoice::H264 => "H.264 (every browser and app decodes it)",
-            VideoCodecChoice::Av1WhenPossible => "AV1 where the encoder has it",
+            VideoCodecChoice::Av1WhenPossible => "AV1 where possible (not in encrypted calls)",
         })
     }
 }
