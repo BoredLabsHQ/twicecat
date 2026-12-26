@@ -17,7 +17,7 @@ yuvutils-rs = "=0.8.3"
 ash = "=0.38.0"
 # NVIDIA's CUDA, NVENC and NVDEC libraries, opened at run time (plan Q11):
 # the version already locked through ash.
-libloading = "=0.8.9"
+libloading = "=0.9.1"
 
 # Linux capture (plan Tasks 8 and 9, Q9-Q11): the ScreenCast and Camera
 # portals, our own PipeWire client for their streams and for the share's

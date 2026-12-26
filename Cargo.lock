@@ -8860,7 +8860,7 @@ version = "0.1.0"
 dependencies = [
  "ash",
  "ashpd",
- "libloading 0.8.9",
+ "libloading 0.9.1",
  "naga 31.0.1",
  "pipewire",
  "thiserror 2.0.24",
