@@ -1,0 +1,122 @@
+# Regenerates packaging/flatpak/cargo-sources.json on Dependabot pull requests
+# that change Cargo.lock, so `scripts/flatpak.sh check` in ci.yml passes
+# without a manual `scripts/flatpak.sh sources`.
+#
+# It pushes with the Dependabot secret DEPENDABOT_PUSH_TOKEN (a fine-grained
+# token with contents: write on this repository, or a GitHub App token), not
+# GITHUB_TOKEN: a push made with GITHUB_TOKEN starts no workflow runs, so CI
+# would never re-run on the new commit.
+#
+# The trigger is pull_request: a run Dependabot starts gets the Dependabot
+# secrets and a read-only GITHUB_TOKEN, which is all this needs. (GitHub blocks
+# pull_request_target by default in public repositories.) The workflow file
+# therefore comes from the pull request's merge ref. That is acceptable because
+# the secret is only there when Dependabot is the actor, and the jobs require
+# Dependabot as actor and author on a branch of this repository: someone else
+# who changes this file on a branch gets no Dependabot secrets.
+#
+# The work is split in two jobs so the push token never shares a runner with
+# third-party code:
+#
+#   regenerate  no secrets and a read-only GITHUB_TOKEN. Runs the head commit's
+#               scripts/flatpak.sh (which pip-installs packages and downloads
+#               a generator) and uploads cargo-sources.json, nothing else.
+#   push        holds DEPENDABOT_PUSH_TOKEN. Installs and runs nothing from the
+#               repository or the artifact: it copies that one file into a
+#               checkout of the same commit, commits and pushes. The push fails
+#               if the branch moved meanwhile. It is skipped when the file did
+#               not change.
+#
+# The artifact is untrusted data to `push`. `scripts/flatpak.sh check` in ci.yml
+# regenerates the file and flags a wrong one, but it installs the same pip
+# packages and its `checks` job is not a required status check on main, so it is
+# no guarantee: look at the regenerated diff before merging.
+#
+# Both jobs only run when Dependabot triggered them, on a Dependabot pull
+# request from a branch of this repository (never a fork).
+#
+# The actor is checked because the workflow's own push starts a `synchronize`
+# run as the token's owner, which gets no Dependabot secrets and would fail. A
+# human who pushes to (or reopens) a Dependabot pull request gets no run either:
+# if Cargo.lock changed, run `scripts/flatpak.sh sources` and push the result.
+name: Dependabot Flatpak sources
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths: [Cargo.lock]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-flatpak-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.actor == 'dependabot[bot]' }}
+
+jobs:
+  regenerate:
+    if: >-
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: scripts/flatpak.sh sources
+      - name: Did cargo-sources.json change?
+        id: diff
+        run: |
+          if git diff --quiet -- packaging/flatpak/cargo-sources.json; then
+              echo "cargo-sources.json already matches Cargo.lock"
+              echo "changed=false" >>"$GITHUB_OUTPUT"
+          else
+              echo "changed=true" >>"$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.diff.outputs.changed == 'true'
+        with:
+          name: flatpak-cargo-sources
+          path: packaging/flatpak/cargo-sources.json
+          if-no-files-found: error
+          retention-days: 1
+
+  push:
+    needs: regenerate
+    if: >-
+      needs.regenerate.outputs.changed == 'true' &&
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          token: ${{ secrets.DEPENDABOT_PUSH_TOKEN }}
+      # Outside the workspace, so nothing in the artifact can land in the
+      # checkout or in .git.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: flatpak-cargo-sources
+          path: ${{ runner.temp }}/flatpak-cargo-sources
+      - name: Commit and push
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          cp -- "$RUNNER_TEMP/flatpak-cargo-sources/cargo-sources.json" packaging/flatpak/cargo-sources.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "fix(deps): regenerate flatpak cargo sources" packaging/flatpak/cargo-sources.json
+          # The lease is a compare-and-swap: the push is rejected unless the
+          # branch is still at the commit the file was generated from (also if
+          # it was deleted). The new commit is that commit's child, so nothing
+          # is overwritten.
+          git push --force-with-lease="refs/heads/$HEAD_REF:$HEAD_SHA" origin "HEAD:refs/heads/$HEAD_REF"
