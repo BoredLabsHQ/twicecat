@@ -115,9 +115,8 @@ impl Available {
 /// What `backend` encodes through LiveKit today, by codec.
 ///
 /// - NVENC and VideoToolbox: H.264 at 4K30 and 1440p60 (level 3.1, see the
-///   module docs); NVENC also AV1 at 4K60 (the encoder spike), which
-///   livekit-client cannot decrypt, so in practice it is for calls between
-///   Twicecat clients and unencrypted ones.
+///   module docs); NVENC also AV1 at 4K60 (the encoder spike), in calls
+///   that are not encrypted only (see [`tuned`]).
 /// - Software: VP8 up to 1080p30, the path that is tested. VP9 (libvpx),
 ///   H.264 (OpenH264, where the libwebrtc build has it) and AV1 (libaom,
 ///   where it has it) are in libwebrtc's encoder factory and are offered at
@@ -290,12 +289,18 @@ fn fit_limits(limits: &[CodecLimits], mode: (u32, u32, u32)) -> (u32, u32, u32) 
 /// replaces them. Whatever the encoder cannot do is brought inside what it
 /// can, and said in the returned adjustments (never silently). `codec_choice`
 /// is the settings' general codec choice, used where the tuning names none.
+///
+/// An `encrypted` call never sends AV1, whoever asks: nobody can decrypt it.
+/// livekit-client says so itself, and LiveKit's native cryptor fails too
+/// (livekit 0.15.0, libaom: the data arrives and no frame decrypts, with and
+/// without simulcast, while VP8 and VP9 work; issue #25, draft 3).
 pub(crate) fn tuned(
     backend: EncoderBackend,
     kind: VideoKind,
     quality: VideoQuality,
     tuning: &VideoTuning,
     codec_choice: VideoCodecChoice,
+    encrypted: bool,
 ) -> (Sending, Vec<VideoAdjustment>) {
     let name = match kind {
         VideoKind::Camera => "camera",
@@ -315,6 +320,16 @@ pub(crate) fn tuned(
         _ => None,
     });
     let codec = match wanted {
+        Some(VideoCodec::Av1) if encrypted => {
+            if tuning.codec.is_some() {
+                notes.push(VideoAdjustment {
+                    setting: format!("{name}.codec"),
+                    asked: codec_words(VideoCodec::Av1).to_owned(),
+                    used: format!("{} (no AV1 in encrypted calls)", codec_words(base.codec)),
+                });
+            }
+            base.codec
+        }
         Some(c) if c == base.codec || limits.iter().any(|l| l.codec == c) => c,
         Some(c) => {
             // Only a codec the tuning asks for is worth a word: the general
@@ -691,7 +706,14 @@ mod tests {
         quality: VideoQuality,
         tuning: &VideoTuning,
     ) -> (Sending, Vec<VideoAdjustment>) {
-        tuned(backend, kind, quality, tuning, VideoCodecChoice::H264)
+        tuned(
+            backend,
+            kind,
+            quality,
+            tuning,
+            VideoCodecChoice::H264,
+            false,
+        )
     }
 
     fn says(notes: &[VideoAdjustment], setting: &str) -> bool {
@@ -857,6 +879,7 @@ mod tests {
                 VideoQuality::Auto,
                 &tuning(),
                 VideoCodecChoice::Av1WhenPossible,
+                false,
             )
         };
         let (nvenc, notes) = ask(EncoderBackend::Nvenc);
@@ -868,6 +891,47 @@ mod tests {
         let (toolbox, notes) = ask(EncoderBackend::VideoToolbox);
         assert_eq!(toolbox.codec, VideoCodec::H264, "no AV1 in VideoToolbox");
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn an_encrypted_call_never_sends_av1() {
+        let codec = |codec| VideoTuning {
+            codec: Some(codec),
+            ..tuning()
+        };
+        for (backend, default) in [
+            (EncoderBackend::Nvenc, VideoCodec::H264),
+            (EncoderBackend::VideoToolbox, VideoCodec::H264),
+            (EncoderBackend::Software, VideoCodec::Vp8),
+        ] {
+            for kind in [VideoKind::Camera, VideoKind::Screen] {
+                let ask = |tuning: &VideoTuning, choice, encrypted| {
+                    tuned(backend, kind, VideoQuality::Auto, tuning, choice, encrypted)
+                };
+                // The general choice: the default codec, exactly as if AV1
+                // had not been chosen, and not a word ("when possible").
+                let (sent, notes) = ask(&tuning(), VideoCodecChoice::Av1WhenPossible, true);
+                assert_eq!(sent, ask(&tuning(), VideoCodecChoice::H264, true).0);
+                assert_eq!(sent.codec, default);
+                assert!(notes.is_empty(), "{notes:?}");
+                // Asked for by name: the default codec, and said why.
+                let av1 = codec(VideoCodec::Av1);
+                let (sent, notes) = ask(&av1, VideoCodecChoice::H264, true);
+                assert_eq!(sent.codec, default);
+                let note = notes
+                    .iter()
+                    .find(|n| n.setting.ends_with(".codec"))
+                    .expect("the change is said");
+                assert_eq!(note.asked, "AV1");
+                assert!(note.used.contains("encrypted"), "{note:?}");
+                // The other codecs are left alone.
+                let vp9 = codec(VideoCodec::Vp9);
+                assert_eq!(
+                    ask(&vp9, VideoCodecChoice::H264, true),
+                    ask(&vp9, VideoCodecChoice::H264, false)
+                );
+            }
+        }
     }
 
     #[test]
