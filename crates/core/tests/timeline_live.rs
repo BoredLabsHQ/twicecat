@@ -9,9 +9,9 @@ mod common;
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::unique_room_name;
 use common::wait_for_room;
 use common::{TestEnv, create_room, expect_event, raw_login, send_text, start_core};
-use common::{set_display_name, unique_room_name};
 use twicecat_core::CoreHandle;
 use twicecat_core::api::{
     Command, CoreEvent, ListDiff, PaginationState, Password, RoomId, SyncState, TimelineItem,
@@ -232,6 +232,13 @@ async fn pair() -> Pair {
 }
 
 /// Like [`pair`], with the room not open yet.
+///
+/// No test of this file may change a display name: Synapse copies a new name
+/// into the member event of every room of the user, in the background, one room
+/// after the other. The tests run in parallel with the same users, so the event
+/// lands in another test's room at any moment. After that test's message it
+/// becomes the newest event there, which the read receipt and the fully-read
+/// marker then point to instead of the message (issue #77).
 async fn logged_in_pair() -> Pair {
     let env = TestEnv::load();
     let alice_raw = raw_login(1).await;
@@ -242,7 +249,6 @@ async fn logged_in_pair() -> Pair {
         .join_room_by_id(&room_id)
         .await
         .expect("carol joins");
-    set_display_name(&carol_raw, &format!("carol-{}", &name[name.len() - 8..])).await;
     let room = room_id.to_string();
 
     let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
@@ -305,9 +311,20 @@ async fn a_read_receipt_reaches_the_sender() {
         }) == Some(true)
     };
     if !try_apply_until(&mut p.alice, &p.room, &mut p.alice_items, read_by_carol).await {
-        // Tell a receipt that was never sent from one alice's sync lost.
+        // Tell a receipt that was never sent from one alice's sync lost, and
+        // from one that a newer event of carol's replaced: the SDK takes her
+        // own event as read by her.
         let on_server = read_receipt_on_server(&p.alice_raw, &p.room_id, &carol_id).await;
+        let on_later_item = p
+            .alice_items
+            .iter()
+            .rev()
+            .take_while(|i| !matches!(i.kind, TimelineItemKind::Message { .. }))
+            .any(|i| i.read_by.iter().any(|u| u.as_str() == carol_id));
         let cause = match on_server {
+            Some(_) if on_later_item => {
+                "alice has carol on a later item, so carol has a newer event in the room"
+            }
             Some(event) if event == read_me => {
                 "the server has it on the message, so alice's sync did not deliver it"
             }
@@ -325,7 +342,7 @@ async fn a_read_receipt_reaches_the_sender() {
 /// connection only for the events of that response's timeline
 /// (`get_receipts_extension_response` in its
 /// `handlers/sliding_sync/extensions.py`), so a receipt sent before the room
-/// is in alice's sync can be lost for good (issue #77). Carol types until
+/// is in alice's sync can be lost for good. Carol types until
 /// alice hears it; each try ends with a false, as in
 /// `typing_notices_reach_the_other_user`, because the server tells a change
 /// only. Alice's timeline diffs meanwhile are applied, so her list stays the
@@ -454,9 +471,16 @@ async fn the_read_marker_moves_although_another_room_opens_at_once() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     };
-    tokio::time::timeout(common::DEFAULT_TIMEOUT, moved)
+    if tokio::time::timeout(common::DEFAULT_TIMEOUT, moved)
         .await
-        .expect("the fully-read marker never reached the last message");
+        .is_err()
+    {
+        let cause = match fully_read(&p.alice_raw, &p.room_id).await {
+            Some(_) => "the server has it on another event, so the message is not the newest one",
+            None => "the server has none, so it was not sent",
+        };
+        panic!("the fully-read marker never reached the last message: {cause}");
+    }
     let _ = &p.carol_items;
     p.finish().await;
 }
