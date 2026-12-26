@@ -4047,7 +4047,7 @@ See the plan's "Human checkpoint"; items move here as tasks finish. Already open
 - **Speaking and muted marks for voice rooms this device is not in** (Q13): the membership state does not carry them.
 - **Checks not run in this branch's steps:** `cargo deny check`, the `--all-features` clippy, and the local-homeserver tests of Steps 5 to 13 that have none; the human items above.
 
-## Dependabot (plan docs/plans/dependabot.md; branch feat/dependabot; Step: ci.dependabot; review fixes: plan docs/plans/dependabot-review.md, branch ci/dependabot-single-pr, Step: ci.dependabot-groups)
+## Dependabot (plan docs/plans/dependabot.md; branch feat/dependabot; Step: ci.dependabot; review fixes: branch ci/dependabot-single-pr, Step: ci.dependabot-groups)
 - **Added:** `.github/dependabot.yml` (version 2). Ecosystems: `cargo` (root workspace and `Cargo.lock`), `github-actions` (`/` and `/.github/actions/setup-build`), `docker` (`/dev/ubuntu-24.04`, `/dev/ubuntu-24.04-aarch64-cross`) and `docker-compose` (`/`). Every entry: weekly on Monday, 5 open pull requests, 7-day cooldown, `fix(deps)` subjects. No other file changed. (The grouping and the Flatpak step have since changed: see D2 and D3.)
 - **Decisions:**
   - D1: prefix `fix` with scope (`fix(deps): ...`), because `check-commits.sh` accepts only feat/fix/docs; no exemption for the bot.
