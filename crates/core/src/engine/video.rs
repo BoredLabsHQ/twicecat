@@ -418,9 +418,9 @@ impl Engine {
             .await;
     }
 
-    /// How `kind` at `quality` is sent, and which settings the encoder could
-    /// not follow. The encoder is `backend`, else the one the settings and this
-    /// machine give.
+    /// How `kind` at `quality` is sent, and which settings the encoder or an
+    /// encrypted call could not follow. The encoder is `backend`, else the one
+    /// the settings and this machine give.
     async fn plan_video(
         &mut self,
         kind: VideoKind,
@@ -435,12 +435,14 @@ impl Engine {
                 self.video_encoders().await.choose(choice)
             }
         };
+        let encrypted = self.call.as_ref().is_some_and(|c| c.encrypted);
         crate::call::tuned(
             backend,
             kind,
             quality,
             settings.tuning(kind),
             settings.codec,
+            encrypted,
         )
     }
 
