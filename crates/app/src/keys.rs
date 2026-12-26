@@ -550,7 +550,8 @@ impl App {
             return Task::none();
         }
         if spent && shortcut == Shortcut::Escape && captured {
-            // The composer's binding used this Esc already.
+            // The composer's binding or a message text selection used this Esc
+            // already.
             return Task::none();
         }
         match shortcut {

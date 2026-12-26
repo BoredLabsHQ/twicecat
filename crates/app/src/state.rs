@@ -322,6 +322,10 @@ pub enum Message {
     TimelineScrolled(scrollable::Viewport),
     /// The user clicked a link, pill or spoiler in a message.
     LinkClicked(LinkTarget),
+    /// A message text block used an Esc (it cleared its selection or closed
+    /// its right-click menu), so the Esc shortcut that follows for the same
+    /// key press must not also close a dialog, panel or the switcher.
+    EscapeSpent,
     /// The user confirmed opening the link in the confirmation bar.
     LinkConfirmed,
     /// The user closed the link bar.
@@ -1452,6 +1456,10 @@ impl App {
                 self.on_timeline_scrolled(viewport.absolute_offset().y, bounds.height, bounds.width)
             }
             Message::LinkClicked(target) => self.link_clicked(target),
+            Message::EscapeSpent => {
+                self.escape_spent = true;
+                Task::none()
+            }
             Message::LinkConfirmed => match self.link_bar.take() {
                 Some(LinkBar::Confirm(url)) => open_link_task(url),
                 other => {
@@ -2661,6 +2669,12 @@ impl App {
                 Task::none()
             }
             ComposerKey::Escape => {
+                // A message text block that used this Esc already says so
+                // first: the composer leaves its reply, edit and list alone,
+                // and keeps the flag for the shortcut that follows.
+                if self.escape_spent {
+                    return Task::none();
+                }
                 self.escape_spent = self.composer_has_escape_work();
                 let was_edit = matches!(self.composer.mode, composer::Mode::Edit(_));
                 self.composer.escape();
@@ -6423,6 +6437,53 @@ mod tests {
             assert_eq!(app.update(Message::LinkConfirmed).units(), 0, "{url}");
             let _ = app.update(Message::LinkDismissed);
         }
+    }
+
+    #[test]
+    fn an_esc_that_a_message_text_block_used_closes_no_layer() {
+        let esc = Message::Shortcut {
+            shortcut: crate::keys::Shortcut::Escape,
+            captured: true,
+        };
+        let (mut app, _rx) = main_app();
+        let _ = app.open_switcher();
+        assert!(app.switcher.open);
+        // The block cleared its selection (or closed its menu) first.
+        let _ = app.update(Message::EscapeSpent);
+        let _ = app.update(esc.clone());
+        assert!(app.switcher.open, "the Esc was already used");
+        // The flag is used once: the next Esc closes the switcher.
+        let _ = app.update(esc);
+        assert!(!app.switcher.open);
+    }
+
+    #[test]
+    fn an_esc_that_a_message_text_block_used_keeps_the_composers_reply() {
+        let esc = Message::Shortcut {
+            shortcut: crate::keys::Shortcut::Escape,
+            captured: true,
+        };
+        let (mut app, _rx) = main_app();
+        let _ = app.update(Message::RoomPanel(
+            crate::room_panel::RoomPanelMessage::Open(crate::room_panel::RoomPanelTab::Members),
+        ));
+        assert!(app.pane_layout().room_panel);
+        app.composer.mode = composer::Mode::Reply("item".into());
+        // One key press: the text block clears its selection, the focused
+        // composer reports the same Esc, then the shortcut arrives captured.
+        let _ = app.update(Message::EscapeSpent);
+        let _ = app.update(Message::ComposerKey(composer::ComposerKey::Escape));
+        let _ = app.update(esc.clone());
+        assert_eq!(app.composer.mode, composer::Mode::Reply("item".into()));
+        assert!(app.pane_layout().room_panel, "the Esc was already used");
+        // The flag is used once: the next Esc cancels the reply as usual.
+        let _ = app.update(Message::ComposerKey(composer::ComposerKey::Escape));
+        let _ = app.update(esc.clone());
+        assert_eq!(app.composer.mode, composer::Mode::Normal);
+        assert!(app.pane_layout().room_panel);
+        // And the one after that closes the panel.
+        let _ = app.update(esc);
+        assert!(!app.pane_layout().room_panel);
     }
 
     #[test]

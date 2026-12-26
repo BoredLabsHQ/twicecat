@@ -34,7 +34,7 @@ use crate::media::{
     BOX_MAX_W, MediaModel, Thumb, card_name, has_caption, kind_label, media_box, size_label,
     type_label,
 };
-use crate::rich_text::{Ctx, Revealed, blocks_view};
+use crate::rich_text::{Ctx, Revealed, blocks_view, plain_view};
 use crate::state::Message;
 use crate::text_safety::{
     MAX_BODY_CHARS, MAX_NAME_CHARS, has_visible_char, multi_line_capped, name_or_placeholder,
@@ -748,12 +748,7 @@ fn body_widget<'a>(
             Some(name) => format!("* {name} {}", body_text(body)),
             None => body_text(body),
         };
-        let plain = text(shown).width(Fill);
-        return if dim {
-            plain.style(muted).into()
-        } else {
-            plain.into()
-        };
+        return plain_view(shown, dim);
     }
     let ctx = Ctx {
         own_user: env.own_user,
