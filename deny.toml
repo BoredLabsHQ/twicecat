@@ -3,32 +3,16 @@
 ignore = [
     { id = "RUSTSEC-2024-0436", reason = "paste unmaintained, transitive via iced/wgpu" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained, transitive via iced text stack" },
-    { id = "RUSTSEC-2026-0319", reason = "anymap2 unmaintained, transitive via matrix-sdk 0.19.1; no fix without changing the pin" },
-    # zip 0.6.6 comes only from webrtc-sys-build 0.3.19 (the newest, zip ^0.6),
-    # used by its download_webrtc(), which extracts LiveKit's archive. Our builds
-    # never run it: LK_CUSTOM_WEBRTC points at scripts/fetch-libwebrtc.sh's
-    # verified copy, and CI's scripts/check-no-webrtc-download.sh fails if it ran.
-    { id = "RUSTSEC-2026-0367", reason = "zip 0.6.6 SUID bits on extract; only webrtc-sys-build's download path, never run (LK_CUSTOM_WEBRTC)" },
-    { id = "RUSTSEC-2026-0368", reason = "zip 0.6.6 symlink targets on extract; only webrtc-sys-build's download path, never run (LK_CUSTOM_WEBRTC)" },
-    { id = "RUSTSEC-2026-0369", reason = "zip 0.6.6 permissions through symlinks; only webrtc-sys-build's download path, never run (LK_CUSTOM_WEBRTC)" },
-    { id = "RUSTSEC-2026-0429", reason = "zip 0.6.6 abort on a large symlink entry in extract; only webrtc-sys-build's download path, never run (LK_CUSTOM_WEBRTC)" },
-    { id = "RUSTSEC-2026-0545", reason = "zip 0.6.6 AES entries returned without an authentication check; only webrtc-sys-build's download path, never run (LK_CUSTOM_WEBRTC)" },
-    { id = "RUSTSEC-2026-0548", reason = "zip 0.6.6 ZipStreamReader local-header names; only webrtc-sys-build's download path, never run (LK_CUSTOM_WEBRTC)" },
-    # chrono 0.4.45 is flagged unmaintained. It is a direct dependency of
+    # chrono (0.4.46) is flagged unmaintained. It is a direct dependency of
     # crates/app and comes in through livekit, matrix-sdk, matrix-sdk-ui and
     # oauth2; no replacement is available without changing those pins.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; used by crates/app and transitive via pinned livekit/matrix-sdk; no fix without changing the pins" },
     # zbus 5's helper crates, folded into zbus 6. zbus 5 comes from the pinned
-    # iced 0.14.0 (mundy), ashpd 0.13.13 and keyring 4.2.0, plus tray-icon and
-    # notify-rust; none of them is on zbus 6 yet.
-    { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained (merged into zbus 6), transitive via zbus 5 from pinned iced/ashpd/keyring" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained (merged into zbus 6), transitive via zbus 5 from pinned iced/ashpd/keyring" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained (merged into zbus 6), transitive via zbus 5 from pinned iced/ashpd/keyring" },
-    # libsqlite3-sys 0.38.2 bundles SQLite < 3.54.0. The fix (0.39) needs rusqlite
-    # 0.41, and matrix-sdk-sqlite 0.19.1 (the newest matrix-sdk) requires rusqlite
-    # 0.40; only one libsqlite3-sys can link. The attack needs a crafted database
-    # and -wal pair in our own store directory. Drop this when matrix-sdk moves on.
-    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.38.2 (SQLite < 3.54.0) via pinned matrix-sdk 0.19.1 -> rusqlite 0.40; no compatible fix; needs crafted local db+wal files" },
+    # iced 0.14.0 (mundy), keyring 4.2.0 and tray-icon (ksni); none of them is on
+    # zbus 6 yet (ashpd and notify-rust are).
+    { id = "RUSTSEC-2026-0370", reason = "zvariant unmaintained (merged into zbus 6), transitive via zbus 5 from pinned iced/keyring" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names unmaintained (merged into zbus 6), transitive via zbus 5 from pinned iced/keyring" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive unmaintained (merged into zbus 6), transitive via zbus 5 from pinned iced/keyring" },
 ]
 
 [bans]

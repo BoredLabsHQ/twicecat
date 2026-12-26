@@ -67,13 +67,17 @@ pub(crate) fn backoff_delay(attempt: u32, jitter_unit: f64) -> Duration {
 
 /// Stops the sync service for the time an identity operation creates new
 /// private cross-signing keys. The sync service sends the SDK's `/keys/query`
-/// requests (matrix-sdk-0.19.1 `sliding_sync/mod.rs:633`, `send_outgoing_requests`
+/// requests (matrix-sdk-0.21.0 `sliding_sync/mod.rs:645`, `send_outgoing_requests`
 /// next to every sync request), and a response with the old identity that is
 /// processed after the new private keys exist makes the SDK drop them for good
-/// (matrix-sdk-crypto-0.19.1 `identities/manager.rs:462-470`,
-/// `olm/signing/mod.rs:351`). `SyncService::stop` returns only when both sync
-/// tasks have ended (matrix-sdk-ui-0.19.1 `sync_service.rs:657-668`,
-/// `SyncTaskSupervisor::shutdown`), so no query is in flight afterwards.
+/// (matrix-sdk-crypto-0.21.0 `identities/manager.rs:519`,
+/// `olm/signing/mod.rs:359`). `SyncService::stop` returns only when both sync
+/// tasks have ended (matrix-sdk-ui-0.21.0 `sync_service.rs:462-482`,
+/// `SyncTaskSupervisor::shutdown`). One query can still be in flight then: since
+/// 0.20 the SDK also sends its requests at the end of handling a response, in a
+/// task that a stop does not wait for (`sliding_sync/mod.rs:719`), and it has no
+/// public way to wait for it. A reset that loses that race reports an error
+/// (`security::reset_complete`) and can be repeated.
 pub(crate) struct SyncPause<P = SdkTarget> {
     target: Arc<P>,
     /// Held while paused; the supervisor's `restart` waits for it, so a
@@ -125,7 +129,7 @@ impl SdkTarget {
 
 impl PauseTarget for SdkTarget {
     fn is_running(&self) -> bool {
-        // The states `SyncService::stop` acts on (sync_service.rs:657-668).
+        // The states `SyncService::stop` acts on (sync_service.rs:675-685).
         matches!(self.service.state().get(), State::Running | State::Offline)
     }
 

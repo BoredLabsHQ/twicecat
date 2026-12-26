@@ -132,13 +132,13 @@ modules:
         dest: downloads
       - type: file
         only-arches: [x86_64]
-        url: https://github.com/livekit/rust-sdks/releases/download/webrtc-89d790b/webrtc-linux-x64-release.zip
-        sha256: b167adad5291cea0e4d66a0454d9d52d2ad714e6b0ed70f4410317d3ebde70c5
+        url: https://github.com/livekit/rust-sdks/releases/download/webrtc-a6e4448/webrtc-linux-x64-release.zip
+        sha256: f132b5744dc5b3d0a4a5cf5e06b8331a0a71fc955e73901cacb9f0ca027031fa
         dest: downloads
       - type: file
         only-arches: [aarch64]
-        url: https://github.com/livekit/rust-sdks/releases/download/webrtc-89d790b/webrtc-linux-arm64-release.zip
-        sha256: f716b10eade18dd11b03b9f93b50cee2ca2eec73b975a63f2ae9ea2a35706420
+        url: https://github.com/livekit/rust-sdks/releases/download/webrtc-a6e4448/webrtc-linux-arm64-release.zip
+        sha256: a64d2f14e125e51ceb7a855527401df0d3fce21772c67e2aef95afff0caebdf3
         dest: downloads
       - type: file
         only-arches: [x86_64]
