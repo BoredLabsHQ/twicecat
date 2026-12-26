@@ -9,3 +9,6 @@ Task 2: started
   backup: refs/backup/matrix2-rtc-review/task-2
 Task 2: complete (a73195c..72b877f, gate ok, review PASS)
   notes: calls group passed on a fresh stack with the variable unset (implementer run, all 10 binaries, call_ringing 15/15); suggestions: re-wrap one doc line in call/mod.rs, PROGRESS.md says one test needs the second call service where three are guarded
+Task 3: started
+  backup: refs/backup/matrix2-rtc-review/task-3
+  D3 issue: #115
