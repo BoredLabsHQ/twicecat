@@ -27,7 +27,7 @@ pub(crate) const MAX_CONCURRENT_FETCHES: usize = 4;
 /// flood of commands cannot pile up tasks.
 pub(crate) const MAX_PENDING_FETCHES: usize = 128;
 /// Deadline of one thumbnail fetch. The SDK download has no timeout of its
-/// own (matrix-sdk 0.19.1 media.rs:818 sets `Duration::MAX`).
+/// own (matrix-sdk 0.21.0 media.rs:990 sets `Duration::MAX`).
 pub(crate) const THUMBNAIL_DEADLINE: Duration = Duration::from_secs(30);
 /// Deadline of one full-file fetch.
 pub(crate) const FULL_DEADLINE: Duration = Duration::from_secs(600);
@@ -228,9 +228,15 @@ pub(crate) struct SdkContentFetcher(pub(crate) Client);
 impl ContentFetcher for SdkContentFetcher {
     async fn fetch(&self, request: &MediaRequestParameters, cap: u64) -> Result<Vec<u8>, ()> {
         // The SDK's error text is dropped: it can quote server data.
-        crate::media_fetch::with_cap(cap, self.0.media().get_media_content(request, true))
-            .await
-            .map_err(|_| ())
+        crate::media_fetch::with_cap(
+            cap,
+            self.0
+                .media()
+                .get_media_content(request, true)
+                .into_future(),
+        )
+        .await
+        .map_err(|_| ())
     }
 }
 

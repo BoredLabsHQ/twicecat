@@ -26,14 +26,14 @@ libloading = "=0.8.9"
 # Not ashpd's `pipewire` feature: it pulls pipewire 0.9, which cannot link
 # beside the 0.10 that twicecat-audio uses (both claim `links =
 # "pipewire-0.3"`). We open the portal's PipeWire remote ourselves.
-ashpd = { version = "=0.13.13", default-features = false, features = ["tokio", "screencast", "camera"] }
+ashpd = { version = "=0.14.3", default-features = false, features = ["tokio", "screencast", "camera"] }
 # The version and feature twicecat-audio already uses.
 pipewire = { version = "=0.10.1", features = ["v0_3_53"] }
 # Already locked (through winit) with these features.
 x11rb = { version = "=0.14.0", features = ["shm", "randr"] }
 # Cameras' Motion-JPEG (plan Task 9, Q10/Q11): pure Rust, the version
 # already locked (through image).
-zune-jpeg = "=0.5.15"
+zune-jpeg = "=0.5.19"
 
 [dev-dependencies]
 # The capture tests wait on the portal state machine (a fake portal); the

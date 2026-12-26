@@ -120,7 +120,7 @@ pub(crate) async fn open(
     let timeline = room
         .timeline_builder()
         .with_focus(TimelineFocus::Thread {
-            root_event_id: root.clone(),
+            thread_id: root.clone(),
         })
         .with_internal_id_prefix(prefix.clone())
         .event_filter(crate::timeline::event_filter)

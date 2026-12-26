@@ -27,7 +27,7 @@ pub(crate) const MAX_CONCURRENT_FETCHES: usize = 4;
 /// list cannot stall the command loop.
 pub(crate) const MAX_IDS_PER_COMMAND: usize = 256;
 /// Client-side deadline for one fetch. The SDK's media download has no timeout
-/// of its own (matrix-sdk 0.19.1 media.rs:818 sets `Duration::MAX`).
+/// of its own (matrix-sdk 0.21.0 media.rs:990 sets `Duration::MAX`).
 pub(crate) const FETCH_DEADLINE: Duration = Duration::from_secs(20);
 /// Most IDs remembered as in flight or answered; the set is cleared when full.
 pub(crate) const MAX_SEEN: usize = 4096;
@@ -39,7 +39,7 @@ pub(crate) const MAX_ID_LEN: usize = 255;
 ///
 /// Server names `localhost`-suffixed (`*.localhost`, any case) are refused: the
 /// SDK serves `mxc://send-queue.localhost/<txn>` from the local media store
-/// (matrix-sdk 0.19.1 media.rs:63, `is_local_uri` :792), i.e. the user's own
+/// (matrix-sdk 0.21.0 media.rs, `is_local_uri` :753), i.e. the user's own
 /// pending uploads. The bare name `localhost` (a local homeserver) stays valid.
 pub(crate) fn parse_avatar_id(id: &AvatarId) -> Option<OwnedMxcUri> {
     let raw = id.as_str();
@@ -97,7 +97,10 @@ impl Fetcher for SdkFetcher {
         // end: the capped fetcher of the client stops at the limit.
         crate::media_fetch::with_cap(
             u64::try_from(MAX_AVATAR_BYTES).unwrap_or(u64::MAX),
-            self.0.media().get_media_content(&request, true),
+            self.0
+                .media()
+                .get_media_content(&request, true)
+                .into_future(),
         )
         .await
         .map_err(|_| ())

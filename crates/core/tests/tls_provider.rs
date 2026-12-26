@@ -34,6 +34,9 @@ async fn starting_the_core_installs_a_tls_provider() {
     );
     assert!(CryptoProvider::get_default().is_some());
     // What tokio-tungstenite does for a `wss://` URL; it panicked before.
+    // rustls 0.23.49 deprecates this builder, but it is the process default that
+    // is under test: `builder_with_provider` would not read it.
+    #[allow(deprecated)]
     let _ = rustls::ClientConfig::builder();
     core.commands.send(Command::Shutdown).await.unwrap();
 }

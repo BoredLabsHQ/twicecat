@@ -171,7 +171,7 @@ impl Portal for DesktopPortal {
         self.0
             .available_cursor_modes()
             .await
-            .is_ok_and(|modes| modes.contains(CursorMode::Embedded))
+            .is_ok_and(|modes| modes.contains(CursorMode::EMBEDDED))
     }
 
     async fn create_session(&self) -> Result<Self::Session, CaptureError> {
@@ -186,17 +186,17 @@ impl Portal for DesktopPortal {
         session: &Self::Session,
         selection: Selection,
     ) -> Result<(), CaptureError> {
-        let mut types: ashpd::enumflags2::BitFlags<SourceType> = SourceType::Monitor.into();
+        let mut types = SourceType::MONITOR;
         if selection.windows {
-            types |= SourceType::Window;
+            types |= SourceType::WINDOW;
         }
         let options = SelectSourcesOptions::default()
             .set_sources(types)
             .set_multiple(false)
             .set_cursor_mode(if selection.embed_cursor {
-                CursorMode::Embedded
+                CursorMode::EMBEDDED
             } else {
-                CursorMode::Hidden
+                CursorMode::HIDDEN
             })
             .set_persist_mode(if selection.persist {
                 PersistMode::ExplicitlyRevoked
