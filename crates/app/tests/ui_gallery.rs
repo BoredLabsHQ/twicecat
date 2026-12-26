@@ -375,6 +375,8 @@ fn the_fixture_reaches_every_screen_it_names() {
         "settings-video-advanced",
         "settings-video-advanced-call",
         "settings-keyboard",
+        "settings-keyboard-waiting",
+        "settings-keyboard-swap",
         "settings-sessions",
         "settings-about",
         "sessions",
@@ -768,7 +770,7 @@ fn write_the_gallery() {
         let mut files = Vec::new();
         for variant in variants(false) {
             apply(&mut app, variant);
-            let mut settings = app.ui_settings;
+            let mut settings = app.ui_settings.clone();
             settings.spaces_rail = choice;
             app.set_ui_settings(settings);
             let renderer = renderer();
@@ -2628,7 +2630,7 @@ fn a_right_click_on_the_free_space_of_the_sectioned_list_asks_for_its_card_only_
     let size = Size::new(1280.0, 1500.0);
     let mut app = build("space-sections-collapsed");
     // The points below are the list's with the 72 px rail beside it.
-    let mut settings = app.ui_settings;
+    let mut settings = app.ui_settings.clone();
     settings.spaces_rail = SpacesRailChoice::Collapsed;
     app.set_ui_settings(settings);
     let mut laid = Laid::new(&app, &renderer, size);
@@ -4061,7 +4063,7 @@ mod audio {
             );
         }
         let mut simple = page_app("settings-audio-devices");
-        let mut settings = simple.ui_settings;
+        let mut settings = simple.ui_settings.clone();
         settings.advanced_settings = false;
         simple.set_ui_settings(settings);
         let off: Vec<String> = senders(&simple, &renderer, WIDE)
@@ -4580,7 +4582,7 @@ mod settings_pages {
     use super::*;
 
     /// Every page at the simple level, then at the advanced one.
-    const PAGE_SCENARIOS: [(&str, SettingsPage); 24] = [
+    const PAGE_SCENARIOS: [(&str, SettingsPage); 26] = [
         ("settings", SettingsPage::Profile),
         ("settings-appearance", SettingsPage::Appearance),
         ("settings-notifications", SettingsPage::Notifications),
@@ -4614,6 +4616,8 @@ mod settings_pages {
             "settings-appearance-sidebar-other",
             SettingsPage::Appearance,
         ),
+        ("settings-keyboard-waiting", SettingsPage::Keyboard),
+        ("settings-keyboard-swap", SettingsPage::Keyboard),
     ];
 
     /// A scenario with the switch on.
@@ -4737,7 +4741,7 @@ mod settings_pages {
         for choice in [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark] {
             let mut app = page_app("settings-appearance");
             app.window_width = NARROW.width;
-            let mut settings = app.ui_settings;
+            let mut settings = app.ui_settings.clone();
             settings.theme = choice;
             app.set_ui_settings(settings);
             let shown = appearance_texts(&app);
@@ -4947,7 +4951,7 @@ mod settings_pages {
         // Faint has one look, dark: no radios either.
         let renderer = renderer();
         let mut faint = page_app("settings-appearance-themes");
-        let mut settings = faint.ui_settings;
+        let mut settings = faint.ui_settings.clone();
         settings.theme_name = ThemeName::try_from("Faint").ok();
         faint.set_ui_settings(settings);
         assert!(!faint.selected_is_paired());
@@ -9034,7 +9038,7 @@ mod rail_reorder_drag {
         let build = || {
             let mut app = fixture::rail_reorder_app();
             app.window_width = 1280.0;
-            let mut settings = app.ui_settings;
+            let mut settings = app.ui_settings.clone();
             settings.spaces_rail = choice;
             app.set_ui_settings(settings);
             assert_eq!(
@@ -9582,7 +9586,7 @@ mod wide_rail {
     fn app_with(choice: SpacesRailChoice, width: f32) -> App {
         let mut app = fixture::main_room();
         app.window_width = width;
-        let mut settings = app.ui_settings;
+        let mut settings = app.ui_settings.clone();
         settings.spaces_rail = choice;
         app.set_ui_settings(settings);
         app

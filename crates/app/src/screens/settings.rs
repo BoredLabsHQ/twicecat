@@ -21,19 +21,21 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Column, checkbox, column, container, pick_list, radio, row, scrollable, space, stack, text,
-    text_input,
+    Column, button, checkbox, column, container, pick_list, radio, row, scrollable, space, stack,
+    text, text_input,
 };
 use iced::{Element, Fill, Length};
 use twicecat_core::api::{ThemeChoice, UpdateCheckChoice, UpdateMechanism};
 
 use crate::audio_settings::{AudioMessage, AudioPage};
+use crate::keys::Shortcut;
 use crate::screens::{audio_settings, video_settings};
 use crate::settings::{
-    DEFAULT_TEXT_SCALE, DRAG_AND_DROP_NOTE, DefaultChoice, DensityOption, INTER_ATTRIBUTION,
-    INTER_NOTICES, KEYWORD_INPUT_ID, MAX_TEXT_SCALE, MIN_TEXT_SCALE, NAME_INPUT_ID, RoomListOption,
-    SESSIONS_LINE, SettingsMessage, SettingsPage, ThemeOption, Zoom,
+    DEFAULT_TEXT_SCALE, DefaultChoice, DensityOption, INTER_ATTRIBUTION, INTER_NOTICES,
+    KEYWORD_INPUT_ID, MAX_TEXT_SCALE, MIN_TEXT_SCALE, NAME_INPUT_ID, RoomListOption, SESSIONS_LINE,
+    SettingsMessage, SettingsPage, ThemeOption, Zoom, drag_and_drop_note,
 };
+use crate::shortcut_settings::{self, ShortcutsMessage};
 use crate::state::{App, Message};
 use crate::ui::fonts;
 use crate::ui::kit::{self, Severity, banner, modal, muted, primary_button, secondary_button};
@@ -189,7 +191,7 @@ fn page_view(app: &App) -> Element<'_, Message> {
         SettingsPage::VoiceAudio => audio_settings::basics(app),
         SettingsPage::AudioDetail => audio_settings::detail(app),
         SettingsPage::Video => video_settings::page(app),
-        SettingsPage::Keyboard => keyboard_page(),
+        SettingsPage::Keyboard => keyboard_page(app),
         SettingsPage::Sessions => sessions_page(),
         SettingsPage::About => about_page(app),
     }
@@ -417,9 +419,9 @@ fn appearance_page(app: &App) -> Element<'_, Message> {
         parts.extend(loaded.shown(MAX_THEME_REPORT_LINES).into_iter().map(note));
     }
     parts.push(zoom.into());
-    parts.push(note(
-        "Ctrl+= and Ctrl+- change the text size, Ctrl+0 resets it.",
-    ));
+    if let Some(line) = app.keymap.zoom_note() {
+        parts.push(note(line));
+    }
     parts.push(kit::divider());
     parts.extend(sidebar_reset(app));
     if app.ui_settings.advanced_settings {
@@ -507,23 +509,135 @@ fn sidebar_reset(app: &App) -> Vec<Element<'_, Message>> {
     parts
 }
 
-fn keyboard_page<'a>() -> Element<'a, Message> {
-    let mut list = Column::new().spacing(tokens::XS);
-    for shortcut in crate::keys::SHORTCUTS {
-        list = list.push(
+fn shortcut_msg(message: ShortcutsMessage) -> Message {
+    Message::Shortcuts(message)
+}
+
+/// The Keyboard page: the shortcuts a user may change, each with its keys as
+/// a button that waits for new ones, **Reset** and **Clear**; then the keys
+/// that stay fixed, then **Reset all**.
+fn keyboard_page(app: &App) -> Element<'_, Message> {
+    let mut parts: Vec<Element<'_, Message>> = Vec::new();
+    if app.keymap_dropped > 0 {
+        parts.push(banner(Severity::Warning, shortcut_settings::DROPPED_NOTE));
+    }
+    parts.push(note(shortcut_settings::PAGE_HINT));
+    let mut changeable = Column::new().spacing(tokens::S);
+    let mut fixed = Column::new().spacing(tokens::XS);
+    for row in crate::keys::SHORTCUTS {
+        match row.bound {
+            Some((_, shortcut)) if shortcut.rebindable() => {
+                changeable = changeable.push(shortcut_row(app, row.action, shortcut));
+            }
+            bound => {
+                let keys = bound
+                    .and_then(|(_, shortcut)| app.keymap.effective(shortcut))
+                    .map_or_else(
+                        || row.keys.to_owned(),
+                        |chord| chord.label(app.keymap.platform()),
+                    );
+                fixed = fixed.push(
+                    row![
+                        words(row.action).width(Fill).style(muted),
+                        text(keys)
+                            .width(Length::Fixed(KEYS_WIDTH))
+                            .font(fonts::MONO)
+                            .style(muted),
+                    ]
+                    .spacing(tokens::S),
+                );
+            }
+        }
+    }
+    parts.push(changeable.into());
+    parts.push(words("Fixed keys").size(tokens::BODY_LARGE).into());
+    parts.push(note(
+        "These keys belong to text fields and lists, and cannot be changed.",
+    ));
+    parts.push(fixed.into());
+    let can_reset_all = !app.keymap.is_default() || app.keymap_dropped > 0;
+    parts.push(
+        row![secondary_button(
+            "Reset all",
+            can_reset_all.then(|| shortcut_msg(ShortcutsMessage::ResetAll)),
+        )]
+        .into(),
+    );
+    page_of("Keyboard", parts)
+}
+
+/// A shortcut the user may change: `[action, keys, Reset or Cancel, Clear]`
+/// and a slot under it. The keys are a button that waits for new ones; while
+/// it waits they are a highlighted box and Reset becomes Cancel.
+fn shortcut_row<'a>(app: &'a App, action: &'a str, shortcut: Shortcut) -> Element<'a, Message> {
+    let ui = &app.shortcuts_ui;
+    let platform = app.keymap.platform();
+    let waiting = ui.capturing == Some(shortcut);
+    let effective = app.keymap.effective(shortcut);
+    let keys: Element<'a, Message> = if waiting {
+        container(kit::focus_surface(
+            words(shortcut_settings::CAPTURING_WORDS),
+            true,
+        ))
+        .width(Length::Fixed(KEYS_WIDTH))
+        .into()
+    } else {
+        let label = effective.map_or_else(
+            || shortcut_settings::NO_KEYS.to_owned(),
+            |chord| chord.label(platform),
+        );
+        button(text(label).font(fonts::MONO).wrapping(WRAP))
+            .padding([tokens::S, tokens::M])
+            .width(Length::Fixed(KEYS_WIDTH))
+            .on_press(shortcut_msg(ShortcutsMessage::Change(shortcut)))
+            .style(kit::secondary_style)
+            .into()
+    };
+    let second = if waiting {
+        secondary_button(
+            "Cancel",
+            Some(shortcut_msg(ShortcutsMessage::CancelCapture)),
+        )
+    } else {
+        secondary_button(
+            "Reset",
+            app.keymap
+                .is_custom(shortcut)
+                .then(|| shortcut_msg(ShortcutsMessage::Reset(shortcut))),
+        )
+    };
+    let clear = secondary_button(
+        "Clear",
+        (effective.is_some() && !waiting).then(|| shortcut_msg(ShortcutsMessage::Clear(shortcut))),
+    );
+    let line = row![words(action).width(Fill), keys, second, clear]
+        .spacing(tokens::S)
+        .align_y(iced::Center);
+    let under: Element<'a, Message> = match ui.conflict {
+        Some(conflict) if conflict.shortcut == shortcut => column![
+            banner(
+                Severity::Warning,
+                format!(
+                    "{} is already used for \u{201c}{}\u{201d}. Swap their keys?",
+                    conflict.chord.label(platform),
+                    shortcut_settings::action_of(conflict.other),
+                ),
+            ),
             row![
-                text(shortcut.keys)
-                    .width(Length::Fixed(KEYS_WIDTH))
-                    .font(fonts::MONO),
-                words(shortcut.action).width(Fill),
+                primary_button("Swap", Some(shortcut_msg(ShortcutsMessage::Swap))),
+                secondary_button("Cancel", Some(shortcut_msg(ShortcutsMessage::CancelSwap))),
             ]
             .spacing(tokens::S),
-        );
-    }
-    page_of(
-        "Keyboard",
-        vec![list.into(), note("On macOS, Ctrl is Cmd.")],
-    )
+        ]
+        .spacing(tokens::XS)
+        .into(),
+        _ if waiting => match ui.note {
+            Some(why) => banner(Severity::Warning, why),
+            None => note(shortcut_settings::CAPTURING_HINT),
+        },
+        _ => space().into(),
+    };
+    column![line, under].spacing(tokens::XS).into()
 }
 
 fn sessions_page<'a>() -> Element<'a, Message> {
@@ -561,7 +675,7 @@ fn about_page(app: &App) -> Element<'_, Message> {
     ];
     parts.extend(updates);
     parts.extend([
-        note(DRAG_AND_DROP_NOTE),
+        note(drag_and_drop_note(&app.keymap)),
         words(INTER_ATTRIBUTION).size(tokens::BODY).into(),
         note(INTER_NOTICES),
     ]);
