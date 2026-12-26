@@ -14,3 +14,4 @@ Task 3: started
   D3 issue: #115
 Task 3: complete (ba61df4..0d94560, gate ok, review skipped (final-only))
   notes: the /tmp/claude grep still matches custom-theme and sidebar-customization evidence already on main
+Final review: VERDICT: PASS
