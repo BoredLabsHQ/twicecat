@@ -12,3 +12,5 @@ Task 2: complete (a73195c..72b877f, gate ok, review PASS)
 Task 3: started
   backup: refs/backup/matrix2-rtc-review/task-3
   D3 issue: #115
+Task 3: complete (ba61df4..0d94560, gate ok, review skipped (final-only))
+  notes: the /tmp/claude grep still matches custom-theme and sidebar-customization evidence already on main
