@@ -7,3 +7,5 @@ Task 1: complete (3443006..3a4e4b1, rebased, gate ok, review PASS)
   notes: Cargo.lock has three dependency edges neither side had (itertools 0.13 in prost-build/prost-derive, getrandom 0.3 in tempfile), to restore in Task 2; two stale deny.toml ignores (human item); SDK commit message says 0.20.0 while the lock is 0.20.1; watch the call_ringing timeouts; docs/accessibility.md page count (Task 3)
 Task 2: started
   backup: refs/backup/matrix2-rtc-review/task-2
+Task 2: complete (a73195c..72b877f, gate ok, review PASS)
+  notes: calls group passed on a fresh stack with the variable unset (implementer run, all 10 binaries, call_ringing 15/15); suggestions: re-wrap one doc line in call/mod.rs, PROGRESS.md says one test needs the second call service where three are guarded
