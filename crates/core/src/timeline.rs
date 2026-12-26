@@ -154,8 +154,8 @@ fn map_event(event: &EventTimelineItem, own: Option<&SdkUserId>) -> TimelineItem
                     highlighted: event.is_highlighted(),
                     reply_to: content.in_reply_to.as_ref().map(map_reply),
                     reactions: reaction_groups(
-                        content
-                            .reactions
+                        event
+                            .reactions()
                             .iter()
                             .map(|(key, senders)| (key.as_str(), senders.keys().map(|u| &**u))),
                         own,
@@ -261,7 +261,8 @@ pub(crate) fn map_shield(state: TimelineEventShieldState) -> Option<Shield> {
 /// Maps the SDK's guess at why a Megolm message could not be decrypted.
 pub(crate) fn map_utd_cause(cause: UtdCause) -> UtdReason {
     match cause {
-        UtdCause::Unknown => UtdReason::Unknown,
+        // `Malformed` is new in 0.20; before it these events were `Unknown`.
+        UtdCause::Unknown | UtdCause::Malformed => UtdReason::Unknown,
         UtdCause::SentBeforeWeJoined => UtdReason::SentBeforeWeJoined,
         UtdCause::VerificationViolation => UtdReason::VerificationViolation,
         UtdCause::UnsignedDevice => UtdReason::UnsignedDevice,

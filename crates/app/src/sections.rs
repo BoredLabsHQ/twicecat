@@ -1300,7 +1300,13 @@ mod tests {
             app.set_settings_store(Box::new(store.clone()));
             choose(&mut app, RoomSortChoice::Name, true);
             // What the disk store writes is the newest settings handed to it.
-            let newest = *store.saved.lock().expect("mutex").last().expect("a save");
+            let newest = store
+                .saved
+                .lock()
+                .expect("mutex")
+                .last()
+                .expect("a save")
+                .clone();
             paths.write_settings(&newest).expect("written");
 
             // The next start reads them back before the first frame.

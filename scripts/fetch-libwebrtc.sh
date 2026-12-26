@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Must match WEBRTC_TAG in the locked webrtc-sys-build (src/lib.rs).
-tag=webrtc-89d790b
+tag=webrtc-a6e4448
 sums=scripts/checksums/libwebrtc.sha256
 
 die() { echo "error: $*" >&2; exit 1; }

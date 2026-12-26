@@ -9,9 +9,40 @@ Room dialogs, and the Known limits of iced 0.14.
 
 ## Keyboard map
 
-One table, `SHORTCUTS` in `crates/app/src/keys.rs`, drives both the key
-handling and the list in Settings, so they cannot drift apart. Ctrl reads Cmd
-on macOS.
+One table, `SHORTCUTS` in `crates/app/src/keys.rs`, gives the default keys
+below. The keymap (`crates/app/src/keymap.rs`) is those defaults plus the
+user's changes, and it drives both the key handling and the list in Settings,
+so they cannot drift apart. Ctrl reads Cmd on macOS in the defaults.
+
+**Changing a shortcut.** Settings → Keyboard lists every shortcut with the
+keys it has now. Pressing those keys (a button) waits for new ones (Esc or
+**Cancel** stops waiting), **Reset**
+puts back the default and **Clear** leaves the shortcut with no keys; **Reset
+all** puts back every default. The change works at once and is saved on this
+device only (`settings.json`).
+
+- Only the chords can be changed: Ctrl+K, Ctrl+B, Alt+Up/Down,
+  Ctrl+Shift+Up/Down, Ctrl+U, Ctrl+,, the call chords and the text size
+  chords. Tab, Shift+Tab, Esc, the switcher's Up and Down, Enter and
+  Shift+Enter belong to text fields and lists: they are listed as fixed keys.
+- New keys need Ctrl, Alt or Super (Cmd on macOS), so typing never sets one
+  off; the function keys F1–F24 may go alone or with Shift. Enter, Tab, Esc,
+  plain or Shift Up/Down and the editing keys (copy, paste, cut, select all,
+  undo, redo; Backspace and Delete; the word and line jumps, Ctrl+Left/Right
+  and Ctrl+Home/End, Alt and Cmd with Left/Right on macOS, with or without
+  Shift; macOS's Ctrl+A/E/B/F/H/D) are refused, with the reason under the
+  row.
+- The hints on screen (the incoming-call card, the Search rooms and Stop
+  sharing tooltips, the text size note, the drag and drop note) name the keys
+  in use, so they follow a change; a shortcut with no keys is named without
+  any.
+- Keys another shortcut has are never given to two: the page asks to
+  **Swap** them or **Cancel**.
+- A saved shortcut that cannot be used any more (a key a later version
+  refuses, two rows on the same keys after a hand edit) goes back to its
+  default, and the page says so.
+- The shortcuts work only while Twicecat's window has the focus; only
+  push-to-talk is global.
 
 | Keys | Action |
 |------|--------|

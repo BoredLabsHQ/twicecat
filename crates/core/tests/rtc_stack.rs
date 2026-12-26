@@ -31,7 +31,10 @@ async fn rtc_transports_point_at_the_local_jwt_service() {
     let urls: Vec<_> = transports
         .iter()
         .filter_map(|t| match t {
-            RtcTransport::LiveKit(lk) => Some(lk.service_url.as_str()),
+            #[allow(deprecated)] // `service_url` is the field the JWT service needs.
+            RtcTransport::LiveKit(lk) => lk.service_url.as_deref(),
+            #[allow(deprecated)] // the pre-MSC4195-final `livekit` type.
+            RtcTransport::LegacyLiveKit(lk) => lk.service_url.as_deref(),
             _ => None,
         })
         .collect();
@@ -119,7 +122,7 @@ async fn delayed_state_event_is_sent_by_the_server() {
         .cast_unchecked();
 
     let reply = alice
-        .send(delayed_state_event::unstable::Request::new_raw(
+        .send(delayed_state_event::msc4140::Request::new_raw(
             room_id.clone(),
             String::new(),
             event_type.clone(),

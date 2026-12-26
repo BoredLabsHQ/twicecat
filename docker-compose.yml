@@ -11,7 +11,7 @@ x-stack: &stack
 
 services:
   synapse:
-    image: matrixdotorg/synapse:v1.166.0
+    image: matrixdotorg/synapse:v1.167.1
     entrypoint: ["/bin/sh", "/start-dev.sh"]
     environment:
       SYNAPSE_SERVER_NAME: localhost
@@ -51,7 +51,7 @@ services:
   # same for the host (published above) and for lk-jwt-service.
   # dev/livekit/livekit.yaml is a template; the entrypoint fills it in.
   livekit:
-    image: livekit/livekit-server:v1.14.0
+    image: livekit/livekit-server:v1.14.1
     network_mode: "service:synapse"
     depends_on:
       synapse:
@@ -115,7 +115,7 @@ services:
   # publishes to their own, and the others subscribe there. Same dev key as
   # the first pair (test-only), different ports.
   livekit-b:
-    image: livekit/livekit-server:v1.14.0
+    image: livekit/livekit-server:v1.14.1
     network_mode: "service:synapse"
     depends_on:
       synapse:
@@ -170,7 +170,7 @@ services:
   # Not started by default (CI does not need it): `docker compose --profile element up -d`,
   # then open http://localhost:8082.
   element:
-    image: vectorim/element-web:v1.12.36
+    image: vectorim/element-web:v1.12.38
     profiles: ["element"]
     ports:
       - "127.0.0.1:8082:80"

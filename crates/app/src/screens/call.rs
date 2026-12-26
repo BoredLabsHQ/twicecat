@@ -193,7 +193,7 @@ pub fn ring_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, M
                     .size(tokens::CAPTION)
                     .wrapping(WRAP)
                     .style(muted),
-                text("Keys: Ctrl+Shift+A accepts, Ctrl+Shift+X declines (Cmd on macOS).")
+                text(app.keymap.ring_keys_line())
                     .size(tokens::CAPTION)
                     .wrapping(WRAP)
                     .style(muted),

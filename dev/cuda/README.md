@@ -2,7 +2,7 @@
 
 `.cargo/config.toml` points `CUDA_HOME` here. webrtc-sys compiles LiveKit's
 NVENC encoder and NVDEC decoder only when `$CUDA_HOME/include/cuda.h` exists
-at build time (webrtc-sys 0.3.49 build.rs:281-313); without it the build goes
+at build time (webrtc-sys 0.4.2 build.rs:281-313); without it the build goes
 on without them and video is encoded in software. `libcuda` and `libnvcuvid`
 are loaded at run time, so the binary still runs on machines without NVIDIA.
 

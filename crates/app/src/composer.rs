@@ -5,6 +5,7 @@
 //! Everything here is pure state: no command is sent from this module and no
 //! clock is read. Callers pass the current [`Instant`], so tests script time.
 
+use crate::keymap::Keymap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -129,15 +130,12 @@ impl Decision {
 }
 
 /// Ctrl+V (paste, which may be a picture the editor cannot take) and the
-/// chords of the `keys::SHORTCUTS` table (Ctrl+K, Ctrl+U, Alt+Up, ...), which
+/// chords of `keymap` (Ctrl+K, Ctrl+U, Alt+Up, ... or the user's own), which
 /// the editor must neither type nor use to move the cursor. Enter, Up, Down,
 /// Tab and Esc are not chords: `bind` decides those.
-fn shortcut(press: &KeyPress) -> Option<Message> {
-    if let Some(found) = crate::keys::shortcut_for(
-        &press.modified_key,
-        press.modifiers,
-        crate::keys::Platform::current(),
-    ) && crate::keys::composer_takes(found)
+fn shortcut(press: &KeyPress, keymap: &Keymap) -> Option<Message> {
+    if let Some(found) = keymap.shortcut_for(&press.modified_key, press.modifiers)
+        && crate::keys::composer_takes(found)
     {
         return Some(Message::Shortcut {
             shortcut: found,
@@ -162,8 +160,9 @@ pub fn gated_binding(
     press: KeyPress,
     suggestions_open: bool,
     enabled: bool,
+    keymap: &Keymap,
 ) -> Option<Binding<Message>> {
-    let binding = binding(press, suggestions_open);
+    let binding = binding(press, suggestions_open, keymap);
     if enabled {
         binding
     } else {
@@ -171,12 +170,16 @@ pub fn gated_binding(
     }
 }
 
-/// The adapter for `text_editor::key_binding`.
-pub fn binding(press: KeyPress, suggestions_open: bool) -> Option<Binding<Message>> {
+/// The adapter for `text_editor::key_binding`; `keymap` gives the chords.
+pub fn binding(
+    press: KeyPress,
+    suggestions_open: bool,
+    keymap: &Keymap,
+) -> Option<Binding<Message>> {
     if !matches!(press.status, Status::Focused { .. }) {
         return None;
     }
-    if let Some(message) = shortcut(&press) {
+    if let Some(message) = shortcut(&press, keymap) {
         return Some(Binding::Custom(message));
     }
     let key = match press.modified_key.as_ref() {
@@ -1102,6 +1105,20 @@ fn mention_label(member: &Member) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`super::binding`] with the default keys.
+    fn binding(press: KeyPress, suggestions_open: bool) -> Option<Binding<Message>> {
+        super::binding(press, suggestions_open, &Keymap::default())
+    }
+
+    /// [`super::gated_binding`] with the default keys.
+    fn gated_binding(
+        press: KeyPress,
+        suggestions_open: bool,
+        enabled: bool,
+    ) -> Option<Binding<Message>> {
+        super::gated_binding(press, suggestions_open, enabled, &Keymap::default())
+    }
     use twicecat_core::api::UserId;
 
     fn input(key: Key, shift: bool) -> KeyInput {
@@ -1193,6 +1210,50 @@ mod tests {
             text: None,
             status: Status::Focused { is_hovered: false },
         }
+    }
+
+    #[test]
+    fn the_composer_takes_a_rebound_chord_and_not_the_old_one() {
+        use crate::keymap::Chord;
+        use crate::keys::Shortcut;
+        use keyboard::Modifiers as M;
+        let mut keymap = Keymap::default();
+        keymap
+            .set(Shortcut::Switcher, "Alt+j".parse::<Chord>().expect("chord"))
+            .expect("free");
+        let char_press = |c: &str, m: M| focused(keyboard::Key::Character(c.into()), m);
+        let is_switcher = |found: Option<Binding<Message>>| {
+            matches!(
+                found,
+                Some(Binding::Custom(Message::Shortcut {
+                    shortcut: Shortcut::Switcher,
+                    captured: false
+                }))
+            )
+        };
+        assert!(is_switcher(super::binding(
+            char_press("j", M::ALT),
+            false,
+            &keymap
+        )));
+        // An inert composer still passes the app's (new) chord on.
+        assert!(is_switcher(super::gated_binding(
+            char_press("j", M::ALT),
+            false,
+            false,
+            &keymap
+        )));
+        // The old chord is not a shortcut any more.
+        assert!(!matches!(
+            super::binding(char_press("k", M::COMMAND), false, &keymap),
+            Some(Binding::Custom(Message::Shortcut { .. }))
+        ));
+        // A cleared shortcut is not taken either.
+        keymap.clear(Shortcut::Attach).expect("rebindable");
+        assert!(!matches!(
+            super::binding(char_press("u", M::COMMAND), false, &keymap),
+            Some(Binding::Custom(Message::Shortcut { .. }))
+        ));
     }
 
     #[test]

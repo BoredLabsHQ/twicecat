@@ -2337,7 +2337,7 @@ fn voice_page_with(
 
 /// The Settings switch **Show advanced settings** on or off.
 fn advanced(app: &mut App, on: bool) {
-    let mut settings = app.ui_settings;
+    let mut settings = app.ui_settings.clone();
     settings.advanced_settings = on;
     app.set_ui_settings(settings);
 }
@@ -2557,7 +2557,7 @@ fn refused_line(name: &str) -> twicecat_app::themes::ReportLine {
 /// The Appearance page with the fixture themes read and `selected` stored.
 fn themes_page(selected: Option<&str>, mode: iced::theme::Mode) -> App {
     let mut app = settings_appearance();
-    let mut settings = app.ui_settings;
+    let mut settings = app.ui_settings.clone();
     settings.theme_name =
         selected.map(|n| twicecat_core::api::ThemeName::try_from(n).expect("a valid name"));
     app.set_ui_settings(settings);
@@ -2790,6 +2790,44 @@ fn settings_video_advanced_in_call() -> App {
 
 fn settings_keyboard() -> App {
     settings_page(SettingsPage::Keyboard)
+}
+
+/// A shortcut's row waits for keys and says why the last ones were refused;
+/// another row is cleared, and the load notice shows.
+fn settings_keyboard_waiting() -> App {
+    use iced::keyboard::{Key, Modifiers};
+    use twicecat_app::keys::Shortcut;
+    use twicecat_app::shortcut_settings::ShortcutsMessage as K;
+    let mut app = settings_page(SettingsPage::Keyboard);
+    press(&mut app, Message::Shortcuts(K::Clear(Shortcut::ZoomReset)));
+    // Any change drops the load notice: it is set again for the picture.
+    app.keymap_dropped = 1;
+    press(&mut app, Message::Shortcuts(K::Change(Shortcut::Switcher)));
+    press(
+        &mut app,
+        Message::Shortcuts(K::Captured {
+            key: Key::Character("c".into()),
+            modifiers: Modifiers::COMMAND,
+        }),
+    );
+    app
+}
+
+/// The keys picked for a shortcut are another's: the swap question.
+fn settings_keyboard_swap() -> App {
+    use iced::keyboard::{Key, Modifiers};
+    use twicecat_app::keys::Shortcut;
+    use twicecat_app::shortcut_settings::ShortcutsMessage as K;
+    let mut app = settings_page(SettingsPage::Keyboard);
+    press(&mut app, Message::Shortcuts(K::Change(Shortcut::Switcher)));
+    press(
+        &mut app,
+        Message::Shortcuts(K::Captured {
+            key: Key::Character("u".into()),
+            modifiers: Modifiers::COMMAND,
+        }),
+    );
+    app
 }
 
 fn settings_sessions() -> App {
@@ -4855,6 +4893,24 @@ pub fn scenarios() -> Vec<Scenario> {
         s("settings-keyboard", false, settings_keyboard, |a| {
             a.settings_ui.open && a.settings_ui.page == SettingsPage::Keyboard
         }),
+        s(
+            "settings-keyboard-waiting",
+            false,
+            settings_keyboard_waiting,
+            |a| {
+                a.settings_ui.page == SettingsPage::Keyboard
+                    && a.shortcuts_ui.capturing.is_some()
+                    && a.shortcuts_ui.note.is_some()
+                    && a.keymap_dropped == 1
+                    && !a.keymap.is_default()
+            },
+        ),
+        s(
+            "settings-keyboard-swap",
+            false,
+            settings_keyboard_swap,
+            |a| a.settings_ui.page == SettingsPage::Keyboard && a.shortcuts_ui.conflict.is_some(),
+        ),
         s("settings-sessions", false, settings_sessions, |a| {
             a.settings_ui.open && a.settings_ui.page == SettingsPage::Sessions
         }),

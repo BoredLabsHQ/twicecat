@@ -5,6 +5,10 @@
 //! test (plan Q2). Prints nothing but account names, counts and phase names;
 //! emoji, keys and message bodies are never printed.
 
+// The SDK 0.20 client future types are deeper; the `Send` check of the sync
+// task below needs a higher limit (compiler E0275 advice).
+#![recursion_limit = "256"]
+
 mod common;
 
 use std::future::Future;

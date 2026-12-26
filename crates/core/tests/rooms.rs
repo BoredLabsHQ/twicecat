@@ -386,12 +386,14 @@ async fn an_encrypted_room_is_created_invited_and_accepted() {
         .await;
     p.created.push(room.clone());
 
+    // The SDK lists a new room before it has computed its name; the name comes
+    // in a second update (matrix-sdk-base-0.21.0 `sliding_sync.rs:218-262`).
     p.alice
-        .wait("alice's list", |s| {
-            s.room(&room).is_some_and(|r| r.is_encrypted)
+        .wait("alice's list, with the name", |s| {
+            s.room(&room)
+                .is_some_and(|r| r.is_encrypted && r.name == name)
         })
         .await;
-    assert_eq!(p.alice.seen.room(&room).unwrap().name, name);
     p.carol
         .wait("carol's invitation", |s| {
             s.room(&room).is_some_and(|r| r.is_invite)
@@ -406,12 +408,12 @@ async fn an_encrypted_room_is_created_invited_and_accepted() {
     // The room list and the answer to `AcceptInvite` come in either order:
     // the sync can bring the joined room before the join request returns.
     p.carol
-        .wait("carol joined, in the list and answered", |s| {
-            s.room(&room).is_some_and(|r| !r.is_invite)
+        .wait("carol joined, listed with the name, answered", |s| {
+            s.room(&room)
+                .is_some_and(|r| !r.is_invite && r.name == name)
                 && s.joined.iter().any(|r| r.as_str() == room.as_str())
         })
         .await;
-    assert_eq!(p.carol.seen.room(&room).unwrap().name, name);
 
     p.carol
         .send(Command::OpenRoomDetails {
