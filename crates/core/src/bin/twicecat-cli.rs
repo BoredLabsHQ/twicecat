@@ -933,6 +933,7 @@ impl Cli {
             | CoreEvent::AudioSettings(_)
             | CoreEvent::InputLevel(_)
             | CoreEvent::AudioStats(_)
+            | CoreEvent::MicTest(_)
             | CoreEvent::GpuEnhancement(_) => {
                 for line in self.calls.event(event, &self.rooms) {
                     println!("{line}");

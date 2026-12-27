@@ -454,6 +454,10 @@ impl Calls {
                 room_label(rooms, &room_id)
             )],
             CoreEvent::GpuEnhancement(gpu) => vec![show::gpu_line(&gpu)],
+            CoreEvent::MicTest(state) => {
+                self.mic_test = state.is_some();
+                Vec::new()
+            }
             CoreEvent::AudioDevices(devices) => {
                 self.devices = devices;
                 if !std::mem::take(&mut self.show_devices) {

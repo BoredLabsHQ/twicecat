@@ -1445,6 +1445,7 @@ impl Engine {
                 {
                     session.stop().await;
                 }
+                self.emit(CoreEvent::MicTest(None)).await;
             }
             Command::PushToTalk { pressed } => {
                 if let Some(session) = &self.audio_session {
@@ -2175,6 +2176,7 @@ impl Engine {
                 "the mic test is not available during a call".into(),
             )))
             .await;
+            self.emit(CoreEvent::MicTest(None)).await;
             return;
         }
         self.finish_closing().await;
@@ -2184,8 +2186,14 @@ impl Engine {
         let settings = self.audio_settings().await.clone();
         let mode = Mode::MicTest { loopback };
         match AudioSession::start(&settings, mode, &self.config.audio, self.events.clone()).await {
-            Ok((session, _)) => self.audio_session = Some(session),
-            Err(e) => self.emit(CoreEvent::Error(e)).await,
+            Ok((session, _)) => {
+                self.audio_session = Some(session);
+                self.emit(CoreEvent::MicTest(Some(loopback))).await;
+            }
+            Err(e) => {
+                self.emit(CoreEvent::Error(e)).await;
+                self.emit(CoreEvent::MicTest(None)).await;
+            }
         }
     }
 
@@ -3404,6 +3412,14 @@ mod tests {
         assert_eq!(none, None);
     }
 
+    async fn mic_test_state(rx: &mut mpsc::Receiver<CoreEvent>) -> Option<bool> {
+        loop {
+            if let CoreEvent::MicTest(state) = rx.recv().await.expect("an event") {
+                return state;
+            }
+        }
+    }
+
     /// A mic test asked for during a call is refused and leaves the call's
     /// audio running (it used to stop it before refusing).
     #[tokio::test]
@@ -3445,6 +3461,7 @@ mod tests {
             matches!(&refused, CoreError::Audio(m) if m.contains("during a call")),
             "{refused:?}"
         );
+        assert_eq!(mic_test_state(&mut rx).await, None);
         if let Some(session) = engine.audio_session.take() {
             session.stop().await;
         }
@@ -3462,10 +3479,11 @@ mod tests {
             fn playback(&self, _: &[f32; crate::api::AUDIO_FRAME_LEN]) {}
         }
         let dir = tempfile::tempdir().unwrap();
-        let (mut engine, _rx) = oauth_engine(dir.path());
+        let (mut engine, mut rx) = oauth_engine(dir.path());
         engine.config.audio = AudioBackend::Virtual(Arc::new(Silence));
         engine.start_mic_test(false).await;
         assert!(engine.audio_session.is_some(), "the mic test runs");
+        assert_eq!(mic_test_state(&mut rx).await, Some(false));
         engine.end_session_audio().await;
         assert!(engine.audio_session.is_none());
     }
