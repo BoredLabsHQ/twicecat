@@ -4,7 +4,7 @@
 use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
 use matrix_sdk::ruma::events::{AnySyncTimelineEvent, StateEventContentChange, TimelineEventType};
 use matrix_sdk::ruma::room_version_rules::RoomVersionRules;
-use matrix_sdk::ruma::{OwnedRoomId, UserId as SdkUserId};
+use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, UserId as SdkUserId};
 use matrix_sdk_crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{
     AnyOtherStateEventContentChange, EmbeddedEvent, EncryptedMessage, EventSendState,
@@ -438,7 +438,7 @@ fn message_quote(msgtype: &MessageType) -> String {
     }
 }
 
-fn quote_line(content: &TimelineItemContent) -> String {
+pub(crate) fn quote_line(content: &TimelineItemContent) -> String {
     let TimelineItemContent::MsgLike(content) = content else {
         return quote_word(QuotedKind::Other).to_owned();
     };
@@ -452,6 +452,17 @@ fn quote_line(content: &TimelineItemContent) -> String {
         MsgLikeKind::Other(_) => QuotedKind::Other,
     };
     quote_word(kind).to_owned()
+}
+
+/// The event ID of a reply whose quoted message the timeline does not hold and
+/// nobody asked for yet.
+pub(crate) fn reply_to_load(item: &SdkItem) -> Option<OwnedEventId> {
+    let event = item.as_event()?;
+    let quoted = event.content().in_reply_to()?;
+    if !matches!(quoted.event, TimelineDetails::Unavailable) {
+        return None;
+    }
+    event.event_id().map(ToOwned::to_owned)
 }
 
 struct LatestReply<'a> {

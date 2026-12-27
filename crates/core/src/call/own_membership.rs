@@ -39,7 +39,21 @@ pub(super) async fn schedule_delayed_leave(
 ) -> Result<Option<String>, CoreError> {
     try_schedule_delayed_leave(client, room, state_key)
         .await
-        .map_err(|_| CoreError::Call("could not schedule the call leave".into()))
+        .map_err(|e| {
+            refused(
+                e.client_api_error_kind(),
+                "could not schedule the call leave",
+            )
+        })
+}
+
+/// A join the server refused: a room whose power levels reserve call memberships
+/// refuses the first of the two requests already. `otherwise` says what failed.
+fn refused(kind: Option<&ErrorKind>, otherwise: &str) -> CoreError {
+    CoreError::Call(match kind {
+        Some(ErrorKind::Forbidden) => "you are not allowed to join calls in this room".into(),
+        _ => otherwise.to_owned(),
+    })
 }
 
 /// [`schedule_delayed_leave`], with the error as the server sent it.
@@ -111,12 +125,11 @@ pub(super) async fn send_membership(
 ) -> Result<String, CoreError> {
     send_membership_raw(room, state_key, content)
         .await
-        .map_err(|e| match e.client_api_error_kind() {
-            // The room's power levels reserve call memberships.
-            Some(ErrorKind::Forbidden) => {
-                CoreError::Call("you are not allowed to join calls in this room".into())
-            }
-            _ => CoreError::Call("could not publish the call membership".into()),
+        .map_err(|e| {
+            refused(
+                e.client_api_error_kind(),
+                "could not publish the call membership",
+            )
         })
 }
 
@@ -712,6 +725,9 @@ mod tests {
     fn only_token_and_permission_errors_are_fatal() {
         assert_eq!(failure_of(Some(&ErrorKind::MissingToken)), Failure::Fatal);
         assert_eq!(failure_of(Some(&ErrorKind::Forbidden)), Failure::Fatal);
+        let words = |kind| refused(kind, "could not schedule").to_string();
+        assert!(words(Some(&ErrorKind::Forbidden)).contains("not allowed to join calls"));
+        assert!(words(Some(&ErrorKind::NotFound)).contains("could not schedule"));
         assert_eq!(
             failure_of(Some(&ErrorKind::UnknownToken(Default::default()))),
             Failure::Fatal

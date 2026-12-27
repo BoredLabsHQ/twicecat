@@ -1527,7 +1527,14 @@ async fn read_devices(client: &Client) -> Result<Vec<DeviceSummary>, CoreError> 
         Ok(devices) => devices
             .devices()
             .map(|device| {
-                let trust = if device.is_verified() {
+                // The SDK always trusts the device it runs on: for that one only the
+                // identity's signature counts.
+                let verified = if device.device_id() == current {
+                    device.is_cross_signed_by_owner()
+                } else {
+                    device.is_verified()
+                };
+                let trust = if verified {
                     DeviceTrust::Verified
                 } else {
                     DeviceTrust::Unverified

@@ -13,6 +13,10 @@ use tokio::sync::watch;
 use super::call::ParticipantId;
 use super::types::{DeviceId, UserId, string_newtype};
 
+/// Whether this system can send its camera and its screen. Other people's video
+/// shows everywhere.
+pub const VIDEO_CAPTURE: bool = cfg!(target_os = "linux");
+
 string_newtype!(
     /// One track in the current call, ours or another participant's. Opaque;
     /// stable for the track's life.

@@ -12,13 +12,13 @@ use matrix_sdk_ui::room_list_service::filters::{
     new_filter_read_receipts, new_filter_space,
 };
 use matrix_sdk_ui::room_list_service::{RoomListItem, RoomListLoadingState};
-use matrix_sdk_ui::timeline::{LatestEventValue, RoomExt, TimelineDetails};
+use matrix_sdk_ui::timeline::{LatestEventValue, RoomExt, TimelineDetails, TimelineItemContent};
 use tracing::warn;
 
 use crate::api::input::is_bidi_control;
 use crate::security;
 use crate::spaces::SpaceChildren;
-use crate::timeline::body_without_spoilers;
+use crate::timeline::{body_without_spoilers, quote_line};
 
 use crate::api::{
     AvatarId, CoreEvent, ListDiff, MessagePreview, RoomEncryption, RoomId, RoomListQuery,
@@ -292,7 +292,22 @@ pub(crate) fn peer_field(peer: Option<matrix_sdk::ruma::OwnedUserId>) -> Option<
     peer.map(|peer| UserId::from(peer.as_str()))
 }
 
-/// `None` for invites and non-message content (state events, redactions, ...).
+/// The last event of a room in one line. `None` for one that is neither a message
+/// nor a call (a state event).
+fn preview_line(content: &TimelineItemContent) -> Option<String> {
+    if let Some(message) = content.as_message() {
+        return Some(preview_body(&body_without_spoilers(message.msgtype())));
+    }
+    match content {
+        TimelineItemContent::MsgLike(_) => Some(quote_line(content)),
+        TimelineItemContent::CallInvite | TimelineItemContent::RtcNotification { .. } => {
+            Some("Call".to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// `None` for invites and state events.
 async fn last_message(room: &Room) -> Option<MessagePreview> {
     let (timestamp, sender, is_own, profile, content) = match RoomExt::latest_event(room).await {
         LatestEventValue::Remote {
@@ -311,7 +326,7 @@ async fn last_message(room: &Room) -> Option<MessagePreview> {
         } => (timestamp, sender, true, profile, content),
         LatestEventValue::None | LatestEventValue::RemoteInvite { .. } => return None,
     };
-    let message = content.as_message()?;
+    let body = preview_line(&content)?;
     let sender_name = match profile {
         TimelineDetails::Ready(profile) => profile.display_name,
         _ => None,
@@ -319,7 +334,7 @@ async fn last_message(room: &Room) -> Option<MessagePreview> {
     Some(MessagePreview {
         sender: UserId::from(sender.to_string()),
         sender_name,
-        body: preview_body(&body_without_spoilers(message.msgtype())),
+        body,
         timestamp_ms: u64::from(timestamp.get()),
         is_own,
     })

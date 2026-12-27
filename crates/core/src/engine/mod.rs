@@ -67,7 +67,9 @@ use crate::session::{
 use crate::spaces::SpaceChildren;
 use crate::sync::{CancelTrigger, SdkTarget, SyncControl, SyncPause, cancel_pair, run_supervised};
 use crate::threads::{self, OpenThread, Route, route_item};
-use crate::timeline::{map_item, normalize_reaction_key, parse_room_id, rank_members};
+use crate::timeline::{
+    map_item, normalize_reaction_key, parse_room_id, rank_members, reply_to_load,
+};
 use crate::upload;
 use typing::TypingWatch;
 
@@ -520,6 +522,26 @@ pub(crate) async fn forward_timeline(
             .collect();
         if events.send(wrap(diffs)).await.is_err() {
             return;
+        }
+    }
+}
+
+/// Loads the message each reply quotes when the timeline does not hold it: the SDK
+/// only does so when asked. It reports the result as a change of the reply.
+pub(crate) async fn load_quotes(timeline: Arc<Timeline>) {
+    let (items, stream) = timeline.subscribe().await;
+    let mut wanted: Vec<_> = items.iter().filter_map(|i| reply_to_load(i)).collect();
+    pin_mut!(stream);
+    loop {
+        // Newest first: that is what is on the screen.
+        while let Some(reply) = wanted.pop() {
+            let _ = timeline.fetch_details_for_event(&reply).await;
+        }
+        let Some(diffs) = stream.next().await else {
+            return;
+        };
+        for diff in diffs {
+            let _ = map_diff(diff, |item| wanted.extend(reply_to_load(&item)));
         }
     }
 }
@@ -2208,6 +2230,7 @@ impl Engine {
             timeline.clone(),
             self.events.clone(),
         ));
+        forwarders.spawn(load_quotes(timeline.clone()));
         if let Some(typing) = typing {
             forwarders.spawn(forward_typing(
                 room_id.clone(),

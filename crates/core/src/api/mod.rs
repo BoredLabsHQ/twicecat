@@ -61,12 +61,12 @@ pub use updates::{UPDATE_CHECK_INTERVAL, UpdateMechanism, is_newer_version, upda
 pub use video::{
     CameraCapture, CameraFormat, CodecLimits, DegradationChoice, EncoderBackend, EncoderChoice,
     LayerTuning, LocalVideo, QualityLimitation, SCALABILITY_MODES, ScreenSource, ScreenSourceId,
-    ScreenSourceKind, ScreenSources, ScreenThumbnail, TEST_PATTERN_ID, VideoAdjustment,
-    VideoBackend, VideoCodec, VideoCodecChoice, VideoDevice, VideoDeviceId, VideoDevices,
-    VideoDirection, VideoEncoderInfo, VideoEncoders, VideoFeed, VideoFeedSender, VideoFrame,
-    VideoKind, VideoMatrix, VideoMode, VideoPixelFormat, VideoPlane, VideoQuality, VideoRange,
-    VideoSettings, VideoStats, VideoTrackId, VideoTrackStats, VideoTrackView, VideoTuning,
-    video_limits,
+    ScreenSourceKind, ScreenSources, ScreenThumbnail, TEST_PATTERN_ID, VIDEO_CAPTURE,
+    VideoAdjustment, VideoBackend, VideoCodec, VideoCodecChoice, VideoDevice, VideoDeviceId,
+    VideoDevices, VideoDirection, VideoEncoderInfo, VideoEncoders, VideoFeed, VideoFeedSender,
+    VideoFrame, VideoKind, VideoMatrix, VideoMode, VideoPixelFormat, VideoPlane, VideoQuality,
+    VideoRange, VideoSettings, VideoStats, VideoTrackId, VideoTrackStats, VideoTrackView,
+    VideoTuning, video_limits,
 };
 
 /// `Debug` hides user content, so a command can be logged. An `item_id` is a
