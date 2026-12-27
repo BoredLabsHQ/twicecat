@@ -4948,3 +4948,4 @@ Plan: `docs/plans/clear-notifications-on-read.md`; ledger: `docs/plans/clear-not
 A review of all source code (not tests, scripts or configuration): bugs, comments, duplicates and long functions.
 
 - [x] 1. Comments: only those that explain something hard to see in the code, above the function and short. A few small duplicates merged on the way. (review.1)
+- [x] 2. **Bug:** push-to-talk stayed on when its key was let go on the Windows secure desktop (UAC, lock screen). The hook thread now checks a held key every 100 ms (`held_poll.rs`). Unit tests; the secure desktop itself needs a human. (review.2)

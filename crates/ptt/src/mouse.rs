@@ -80,12 +80,17 @@ mod windows {
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VIRTUAL_KEY, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetMessageW, HC_ACTION, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-        PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_QUIT, WM_USER,
+        PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_QUIT, WM_TIMER,
+        WM_USER,
     };
 
     use crate::binding::MouseButton;
+    use crate::held_poll::HeldPoll;
     use crate::{PttEvent, Shared, Source};
 
     /// Lives on the hook's thread, where the hook procedure runs.
@@ -93,6 +98,34 @@ mod windows {
         button: MouseButton,
         shared: Arc<Shared>,
         held: bool,
+        /// While the button is held.
+        poll: Option<HeldPoll>,
+    }
+
+    impl Watch {
+        fn set_held(&mut self, held: bool) {
+            self.held = held;
+            self.poll = virtual_key(self.button)
+                .filter(|_| held)
+                .map(HeldPoll::start);
+            self.shared.report(Source::Mouse, held);
+        }
+
+        fn check_release(&mut self) {
+            if self.poll.as_mut().is_some_and(HeldPoll::released) {
+                self.set_held(false);
+            }
+        }
+    }
+
+    /// Of the buttons `windows_button` knows.
+    fn virtual_key(button: MouseButton) -> Option<VIRTUAL_KEY> {
+        match button {
+            MouseButton::MIDDLE => Some(VK_MBUTTON),
+            MouseButton::BACK => Some(VK_XBUTTON1),
+            MouseButton::FORWARD => Some(VK_XBUTTON2),
+            _ => None,
+        }
     }
 
     thread_local! {
@@ -179,6 +212,7 @@ mod windows {
                 button,
                 shared: shared.clone(),
                 held: false,
+                poll: None,
             });
         });
         shared.notify(PttEvent::Ready {
@@ -189,7 +223,15 @@ mod windows {
         let _ = started.send(Some(unsafe { GetCurrentThreadId() }));
         // The hook procedure runs from here, until WM_QUIT (0) or an error (-1).
         // SAFETY: `msg` is a valid MSG to write into.
-        while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {}
+        while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+            if msg.message == WM_TIMER {
+                WATCH.with(|watch| {
+                    if let Some(w) = watch.borrow_mut().as_mut() {
+                        w.check_release();
+                    }
+                });
+            }
+        }
         // SAFETY: the hook this thread set.
         unsafe { UnhookWindowsHookEx(hook) };
         let watch = WATCH.with(|watch| watch.borrow_mut().take());
@@ -211,8 +253,7 @@ mod windows {
                         && w.button == button
                         && w.held != pressed
                     {
-                        w.held = pressed;
-                        w.shared.report(Source::Mouse, pressed);
+                        w.set_held(pressed);
                     }
                 });
             }
