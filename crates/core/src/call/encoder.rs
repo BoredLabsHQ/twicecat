@@ -98,10 +98,10 @@ impl Available {
 
 /// What `backend` encodes through LiveKit, by codec.
 ///
-/// NVENC's AV1 cannot be decrypted by livekit-client, so it is for unencrypted
-/// calls and calls between Twicecat clients. Software VP9, H.264 (where the
-/// libwebrtc build has it) and AV1 have not been tried on a call, so `tested`
-/// is off; AV1 is capped lower because it is slow.
+/// NVENC's AV1 is only sent in calls that are not encrypted (see
+/// [`tuned_codec`]). Software VP9, H.264 (where the libwebrtc build has it) and
+/// AV1 have not been tried on a call, so `tested` is off; AV1 is capped lower
+/// because it is slow.
 pub(crate) fn codec_limits(backend: EncoderBackend) -> Vec<CodecLimits> {
     let limits = |codec, max_width, max_height, max_fps, tested| CodecLimits {
         codec,
@@ -267,6 +267,7 @@ pub(crate) fn tuned(
     quality: VideoQuality,
     tuning: &VideoTuning,
     codec_choice: VideoCodecChoice,
+    encrypted: bool,
 ) -> (Sending, Vec<VideoAdjustment>) {
     let mut notes = Notes {
         name: match kind {
@@ -276,7 +277,14 @@ pub(crate) fn tuned(
         list: Vec::new(),
     };
     let base = sending(backend, kind, quality);
-    let codec = tuned_codec(backend, base.codec, tuning.codec, codec_choice, &mut notes);
+    let codec = tuned_codec(
+        backend,
+        base.codec,
+        tuning.codec,
+        codec_choice,
+        encrypted,
+        &mut notes,
+    );
     let (width, height, fps) = tuned_mode(backend, codec, base.mode(), tuning, &mut notes);
     let content = match kind {
         VideoKind::Camera => Content::Camera,
@@ -336,25 +344,37 @@ fn size_words(width: u32, height: u32) -> String {
 /// "When possible" is a hardware encoder that has AV1: software AV1 is too slow
 /// to be a default, and is only sent when asked for. Only a codec the tuning
 /// asks for gets a note.
+///
+/// An `encrypted` call never sends AV1, whoever asks: livekit-client cannot
+/// decrypt it, and neither can LiveKit's native client (0.15.0: the data
+/// arrives, no frame decrypts; issue #25).
 fn tuned_codec(
     backend: EncoderBackend,
     base: VideoCodec,
     asked: Option<VideoCodec>,
     choice: VideoCodecChoice,
+    encrypted: bool,
     notes: &mut Notes,
 ) -> VideoCodec {
     let av1 = choice == VideoCodecChoice::Av1WhenPossible && backend != EncoderBackend::Software;
     let Some(wanted) = asked.or(av1.then_some(VideoCodec::Av1)) else {
         return base;
     };
-    if wanted == base || codec_limits(backend).iter().any(|l| l.codec == wanted) {
+    let undecryptable = encrypted && wanted == VideoCodec::Av1;
+    let available = wanted == base || codec_limits(backend).iter().any(|l| l.codec == wanted);
+    if available && !undecryptable {
         return wanted;
     }
     if asked.is_some() {
+        let reason = if undecryptable {
+            " (no AV1 in encrypted calls)"
+        } else {
+            ""
+        };
         notes.push(
             "codec",
             codec_words(wanted).to_owned(),
-            codec_words(base).to_owned(),
+            format!("{}{reason}", codec_words(base)),
         );
     }
     base
@@ -693,7 +713,14 @@ mod tests {
         quality: VideoQuality,
         tuning: &VideoTuning,
     ) -> (Sending, Vec<VideoAdjustment>) {
-        tuned(backend, kind, quality, tuning, VideoCodecChoice::H264)
+        tuned(
+            backend,
+            kind,
+            quality,
+            tuning,
+            VideoCodecChoice::H264,
+            false,
+        )
     }
 
     fn says(notes: &[VideoAdjustment], setting: &str) -> bool {
@@ -859,6 +886,7 @@ mod tests {
                 VideoQuality::Auto,
                 &tuning(),
                 VideoCodecChoice::Av1WhenPossible,
+                false,
             )
         };
         let (nvenc, notes) = ask(EncoderBackend::Nvenc);
@@ -870,6 +898,47 @@ mod tests {
         let (toolbox, notes) = ask(EncoderBackend::VideoToolbox);
         assert_eq!(toolbox.codec, VideoCodec::H264, "no AV1 in VideoToolbox");
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn an_encrypted_call_never_sends_av1() {
+        let codec = |codec| VideoTuning {
+            codec: Some(codec),
+            ..tuning()
+        };
+        for (backend, default) in [
+            (EncoderBackend::Nvenc, VideoCodec::H264),
+            (EncoderBackend::VideoToolbox, VideoCodec::H264),
+            (EncoderBackend::Software, VideoCodec::Vp8),
+        ] {
+            for kind in [VideoKind::Camera, VideoKind::Screen] {
+                let ask = |tuning: &VideoTuning, choice, encrypted| {
+                    tuned(backend, kind, VideoQuality::Auto, tuning, choice, encrypted)
+                };
+                // The general choice: the default codec, exactly as if AV1
+                // had not been chosen, and not a word ("when possible").
+                let (sent, notes) = ask(&tuning(), VideoCodecChoice::Av1WhenPossible, true);
+                assert_eq!(sent, ask(&tuning(), VideoCodecChoice::H264, true).0);
+                assert_eq!(sent.codec, default);
+                assert!(notes.is_empty(), "{notes:?}");
+                // Asked for by name: the default codec, and said why.
+                let av1 = codec(VideoCodec::Av1);
+                let (sent, notes) = ask(&av1, VideoCodecChoice::H264, true);
+                assert_eq!(sent.codec, default);
+                let note = notes
+                    .iter()
+                    .find(|n| n.setting.ends_with(".codec"))
+                    .expect("the change is said");
+                assert_eq!(note.asked, "AV1");
+                assert!(note.used.contains("encrypted"), "{note:?}");
+                // The other codecs are left alone.
+                let vp9 = codec(VideoCodec::Vp9);
+                assert_eq!(
+                    ask(&vp9, VideoCodecChoice::H264, true),
+                    ask(&vp9, VideoCodecChoice::H264, false)
+                );
+            }
+        }
     }
 
     #[test]

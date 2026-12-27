@@ -270,7 +270,8 @@ struct Round {
 
 /// The advanced video settings change what the other side receives (plan
 /// Phase 9 Task 11): a custom size and rate, one layer instead of three, a
-/// codec, a bitrate cap, and an SVC stream. Software path, encrypted call.
+/// codec, a bitrate cap, and an SVC stream; AV1 is not sent in an encrypted
+/// call. Software path, encrypted call.
 #[tokio::test]
 #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
 async fn tuned_video_changes_what_the_receiver_gets() {
@@ -320,6 +321,22 @@ async fn tuned_video_changes_what_the_receiver_gets() {
             own_layer_over: None,
             fps: (20.0, 32.0),
             codec: Some(VideoCodec::Vp9),
+            max_kbps: None,
+        },
+        Round {
+            // Nobody can decrypt AV1, so VP8 goes out and carol has a picture.
+            name: "AV1 asked for",
+            tuning: VideoTuning {
+                codec: Some(VideoCodec::Av1),
+                layers: Some(1),
+                ..VideoTuning::default()
+            },
+            codec_choice: VideoCodecChoice::Av1WhenPossible,
+            view: (1280, 720),
+            at_most: (1280, 720),
+            own_layer_over: None,
+            fps: (20.0, 32.0),
+            codec: Some(VideoCodec::Vp8),
             max_kbps: None,
         },
         Round {
