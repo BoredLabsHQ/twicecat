@@ -52,7 +52,10 @@ pub(super) fn run(
     let mut info = IoInfo::default();
     let opened = (|| {
         let capture = match devices.config.capture {
-            true => Some(devices.open_capture()?),
+            true => {
+                let opened = devices.open_capture();
+                devices.first_capture(opened)?
+            }
             false => None,
         };
         let playback = match devices.config.playback {
@@ -277,7 +280,9 @@ impl Devices {
             self.config.output_device.as_deref()
         };
         let (device, placement) = pick(&self.host, id, input)?;
-        if placement == Placement::FellBack && self.reroute.placement(input) != Placement::FellBack
+        if placement == Placement::FellBack
+            && self.reroute.placement(input) != Placement::FellBack
+            && !self.failed[usize::from(input)]
         {
             let _ = self.events.send(IoEvent::FellBackToDefault { input });
         }
@@ -490,6 +495,22 @@ impl Devices {
     fn switched(&mut self, input: bool, device: StreamInfo) {
         self.failed[usize::from(input)] = false;
         let _ = self.events.send(IoEvent::Switched { input, device });
+    }
+
+    /// `None` when the session can start without the microphone.
+    fn first_capture(
+        &mut self,
+        opened: Result<(CaptureSide, StreamInfo), AudioError>,
+    ) -> Result<Option<(CaptureSide, StreamInfo)>, AudioError> {
+        match opened {
+            Ok(opened) => Ok(Some(opened)),
+            Err(e) if self.config.capture_optional => {
+                self.capture = None;
+                self.lost_for_good(true, &e);
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Reported once; a device that comes later, or a later try that works,
@@ -825,6 +846,27 @@ mod tests {
         );
         assert_eq!(ten_ms_buffer(&R::Unknown, 48_000), BufferSize::Default);
         assert_eq!(ten_ms_buffer(&range(512, 256), 48_000), BufferSize::Default);
+    }
+
+    #[test]
+    fn a_missing_microphone_stops_only_a_session_that_needs_it() {
+        for optional in [true, false] {
+            let (tx, rx) = mpsc::channel();
+            let config = IoConfig {
+                capture: true,
+                capture_optional: optional,
+                playback: true,
+                ..IoConfig::default()
+            };
+            let mut devices = Devices::new(config, Arc::default(), tx);
+            let opened = devices.first_capture(Err(AudioError::NoDevice));
+            assert_eq!(opened.is_ok(), optional);
+            assert_eq!(
+                matches!(rx.try_recv(), Ok(IoEvent::StreamError { input: true, .. })),
+                optional,
+                "carrying on is said"
+            );
+        }
     }
 
     #[test]

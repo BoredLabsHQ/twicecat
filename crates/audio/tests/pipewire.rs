@@ -382,6 +382,7 @@ fn a_tone_goes_out_and_comes_back_through_the_graph() {
     let io = AudioIo::start(
         IoConfig {
             capture: true,
+            capture_optional: false,
             input_device: Some("pipewire:twicecat-test-mic".into()),
             playback: true,
             output_device: Some("pipewire:twicecat-test-mic".into()),
@@ -515,6 +516,7 @@ fn sent_while_a_game_plays(echo_reference: bool) -> (f32, f32) {
     let io = AudioIo::start(
         IoConfig {
             capture: true,
+            capture_optional: false,
             input_device: Some("pipewire:twicecat-test-mic".into()),
             playback: true,
             output_device: Some("pipewire:twicecat-test-sink".into()),
@@ -589,6 +591,7 @@ fn on_time_under_load() {
     let io = AudioIo::start(
         IoConfig {
             capture: true,
+            capture_optional: false,
             input_device: Some("pipewire:twicecat-test-mic".into()),
             playback: true,
             output_device: Some("pipewire:twicecat-test-mic".into()),
