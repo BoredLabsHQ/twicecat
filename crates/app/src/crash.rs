@@ -215,7 +215,9 @@ fn is_home_path(word: &str) -> bool {
         || lower.starts_with("/users/")
         || lower.starts_with("/var/home/")
         || lower.starts_with("~/")
-        || (lower.len() > 3 && lower[1..].starts_with(":/users/"))
+        || lower
+            .get(1..)
+            .is_some_and(|rest| rest.starts_with(":/users/"))
 }
 
 fn is_host(word: &str) -> bool {
@@ -422,6 +424,8 @@ mod tests {
             "crates/app/src/state.rs:120",
             "failed to decode model enc.onnx",
             "config.toml is missing",
+            // Cutting inside a multibyte character would panic in the hook.
+            "élan über 日本 🎉🎉",
         ] {
             assert_eq!(scrub(kept), kept, "{kept}");
         }
