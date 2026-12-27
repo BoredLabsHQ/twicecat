@@ -27,6 +27,7 @@ use super::now_ms;
 use crate::api::{CallIntent, CoreError};
 
 const REFRESH_MARGIN: Duration = Duration::from_secs(10 * 60);
+const REFRESH_RETRY: Duration = Duration::from_secs(30);
 
 /// Schedules the empty membership that fires if we stop restarting it.
 /// `Ok(None)` when the server has no delayed events: the call still works, but
@@ -364,12 +365,15 @@ pub(super) async fn keep_membership(own: OwnMembership, joined_ms: u64) {
                 }
             }
             () = tokio::time::sleep_until(refresh_at) => {
-                validity += MEMBERSHIP_EXPIRES;
-                // `validity` counts from the first join, so the next refresh
-                // comes a whole period later.
-                refresh_at = refresh_after(MEMBERSHIP_EXPIRES);
-                if own.refresh(created_ts, validity, RESTART_LIMIT).await.is_err() {
-                    tracing::warn!("could not refresh the call membership");
+                let longer = validity + MEMBERSHIP_EXPIRES;
+                if own.refresh(created_ts, longer, RESTART_LIMIT).await.is_ok() {
+                    // `validity` counts from the first join, so the next refresh
+                    // comes a whole period later.
+                    validity = longer;
+                    refresh_at = refresh_after(MEMBERSHIP_EXPIRES);
+                } else {
+                    tracing::warn!("could not refresh the call membership; retrying");
+                    refresh_at = Instant::now() + REFRESH_RETRY;
                 }
             }
             () = own.gone.notified() => {

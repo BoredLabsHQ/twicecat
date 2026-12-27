@@ -18,6 +18,7 @@ use tracing::warn;
 use crate::api::input::is_bidi_control;
 use crate::security;
 use crate::spaces::SpaceChildren;
+use crate::timeline::body_without_spoilers;
 
 use crate::api::{
     AvatarId, CoreEvent, ListDiff, MessagePreview, RoomEncryption, RoomId, RoomListQuery,
@@ -156,12 +157,11 @@ pub(crate) fn highlights_of(mentions: u64, server_highlights: u64) -> u64 {
     mentions.max(server_highlights)
 }
 
-/// Whether `c` could reorder or disguise the text around it.
-/// The first line without control and bidirectional characters, at most
+/// The first line with something in it, without control and bidirectional characters, at most
 /// [`PREVIEW_MAX_CHARS`] long. Untrusted user content: never log the result.
 pub(crate) fn preview_body(raw: &str) -> String {
     raw.lines()
-        .next()
+        .find(|line| !line.trim().is_empty())
         .unwrap_or_default()
         .chars()
         .filter(|c| !c.is_control() && !is_bidi_control(*c))
@@ -319,7 +319,7 @@ async fn last_message(room: &Room) -> Option<MessagePreview> {
     Some(MessagePreview {
         sender: UserId::from(sender.to_string()),
         sender_name,
-        body: preview_body(message.body()),
+        body: preview_body(&body_without_spoilers(message.msgtype())),
         timestamp_ms: u64::from(timestamp.get()),
         is_own,
     })
@@ -610,6 +610,7 @@ mod tests {
     fn preview_takes_the_first_line_only() {
         assert_eq!(preview_body("hello\nsecond"), "hello");
         assert_eq!(preview_body("hello\r\nsecond"), "hello");
+        assert_eq!(preview_body("\n \nhello"), "hello");
         assert_eq!(preview_body(""), "");
     }
 

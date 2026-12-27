@@ -135,7 +135,7 @@ pub(crate) struct CallAudio {
 /// The longest one network step of joining or leaving a call may take. The SDK
 /// retries server errors and rate limits for minutes, and the core handles no
 /// other command (a message, push-to-talk, leaving) meanwhile.
-pub(super) const CALL_STEP_LIMIT: Duration = Duration::from_secs(20);
+pub(crate) const CALL_STEP_LIMIT: Duration = Duration::from_secs(20);
 
 async fn bounded<T>(
     what: &str,
@@ -478,7 +478,11 @@ impl CallSession {
         if first {
             self.notification = send_notification(&self.room, &membership_event, intent).await;
         }
-        let sfu = jwt::sfu_access(client, &ours.service_url, self.room_id.as_str()).await?;
+        let sfu = bounded(
+            "getting the call token",
+            jwt::sfu_access(client, &ours.service_url, self.room_id.as_str()),
+        )
+        .await?;
         let own = SfuConnection::connect(
             ours.service_url,
             &sfu,

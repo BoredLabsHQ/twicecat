@@ -695,8 +695,8 @@ impl SfuConnection {
     }
 
     /// Publishes our track of `kind` again from the same source, for another
-    /// encoder after the one in use was lost. A capture keeps running; its
-    /// sound is untouched.
+    /// encoder after the one in use was lost. A capture keeps running, and a
+    /// share's sound goes on unless the picture cannot be sent again.
     pub(crate) async fn resend_video(
         &mut self,
         kind: VideoKind,
@@ -729,7 +729,11 @@ impl SfuConnection {
         };
         tokio::time::sleep(ENCODER_DRAIN).await;
         unpublish(&self.room, &sent.track.sid(), "video track").await;
-        self.start_video(kind, quality, sending, source).await
+        let result = self.start_video(kind, quality, sending, source).await;
+        if result.is_err() && kind == VideoKind::Screen {
+            self.stop_share_sound().await;
+        }
+        result
     }
 
     /// Leaves the share's sound alone.
@@ -1042,6 +1046,8 @@ impl RoomWatch {
     ) {
         let key = feed_key(&participant, &publication);
         if key.1 == Feed::Voice {
+            // Someone muted before we joined gets no event for it.
+            self.set_voice_muted(&key.0, publication.is_muted());
             self.heard.insert(key.0.clone(), (participant, publication));
             self.reread_claim(&key.0);
         }
@@ -1111,17 +1117,20 @@ impl RoomWatch {
                 .videos
                 .set_muted(&VideoTrackId::from(publication.sid().as_str()), muted),
             TrackKind::Audio if Feed::of(publication.source()) == Feed::Voice => {
-                let identity = participant.identity().as_str().to_owned();
-                self.cx.flags(|f| {
-                    if muted {
-                        f.muted.insert(identity);
-                    } else {
-                        f.muted.remove(&identity);
-                    }
-                });
+                self.set_voice_muted(participant.identity().as_str(), muted);
             }
             TrackKind::Audio => {}
         }
+    }
+
+    fn set_voice_muted(&self, identity: &str, muted: bool) {
+        self.cx.flags(|f| {
+            if muted {
+                f.muted.insert(identity.to_owned());
+            } else {
+                f.muted.remove(identity);
+            }
+        });
     }
 
     fn reannounce(&self) {

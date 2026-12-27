@@ -185,7 +185,7 @@ pub(crate) fn clean_name(name: &str) -> String {
 
 /// The text without formatting, spoilers replaced. Stops once about `limit`
 /// characters are collected.
-fn flatten_blocks(blocks: &[Block], out: &mut String, limit: usize) {
+pub(crate) fn flatten_blocks(blocks: &[Block], out: &mut String, limit: usize) {
     for block in blocks {
         if out.chars().count() >= limit {
             return;

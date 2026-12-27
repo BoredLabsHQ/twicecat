@@ -462,24 +462,7 @@ impl DataPaths {
 
     /// The marker is a user ID, never a secret.
     pub fn write_last_account(&self, user_id: &str) -> std::io::Result<()> {
-        use std::io::Write as _;
-
-        create_private_dir_all(&self.root)?;
-        let path = self.last_account_file();
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(user_id.as_bytes())
+        self.write_private(&self.last_account_file(), user_id.as_bytes())
     }
 
     /// A missing file is `Ok`.

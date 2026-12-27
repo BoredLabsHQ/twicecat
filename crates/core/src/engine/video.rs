@@ -919,24 +919,35 @@ impl Engine {
         let result = call.start_video(kind, quality, &sending, source).await;
         let local = call.local_video();
         let sent = result.is_ok();
-        match result {
-            Ok(_) => self.report_sent(kind, local, changes).await,
-            Err(e) => self.emit(CoreEvent::Error(e)).await,
-        }
+        self.report_sending(kind, result.map(|_| changes), local)
+            .await;
         self.report_encoder_change(before).await;
         sent
     }
 
-    /// Our hardware encoder for `kind` stopped or was replaced: the track is
-    /// sent again on the software path, once, from the same source (a capture
-    /// keeps running).
-    async fn report_sent(&self, kind: VideoKind, local: LocalVideo, changes: Vec<VideoAdjustment>) {
+    /// `local` is reported after a failure too: the track sent before is gone.
+    async fn report_sending(
+        &self,
+        kind: VideoKind,
+        result: Result<Vec<VideoAdjustment>, CoreError>,
+        local: LocalVideo,
+    ) {
+        let changes = match result {
+            Ok(changes) => changes,
+            Err(e) => {
+                self.emit(CoreEvent::Error(e)).await;
+                Vec::new()
+            }
+        };
         self.emit(CoreEvent::LocalVideo(local)).await;
         if !changes.is_empty() {
             self.emit(CoreEvent::VideoSending { kind, changes }).await;
         }
     }
 
+    /// Our hardware encoder for `kind` stopped or was replaced: the track is
+    /// sent again on the software path, once, from the same source (a capture
+    /// keeps running).
     pub(super) async fn video_encoder_lost(&mut self, kind: VideoKind) {
         let Some((quality, backend)) = self.call.as_ref().and_then(|c| c.video_sending(kind))
         else {
@@ -954,13 +965,8 @@ impl Engine {
         };
         let result = call.resend_video(kind, quality, &sending).await;
         let local = call.local_video();
-        match result {
-            Ok(_) => self.report_sent(kind, local, changes).await,
-            Err(e) => {
-                self.emit(CoreEvent::Error(e)).await;
-                self.emit(CoreEvent::LocalVideo(local)).await;
-            }
-        }
+        self.report_sending(kind, result.map(|_| changes), local)
+            .await;
         self.report_encoder_change(before).await;
     }
 

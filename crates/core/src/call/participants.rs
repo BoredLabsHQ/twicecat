@@ -32,14 +32,13 @@ const PARTICIPANT_RECHECK: Duration = Duration::from_secs(5);
 
 const MEMBERS_RETRY: Duration = Duration::from_secs(30);
 
-async fn read_memberships(room: &Room) -> Vec<Membership> {
-    let Ok(events) = room
+/// `None` when the store cannot be read, which says nothing about who is there.
+async fn read_memberships(room: &Room) -> Option<Vec<Membership>> {
+    let events = room
         .get_state_events(StateEventType::from(CALL_MEMBER_EVENT))
         .await
-    else {
-        return Vec::new();
-    };
-    events
+        .ok()?;
+    let memberships = events
         .into_iter()
         .filter_map(|raw| match raw {
             RawAnySyncOrStrippedState::Sync(raw) => raw.deserialize_as::<Value>().ok(),
@@ -51,7 +50,8 @@ async fn read_memberships(room: &Room) -> Vec<Membership> {
             let ts = event.get("origin_server_ts")?.as_u64()?;
             membership::parse(sender, state_key, ts, event.get("content")?)
         })
-        .collect()
+        .collect();
+    Some(memberships)
 }
 
 /// Whether a call membership's sender may take part. Unknown senders may: with
@@ -60,11 +60,16 @@ fn may_take_part(membership: Option<&MembershipState>) -> bool {
     membership.is_none_or(|m| *m == MembershipState::Join)
 }
 
+/// Empty when the store cannot be read.
+pub(crate) async fn active_memberships(room: &Room) -> Vec<Membership> {
+    known_memberships(room).await.unwrap_or_default()
+}
+
 /// Oldest first. A call membership outlives its sender's kick or ban, and must
 /// not earn them our media keys then.
-pub(crate) async fn active_memberships(room: &Room) -> Vec<Membership> {
+async fn known_memberships(room: &Room) -> Option<Vec<Membership>> {
     let now = now_ms();
-    let mut active = read_memberships(room).await;
+    let mut active = read_memberships(room).await?;
     active.retain(|m| m.is_active(now));
     let senders: BTreeSet<String> = active.iter().map(|m| m.user_id.clone()).collect();
     let mut absent = BTreeSet::new();
@@ -79,7 +84,7 @@ pub(crate) async fn active_memberships(room: &Room) -> Vec<Membership> {
     }
     active.retain(|m| !absent.contains(&m.user_id));
     active.sort_by(|a, b| (a.joined_ms, &a.member_id).cmp(&(b.joined_ms, &b.member_id)));
-    active
+    Some(active)
 }
 
 async fn participants(
@@ -313,7 +318,11 @@ pub(super) async fn watch_participants(
     let mut loading = std::pin::pin!(load_members(room.clone()));
     let mut loaded = false;
     loop {
-        let active = active_memberships(&room).await;
+        let Some(active) = known_memberships(&room).await else {
+            tracing::warn!("could not read the call's members; trying again");
+            tokio::time::sleep(PARTICIPANT_RECHECK).await;
+            continue;
+        };
         if active.iter().any(|m| m.backend_identity == ours.identity) {
             seen_own = true;
         } else if seen_own {

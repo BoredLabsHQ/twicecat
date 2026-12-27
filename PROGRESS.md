@@ -4996,3 +4996,7 @@ What the review left: comments, duplicates and long functions. No bug fixes.
 - [ ] Human (Linux desktop): share a screen with sound: the others hear the shared application, not themselves.
 - [ ] Human (Linux, X11): push-to-talk with a key and with a mouse button while another window has the focus.
 - [ ] Human: a call with real devices: join, start the camera, share a screen, leave.
+
+## Fixes before alpha 0.2 (no plan; branch fix/alpha-0.2; 2026-12-27)
+The medium and low bugs left over from the code review, then what the manual tests find.
+- [x] 1. Core. Closing the app no longer waits 10 s for the update check. Calls: a member whose key did not arrive gets the same key again instead of a new key for everyone every few seconds; someone muted before we joined shows as muted; a failed membership refresh is tried again after 30 s; an unreadable store no longer empties the call; the token request, the decline and the logout have time limits; a share that cannot be sent again stops its sound; a failed camera or share is reported as off. The room list, reply quotes and thread summaries hide spoilers. The last-account file is written in one piece. A missing DeepFilterNet model is reported once. (alpha02.1)
