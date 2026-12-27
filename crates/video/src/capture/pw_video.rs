@@ -12,8 +12,10 @@
 //! (`RT_PROCESS` is not set), so converting there only delays the next frame, never
 //! the graph.
 
+use std::cell::Cell;
 use std::io::Cursor;
 use std::os::fd::{BorrowedFd, OwnedFd, RawFd};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -168,6 +170,34 @@ impl Out {
     }
 }
 
+/// How the capture ends. The stream and the registry both report it, and the
+/// first report counts.
+struct Ending {
+    out: Arc<Mutex<Out>>,
+    streaming: Cell<bool>,
+}
+
+impl Ending {
+    fn end(&self, end: CaptureEnd) {
+        if let Ok(mut out) = self.out.lock()
+            && !out.ended
+        {
+            out.ended = true;
+            out.sink.ended(end);
+        }
+    }
+
+    /// A source that goes away once streaming ended by choice (the person stopped
+    /// sharing, the window closed); before that it is a loss.
+    fn source_gone(&self) {
+        self.end(if self.streaming.get() {
+            CaptureEnd::Stopped
+        } else {
+            CaptureEnd::Lost
+        });
+    }
+}
+
 /// The GPU side, when DMA-BUFs are offered.
 struct Gpu {
     converter: Converter,
@@ -211,7 +241,7 @@ struct Negotiated {
 }
 
 struct State {
-    out: Arc<Mutex<Out>>,
+    ending: Rc<Ending>,
     /// Set when reading a camera.
     camera: Option<CameraMode>,
     /// Made once a camera agreed MJPEG.
@@ -224,21 +254,9 @@ struct State {
     max_fps: u32,
     pace: Pace,
     started: Instant,
-    streaming: bool,
-    ended: bool,
 }
 
 impl State {
-    fn end(&mut self, end: CaptureEnd) {
-        if !self.ended {
-            self.ended = true;
-            if let Ok(mut out) = self.out.lock() {
-                out.ended = true;
-                out.sink.ended(end);
-            }
-        }
-    }
-
     /// Best first.
     fn offers(&self) -> Vec<Vec<u8>> {
         if let Some(mode) = self.camera {
@@ -321,8 +339,28 @@ fn run(
         Offer::Screen { dma_buf } => (None, dma_buf),
         Offer::Camera(mode) => (Some(mode), false),
     };
-    let state = State {
+    let ending = Rc::new(Ending {
         out: Arc::new(Mutex::new(Out { sink, ended: false })),
+        streaming: Cell::new(false),
+    });
+    // The session manager may leave the stream paused, without an error, when its
+    // source goes away (WirePlumber 0.5 does).
+    let Ok(registry) = core.get_registry_rc() else {
+        return failed("no PipeWire registry");
+    };
+    let _removed = registry
+        .add_listener_local()
+        .global_remove({
+            let ending = ending.clone();
+            move |id| {
+                if id == node {
+                    ending.source_gone();
+                }
+            }
+        })
+        .register();
+    let state = State {
+        ending,
         camera,
         mjpeg: None,
         gpu: if dma_buf { Gpu::open() } else { None },
@@ -332,8 +370,6 @@ fn run(
         max_fps: fps,
         pace: Pace::new(fps),
         started: Instant::now(),
-        streaming: false,
-        ended: false,
     };
     let offers = state.offers();
     let listener = stream
@@ -361,15 +397,12 @@ fn run(
     let _ = stream.disconnect();
 }
 
-/// A producer that goes away once streaming ended by choice (the person stopped
-/// sharing, the window closed); an error before that is a loss.
-fn state_changed(state: &mut State, new: StreamState) {
+fn state_changed(state: &State, new: StreamState) {
+    let ending = &state.ending;
     match new {
-        StreamState::Streaming => state.streaming = true,
-        StreamState::Error(_) if !state.streaming => state.end(CaptureEnd::Lost),
-        StreamState::Error(_) | StreamState::Unconnected if state.streaming => {
-            state.end(CaptureEnd::Stopped);
-        }
+        StreamState::Streaming => ending.streaming.set(true),
+        StreamState::Error(_) => ending.source_gone(),
+        StreamState::Unconnected if ending.streaming.get() => ending.source_gone(),
         _ => {}
     }
 }
@@ -664,7 +697,7 @@ fn param_changed(stream: &pw::stream::Stream, state: &mut State, id: u32, param:
                 color: SENT,
             });
             if state.mjpeg.is_none() {
-                let out = state.out.clone();
+                let out = state.ending.out.clone();
                 state.mjpeg = Some(MjpegPool::new(Box::new(move |frame| {
                     Out::frame(&out, frame);
                 })));
@@ -839,7 +872,7 @@ fn process(stream: &pw::stream::Stream, state: &mut State) {
         _ => return,
     };
     state.pace.taken(now);
-    Out::frame(&state.out, frame);
+    Out::frame(&state.ending.out, frame);
 }
 
 /// Where a frame is in a shared-memory block.
@@ -1002,7 +1035,7 @@ fn fall_back_to_shm(stream: &pw::stream::Stream, state: &mut State) {
     let offers = state.offers();
     let mut pods: Vec<&Pod> = offers.iter().filter_map(|b| Pod::from_bytes(b)).collect();
     if stream.update_params(&mut pods).is_err() {
-        state.end(CaptureEnd::Lost);
+        state.ending.end(CaptureEnd::Lost);
     }
 }
 
@@ -1369,6 +1402,25 @@ mod tests {
 
         fn ended(&mut self, end: CaptureEnd) {
             let _ = self.ended.send(end);
+        }
+    }
+
+    #[test]
+    fn a_source_gone_is_a_stop_once_streaming_and_is_said_once() {
+        for (streaming, expected) in [(false, CaptureEnd::Lost), (true, CaptureEnd::Stopped)] {
+            let (frames, _) = mpsc::channel();
+            let (ended_tx, ended) = mpsc::channel();
+            let sink = Box::new(ToChannel {
+                frames,
+                ended: ended_tx,
+            });
+            let ending = Ending {
+                out: Arc::new(Mutex::new(Out { sink, ended: false })),
+                streaming: Cell::new(streaming),
+            };
+            ending.source_gone();
+            ending.end(CaptureEnd::Lost);
+            assert_eq!(ended.try_iter().collect::<Vec<_>>(), [expected]);
         }
     }
 
