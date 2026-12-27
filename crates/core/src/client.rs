@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::{Client, ClientBuildError, Error as SdkError, HttpError};
@@ -160,6 +161,9 @@ pub(crate) enum ServerSpec<'a> {
 ///
 /// A login response must not move the client to another, possibly cleartext, homeserver after the
 /// policy check, so its well-known part is ignored.
+///
+/// The stores are used by this process only: the SDK's default lock between processes writes to
+/// the disk 20 times a second for as long as the app runs.
 pub(crate) async fn build_client(
     store_dir: &Path,
     passphrase: &str,
@@ -181,6 +185,7 @@ pub(crate) async fn build_client(
     let client = builder
         .with_encryption_settings(encryption_settings())
         .sqlite_store(store_dir, Some(passphrase))
+        .cross_process_store_config(CrossProcessLockConfig::SingleProcess)
         .handle_refresh_tokens()
         .media_fetcher(std::sync::Arc::new(crate::media_fetch::CappedMediaFetcher))
         .respect_login_well_known(false)
@@ -251,6 +256,19 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn the_stores_take_no_lock_between_processes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let server = ServerSpec::Url("http://127.0.0.1:9");
+        let client = build_client(dir.path(), "passphrase", server)
+            .await
+            .expect("client builds without network");
+        assert!(matches!(
+            client.cross_process_lock_config(),
+            CrossProcessLockConfig::SingleProcess
+        ));
+    }
 
     #[test]
     fn full_mxid_needs_exact_equality() {
