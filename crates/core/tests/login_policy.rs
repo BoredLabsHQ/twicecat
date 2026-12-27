@@ -132,3 +132,16 @@ fn a_url_set_in_the_environment_is_kept_and_ipv6_is_bracketed() {
     assert!(common::is_local_homeserver(&v["HOMESERVER_URL"]));
     assert_eq!(v["LIVEKIT_URL"], "ws://localhost:7999");
 }
+
+#[test]
+fn the_tests_that_use_the_second_call_service_need_the_dev_flag_set_to_1() {
+    assert_eq!(common::local_sfu_flag(Some("1")), Ok(()));
+    for value in [None, Some(""), Some("0"), Some("true")] {
+        let message = common::local_sfu_flag(value).unwrap_err();
+        assert!(
+            message.contains("TWICECAT_DEV_ALLOW_LOCAL_SFU=1")
+                && message.contains("scripts/run-integration-tests.sh"),
+            "{message}"
+        );
+    }
+}

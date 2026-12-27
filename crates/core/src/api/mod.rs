@@ -21,7 +21,7 @@ pub use audio::{
     AUDIO_FRAME_LEN, AudioBackend, AudioDevice, AudioDeviceId, AudioDevices, AudioProcessing,
     AudioSettings, AudioStats, CallSounds, CleaningAnnouncement, EnhancerBackend, GpuBackend,
     GpuEnhancement, InputLevel, InputMode, NoiseSuppression, NsLevel, PushToTalkBindings,
-    RemoteCleaning, SkipCleaned, VirtualAudio, VoiceCleaning, limits,
+    RemoteCleaning, RtcMode, RtcModeChoice, SkipCleaned, VirtualAudio, VoiceCleaning, limits,
 };
 pub use call::{
     CallEndReason, CallIntent, CallMemberView, CallState, CleaningStatus, MAX_CALL_MEMBERS,
@@ -1233,6 +1233,21 @@ pub enum CoreEvent {
         /// [`MAX_CALL_MEMBERS`]. Not who speaks or is muted: that is known
         /// only for the call this device is in ([`CoreEvent::CallParticipants`]).
         members: Vec<CallMemberView>,
+    },
+    /// Whether the homeserver supports Matrix 2.0 calls (sticky events).
+    /// Sent once per session after sync starts; a failed check reads as
+    /// `false` and is tried again at the next join.
+    CallModeSupport {
+        /// `Matrix2` can be chosen and takes effect.
+        matrix2_available: bool,
+    },
+    /// The format the call being joined in `room_id` uses, fixed for that
+    /// join. Sent before [`CallState::Connected`].
+    CallMode {
+        /// Room of the call.
+        room_id: RoomId,
+        /// The chosen format.
+        mode: RtcMode,
     },
     /// Someone rings this user, or (with `ring: false`) lets them know a
     /// call started in a group room.

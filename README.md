@@ -6,7 +6,9 @@ A native desktop [Matrix](https://matrix.org) client, written in Rust with [iced
 
 - **Chat:** rooms and direct messages, replies, edits, reactions, mentions and markdown, files and images, notifications.
 - **End-to-end encryption:** device verification, cross-signing, key backup and recovery, sessions.
-- **Calls:** voice and video calls (MatrixRTC on a LiveKit SFU, compatible with Element Call), screen sharing, push-to-talk with a global key or a gamepad button, and noise suppression on the CPU or the GPU.
+- **Calls:** voice and video calls (MatrixRTC on a LiveKit SFU, compatible with Element Call, in its Compatibility and Matrix 2.0 modes), screen sharing, push-to-talk with a global key or a gamepad button, and noise suppression on the CPU or the GPU.
+
+**Known limits:** if Twicecat crashes during a Matrix 2.0 call in an encrypted room, people who joined the room, or signed in on a new device, after Twicecat joined the call can keep seeing it in the call for up to an hour (call pill, ringing and room list count), as with Element Call.
 
 ![The main window with a room open](docs/images/room.png)
 
@@ -88,7 +90,7 @@ scripts/stack.sh up -d --wait
 scripts/create-test-users.sh
 ```
 
-Then point the app at it, for example `cargo run --release -p twicecat-app -- --ephemeral --homeserver http://127.0.0.1:8008`. `scripts/run-integration-tests.sh` runs the tests that need the stack, and `scripts/stack.sh down -v` removes it. [`docs/testing.md`](docs/testing.md) explains the test tiers and what runs where.
+Then point the app at it, for example `cargo run --release -p twicecat-app -- --ephemeral --homeserver http://127.0.0.1:8008`. `scripts/run-integration-tests.sh` runs the tests that need the stack, and `scripts/stack.sh down -v` removes it. The second local call service needs `TWICECAT_DEV_ALLOW_LOCAL_SFU=1` (it only takes effect against a homeserver on loopback). Only the integration scripts set it: for one direct run, put it before the command, as in `TWICECAT_DEV_ALLOW_LOCAL_SFU=1 cargo test -p twicecat-core --test call_media -- --ignored`, or the same before `cargo run`. [`docs/testing.md`](docs/testing.md) explains the test tiers and what runs where.
 
 To regenerate the screenshots, run the UI gallery. It writes a PNG of every screen, in every colour set, mode and density, and an `index.html`, without a window:
 

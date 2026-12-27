@@ -54,9 +54,11 @@ tls_certificate_path: /data/localhost.tls.crt
 tls_private_key_path: /data/localhost.tls.key
 # MatrixRTC: MSC4143 transport discovery (/rtc/transports) pointing at the
 # local lk-jwt-service, and MSC4140 delayed events for crash-safe call leave.
+# MSC4354 sticky events carry Matrix 2.0 `m.rtc.member` memberships.
 experimental_features:
   msc4143_enabled: true
   msc4502_enabled: true
+  msc4354_enabled: true
 matrix_rtc:
   transports:
     - type: livekit
@@ -80,6 +82,10 @@ YAML
     grep -q '^  msc4502_enabled' /data/homeserver.yaml ||
         sed -i 's|^  msc4143_enabled: true|  msc4143_enabled: true\n  msc4502_enabled: true|' /data/homeserver.yaml
 fi
+# MSC4354 (sticky events) on every start, so an existing volume gets it too:
+# drop any such line, then add exactly one under experimental_features.
+sed -i '/^  msc4354_enabled:/d' /data/homeserver.yaml
+sed -i 's|^experimental_features:[[:space:]]*$|&\n  msc4354_enabled: true|' /data/homeserver.yaml
 # The tests share three accounts and create rooms, invites and messages from
 # the same user in bursts. Synapse's defaults (e.g. 10 room creations, then
 # one per minute) answer with 429 and the SDK sleeps out `retry_after`, which

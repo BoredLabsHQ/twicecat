@@ -31,6 +31,8 @@ mod own_membership;
 mod participants;
 pub(crate) mod ringing;
 mod sfus;
+mod sticky;
+mod sticky_calls;
 mod video;
 pub(crate) mod watcher;
 
@@ -64,7 +66,8 @@ use self::media::{ConnectionShared, Publish, SfuConnection, SharedFlags};
 pub(crate) use self::media::{MediaNotice, VideoSource};
 use self::membership::MEMBERSHIP_EXPIRES;
 use self::own_membership::{
-    OwnMembership, REJOIN_GIVE_UP, keep_membership, schedule_delayed_leave, send_membership,
+    Format, Join, OwnMembership, REJOIN_GIVE_UP, join_content, keep_membership,
+    schedule_delayed_leave, send_membership,
 };
 pub(crate) use self::participants::active_memberships;
 use self::participants::{Ours, watch_participants};
@@ -72,9 +75,14 @@ use self::sfus::{Expected, Remotes, SfuManager, manage_sfus};
 use self::video::Videos;
 use crate::api::{
     AudioSettings, CallIntent, CallSounds, CoreError, CoreEvent, EncoderBackend, LocalVideo,
-    RemoteCleaning, RoomId, SoundSource, UserId, VideoKind, VideoQuality, VideoTrackId,
-    VoiceCleaning,
+    RemoteCleaning, RoomId, RtcMode, RtcModeChoice, SoundSource, UserId, VideoKind, VideoQuality,
+    VideoTrackId, VoiceCleaning,
 };
+
+/// Forgets the parsed sticky call memberships of `own`'s rooms (logout).
+pub(crate) fn forget_sticky_memberships(own: &str) {
+    sticky::forget_user(own);
+}
 
 pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
@@ -112,7 +120,8 @@ pub(crate) fn user_volume(volumes: &UserVolumes, user: &UserId, source: SoundSou
 pub(crate) struct CallSession {
     pub room_id: RoomId,
     room: Room,
-    state_key: String,
+    /// How our membership is sent, fixed for this call.
+    format: Format,
     delay_id: Arc<Mutex<Option<String>>>,
     /// Our SFU, where we publish.
     own: Option<SfuConnection>,
@@ -128,6 +137,8 @@ pub(crate) struct CallSession {
     own_identity: String,
     /// Media is end-to-end encrypted (the room is).
     pub encrypted: bool,
+    /// The format this call uses, fixed for the whole join.
+    pub mode: RtcMode,
     /// Receives the other members' call keys, in an encrypted room.
     key_handler: Option<EventHandlerHandle>,
     /// The notification we sent as the first member, to tell its declines.
@@ -178,10 +189,21 @@ async fn send_notification(
 ) -> Option<String> {
     let ring = room.is_direct().await.unwrap_or(false);
     let content = ringing::notification_content(membership_event, ring, now_ms(), intent);
-    let sent = tokio::time::timeout(
-        CALL_STEP_LIMIT,
-        room.send_raw(ringing::NOTIFICATION_EVENT, content),
-    )
+    let sent = tokio::time::timeout(CALL_STEP_LIMIT, async {
+        // Sticky where the server supports it (as js-sdk): a device that
+        // syncs late still gets it. Not knowing counts as not supported.
+        let sticky = room
+            .client()
+            .supports_sticky_events()
+            .await
+            .unwrap_or(false);
+        let send = room.send_raw(ringing::NOTIFICATION_EVENT, content);
+        if sticky {
+            send.with_sticky_duration(ringing::sticky_duration()).await
+        } else {
+            send.await
+        }
+    })
     .await;
     match sent {
         Ok(Ok(sent)) => Some(sent.response.event_id.to_string()),
@@ -220,6 +242,14 @@ async fn own_livekit_service(
         .ok_or_else(|| CoreError::Call("this homeserver offers no call service".into()))
 }
 
+/// What the engine decides about a join, apart from the room.
+pub(crate) struct JoinOptions<'a> {
+    /// Publish here instead of on our homeserver's call service.
+    pub service_override: Option<&'a str>,
+    /// The user's choice of the membership format.
+    pub rtc_mode: RtcModeChoice,
+}
+
 impl CallSession {
     /// Joins the room's call, publishing on `service_override` or our
     /// homeserver's call service. On failure nothing stays published.
@@ -230,8 +260,12 @@ impl CallSession {
         audio: CallAudio,
         events: mpsc::Sender<CoreEvent>,
         volumes: UserVolumes,
-        service_override: Option<&str>,
+        options: JoinOptions<'_>,
     ) -> Result<Self, CoreError> {
+        let JoinOptions {
+            service_override,
+            rtc_mode,
+        } = options;
         let sdk_id = crate::timeline::parse_room_id(&room_id)?;
         let room = client
             .get_room(&sdk_id)
@@ -257,24 +291,66 @@ impl CallSession {
         let version = room
             .version()
             .map_or_else(|| "1".to_owned(), |v| v.as_str().to_owned());
-        let state_key = membership::state_key(&user_id, &device_id, &version);
+        // The format is chosen once, here, and kept for the whole join,
+        // rejoins included. The members are read once: they also tell
+        // whether we are the first, who rings the others.
+        let own_identity = membership::member_id(&user_id, &device_id);
+        let others: Vec<_> = active_memberships(&room)
+            .await
+            .into_iter()
+            .filter(|m| m.backend_identity != own_identity)
+            .collect();
+        let first = others.is_empty();
+        // The homeserver is asked only when the answer can matter, and a
+        // hung lookup fails the join only when the user asked for Matrix 2.0.
+        let sticky_supported = match rtc_mode {
+            RtcModeChoice::Matrix2 => {
+                bounded("checking the homeserver's features", async {
+                    Ok(client.supports_sticky_events().await.unwrap_or(false))
+                })
+                .await?
+            }
+            RtcModeChoice::Automatic if membership::all_sticky(&others) => {
+                bounded("checking the homeserver's features", async {
+                    Ok(client.supports_sticky_events().await.unwrap_or(false))
+                })
+                .await
+                .unwrap_or(false)
+            }
+            RtcModeChoice::Automatic | RtcModeChoice::Compatibility => false,
+        };
+        let mode = membership::choose_mode(rtc_mode, sticky_supported, &others);
+        if rtc_mode == RtcModeChoice::Matrix2 && mode == RtcMode::Compatibility {
+            tracing::warn!("Matrix 2.0 calls need sticky events; joining in compatibility mode");
+        }
+        tracing::info!(?rtc_mode, ?mode, "chose the MatrixRTC mode for this call");
+        let format = if mode == RtcMode::Matrix2 {
+            Format::new_sticky()
+        } else {
+            Format::State {
+                state_key: membership::state_key(&user_id, &device_id, &version),
+            }
+        };
 
         // A delayed leave that timed out here but reached the server only
         // clears a membership that was never sent.
         let delay_id = bounded(
             "preparing the call membership",
-            schedule_delayed_leave(client, &room, &state_key),
+            schedule_delayed_leave(client, &room, &format),
         )
         .await?;
         let joined_ms = now_ms();
-        let content = membership::join_content(
-            &user_id,
-            &device_id,
-            &service_url,
-            room_id.as_str(),
+        let content = join_content(
+            &format,
+            &Join {
+                user_id: &user_id,
+                device_id: &device_id,
+                service_url: &service_url,
+                room_id: room_id.as_str(),
+                intent,
+            },
             None,
             MEMBERSHIP_EXPIRES,
-            intent,
         );
         let delay_id = Arc::new(Mutex::new(delay_id));
         let flags = SharedFlags::default();
@@ -291,13 +367,12 @@ impl CallSession {
         let cues = CueHandle::new(audio.voice.clone(), sounds_rx);
         let (to_engine, notices) = mpsc::channel(8);
         let (notices_all, from_connections) = mpsc::channel(16);
-        let own_identity = membership::member_id(&user_id, &device_id);
         let remotes: Remotes = Arc::default();
         let videos = Videos::new(&user_id, &device_id, Some(to_engine.clone()));
         let mut session = Self {
             room_id: room_id.clone(),
             room: room.clone(),
-            state_key: state_key.clone(),
+            format: format.clone(),
             delay_id: delay_id.clone(),
             own: None,
             remotes: remotes.clone(),
@@ -308,6 +383,7 @@ impl CallSession {
             sounds,
             own_identity: own_identity.clone(),
             encrypted,
+            mode,
             key_handler: None,
             notification: None,
             notices,
@@ -320,7 +396,7 @@ impl CallSession {
             OwnMembership {
                 client: client.clone(),
                 room: room.clone(),
-                state_key: state_key.clone(),
+                format,
                 user_id: user_id.clone(),
                 device_id: device_id.clone(),
                 service_url: service_url.clone(),
@@ -355,15 +431,9 @@ impl CallSession {
                 },
             ));
         }
-        // Whether anyone else is in the call before we join: the first member
-        // rings the others (js-sdk `sendCallNotify`).
-        let first = active_memberships(&room)
-            .await
-            .iter()
-            .all(|m| m.backend_identity == own_identity);
         let membership_event = match bounded(
             "sending the call membership",
-            send_membership(&room, &state_key, content),
+            send_membership(&room, &session.format, content),
         )
         .await
         {
@@ -421,7 +491,10 @@ impl CallSession {
             session.tasks.push(tokio::spawn(e2ee::distribute_keys(
                 client.clone(),
                 room_id.as_str().to_owned(),
-                own_identity.clone(),
+                e2ee::OwnKeys {
+                    identity: own_identity.clone(),
+                    format: session.format.clone(),
+                },
                 planner,
                 provider,
                 key_index,
@@ -432,6 +505,10 @@ impl CallSession {
         session.tasks.push(tokio::spawn(
             videos.clone().report(room_id.clone(), events.clone()),
         ));
+        let allow_local = allow_local_sfu(
+            std::env::var(DEV_ALLOW_LOCAL_SFU).ok().as_deref(),
+            client.homeserver().as_str(),
+        );
         session.tasks.push(tokio::spawn(watch_participants(
             room,
             room_id.clone(),
@@ -444,6 +521,7 @@ impl CallSession {
                 service: service_url.clone(),
                 expected: expected_tx,
                 recipients,
+                allow_local,
                 gone: own_gone,
                 cues,
             },
@@ -455,6 +533,7 @@ impl CallSession {
                 own_service: service_url,
                 shared,
                 remotes,
+                allow_local,
             },
             own_expected,
             expected_rx,
@@ -633,7 +712,36 @@ impl CallSession {
             remote.close().await;
         }
         let delay_id = self.delay_id.lock().await.take();
-        own_membership::remove(&self.room, &self.state_key, delay_id).await;
+        own_membership::remove(&self.room, &self.format, delay_id).await;
+    }
+}
+
+/// The developer setting that lets other members' call services on loopback
+/// be used (the local development stack runs two of them). Off otherwise:
+/// inferring it from a loopback homeserver would also enable it for users
+/// behind a local proxy or tunnel, and let any call member make us send our
+/// OpenID token to a service on this machine. Only the integration test
+/// scripts set it (`scripts/run-integration-tests.sh`); for one direct run,
+/// `TWICECAT_DEV_ALLOW_LOCAL_SFU=1 cargo test ...` (or `cargo run ...`).
+const DEV_ALLOW_LOCAL_SFU: &str = "TWICECAT_DEV_ALLOW_LOCAL_SFU";
+
+/// The setting's value `1` turns it on, and only against a homeserver on
+/// loopback (the local stack): left set against a real homeserver, it would
+/// let any call member make us send requests to this machine. Anything else, or none, is off. The host is
+/// parsed, not matched as text: `127.0.0.1.evil.example` is a name.
+fn allow_local_sfu(value: Option<&str>, homeserver: &str) -> bool {
+    value == Some("1") && homeserver_is_loopback(homeserver)
+}
+
+fn homeserver_is_loopback(homeserver: &str) -> bool {
+    let Ok(url) = url::Url::parse(homeserver) else {
+        return false;
+    };
+    match url.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
     }
 }
 
@@ -655,5 +763,33 @@ mod tests {
         assert_eq!(started.elapsed(), CALL_STEP_LIMIT);
         // A step that answers in time keeps its result.
         assert_eq!(bounded("x", async { Ok(7) }).await, Ok(7));
+    }
+
+    #[test]
+    fn loopback_services_of_other_members_need_the_explicit_dev_flag() {
+        let local = "http://127.0.0.1:8008";
+        assert!(!allow_local_sfu(None, local));
+        assert!(!allow_local_sfu(Some(""), local));
+        assert!(!allow_local_sfu(Some("0"), local));
+        assert!(!allow_local_sfu(Some("true"), local));
+        assert!(allow_local_sfu(Some("1"), local));
+        assert!(allow_local_sfu(Some("1"), "http://localhost:8008/"));
+        assert!(allow_local_sfu(Some("1"), "http://[::1]:8008"));
+    }
+
+    #[test]
+    fn the_dev_flag_needs_a_loopback_homeserver_too() {
+        for remote in [
+            "https://matrix.example.org",
+            "https://127.0.0.1.evil.example",
+            "http://localhost.evil.example",
+            "https://evil.example/127.0.0.1",
+            "https://127.0.0.1@evil.example",
+            "http://10.0.0.5:8008",
+            "not a url",
+            "",
+        ] {
+            assert!(!allow_local_sfu(Some("1"), remote), "{remote}");
+        }
     }
 }

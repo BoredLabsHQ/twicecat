@@ -2291,6 +2291,8 @@ impl App {
             | CoreEvent::CallDeclined { .. }
             | CoreEvent::AudioDevices(_)
             | CoreEvent::AudioSettings(_)
+            | CoreEvent::CallModeSupport { .. }
+            | CoreEvent::CallMode { .. }
             | CoreEvent::InputLevel(_)
             | CoreEvent::AudioStats(_)
             | CoreEvent::GpuEnhancement(_)) => {

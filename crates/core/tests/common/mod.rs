@@ -115,6 +115,31 @@ pub fn assert_local_homeserver(url: &str) {
     );
 }
 
+/// Whether `value`, that of `TWICECAT_DEV_ALLOW_LOCAL_SFU`, lets a core use
+/// the second call service of the local stack; if not, why.
+pub fn local_sfu_flag(value: Option<&str>) -> Result<(), String> {
+    if value == Some("1") {
+        return Ok(());
+    }
+    Err(
+        "this test uses the second call service on loopback: set TWICECAT_DEV_ALLOW_LOCAL_SFU=1, \
+         as scripts/run-integration-tests.sh does"
+            .to_owned(),
+    )
+}
+
+/// Panics at once, rather than timing out, unless the environment lets the
+/// cores use the second call service; call first in such a test.
+pub fn require_local_sfu_flag() {
+    if let Err(why) = local_sfu_flag(
+        std::env::var("TWICECAT_DEV_ALLOW_LOCAL_SFU")
+            .ok()
+            .as_deref(),
+    ) {
+        panic!("{why}");
+    }
+}
+
 /// Starts a core on `dir` against the local homeserver, with `audio` as
 /// its audio devices.
 pub fn start_core_with_audio(

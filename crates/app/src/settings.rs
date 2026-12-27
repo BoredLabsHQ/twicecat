@@ -505,7 +505,7 @@ pub enum SettingsPage {
     /// Default modes, keywords and the three local toggles.
     Notifications,
     /// The microphone, the speakers, how to talk and noise reduction. With
-    /// the advanced switch on, the nine audio pages are listed under it (see
+    /// the advanced switch on, the ten audio pages are listed under it (see
     /// [`Self::AudioDetail`]).
     VoiceAudio,
     /// One of the audio pages (Devices, Talking, ...) that the advanced
