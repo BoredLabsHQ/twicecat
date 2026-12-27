@@ -1,10 +1,5 @@
-//! Video commands of `twicecat-cli`: send the core's test pattern as the
-//! camera or a screen share, share the screen (the system's picker, or a
-//! source from `/video sources` on X11), send a camera from `/video
-//! cameras`, list the call's video tracks, pick
-//! their layers, print their statistics and the encoders this machine has.
-//! A terminal shows no pictures, so received frames are only counted by the
-//! core's statistics.
+//! Video commands of `twicecat-cli`. A terminal shows no pictures, so received
+//! frames are only counted by the core's statistics.
 
 use twicecat_core::api::{
     Command, CoreEvent, LocalVideo, ScreenSource, ScreenSourceKind, ScreenSources, VideoDevice,
@@ -20,44 +15,39 @@ pub(crate) const USAGE: &str = "/video | /video pattern <720p|1080p|1440p|2160p>
      | /video off [screen] | /video view <n> <width>x<height>|hide | /video stats \
      | /video encoders";
 
-/// A parsed `/video` command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum VideoCmd {
-    /// List the call's video tracks.
     List,
-    /// Send the test pattern as our camera or screen share.
     Pattern {
         kind: VideoKind,
         quality: VideoQuality,
     },
-    /// List what can be shared.
     Sources,
-    /// Share the screen: source `n` from `/video sources` (X11), or the
-    /// system's picker; with the sound of other applications.
+    /// `source` is a number from `/video sources` (X11); `None` is the system's
+    /// picker.
     Share {
         quality: VideoQuality,
         source: Option<usize>,
         sound: bool,
     },
-    /// List the cameras.
     Cameras,
-    /// Send camera `n` from `/video cameras`, or the settings' or default
-    /// one.
+    /// `device` is a number from `/video cameras`; `None` is the one in the
+    /// settings, else the default.
     Camera {
         quality: VideoQuality,
         device: Option<usize>,
     },
-    /// Stop sending our camera or screen share.
     Off(VideoKind),
-    /// Show track `n` (from `/video`) at this size, or hide it.
-    View { n: usize, size: Option<(u32, u32)> },
-    /// Print the next statistics.
+    /// `n` is from `/video`; no `size` hides the track.
+    View {
+        n: usize,
+        size: Option<(u32, u32)>,
+    },
+    /// The next ones that arrive.
     Stats,
-    /// List the encoders this machine has.
     Encoders,
 }
 
-/// The quality of a size and rate, as the core names them.
 fn quality(res: &str, fps: &str) -> Option<VideoQuality> {
     match (res, fps) {
         ("720p", "30") => Some(VideoQuality::Hd720p30),
@@ -77,7 +67,6 @@ fn kind(word: Option<&str>) -> Option<VideoKind> {
     }
 }
 
-/// Parses the arguments of `/video`.
 pub(crate) fn parse(arg: &str) -> Result<VideoCmd, &'static str> {
     let words: Vec<&str> = arg.split_whitespace().collect();
     match words.as_slice() {
@@ -129,14 +118,13 @@ pub(crate) fn parse(arg: &str) -> Result<VideoCmd, &'static str> {
     }
 }
 
-/// What the CLI knows about the call's video.
 #[derive(Default)]
 pub(crate) struct Video {
     tracks: Vec<VideoTrackView>,
     show_stats: bool,
-    /// What `/video sources` listed last.
+    /// As `/video sources` listed them last.
     sources: Vec<ScreenSource>,
-    /// What `/video cameras` listed last.
+    /// As `/video cameras` listed them last.
     cameras: Vec<VideoDevice>,
 }
 
@@ -174,7 +162,7 @@ fn track_line(n: usize, t: &VideoTrackView) -> String {
 }
 
 impl Video {
-    /// Handles one command: the commands to send and the lines to print.
+    /// The commands to send and the lines to print.
     pub(crate) fn command(&mut self, cmd: VideoCmd) -> (Vec<Command>, Vec<String>) {
         match cmd {
             VideoCmd::List if self.tracks.is_empty() => {
@@ -274,7 +262,7 @@ impl Video {
         }
     }
 
-    /// Handles a video event: the lines to print.
+    /// The lines to print.
     pub(crate) fn event(&mut self, event: CoreEvent) -> Vec<String> {
         match event {
             CoreEvent::VideoTracks { tracks, .. } => {
@@ -361,7 +349,6 @@ impl Video {
             .collect()
     }
 
-    /// The cameras, numbered, with their modes (largest first).
     fn camera_lines(&self) -> Vec<String> {
         if self.cameras.is_empty() {
             return vec!["[video] No camera.".into()];
@@ -426,7 +413,6 @@ impl Video {
     }
 }
 
-/// The encoders, best first, and the one in use.
 fn encoder_lines(encoders: &VideoEncoders) -> Vec<String> {
     let mut lines: Vec<String> = encoders
         .encoders

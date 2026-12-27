@@ -1,25 +1,5 @@
-//! What a move of an item of the rail does (sidebar plan, Task 7): the
-//! operations of the options card, in the order that makes it.
-//!
-//! The rail now reorders by dragging only (sidebar rework plan, S4): a drop
-//! becomes a place before or after another item (`rail_reorder::target`) and
-//! goes through [`plan`], so it uses the same `MoveSpace` and `MoveFolder`
-//! operations as the card. The planner still works out drops *into* a folder
-//! or a space (`Zone::Into`): the card's Move to folder, New folder and Remove
-//! from folder are checked against it by the tests below, which keeps the two
-//! from drifting apart.
-//!
-//! Dragging adds no way to change the layout that the options card of Task 6
-//! does not have. A drop is worked out as a list of [`Op`]s, each one of
-//! those the card produces (`Move up`, `Move down`, `Move to folder`, `New
-//! folder`, `Remove from folder`): "before this one" is as many `Move up` or
-//! `Move down` steps as it takes, and "make a folder with this space" is a
-//! new folder around the target followed by moving the dragged space into it.
-//! The list is done as one change, saved once. The tests below check, for
-//! each kind of target, that the card's buttons in the same order give the
-//! same layout.
-//!
-//! Nothing here logs, and no `Debug` shows a room ID.
+//! What a move of a rail item does, as the operations the options card
+//! produces. The tests check that both give the same layout.
 
 use twicecat_core::api::{RailEntry, RoomId, SidebarLayout};
 
@@ -27,20 +7,13 @@ use crate::drag::{Target, Zone};
 use crate::sidebar::{self, Dir, FolderTarget, Op};
 use crate::spaces::RailKey;
 
-/// The operations that make dropping `item` on `target` (empty when the drop
-/// does nothing: onto itself, a folder into a folder, a move to where it
-/// already is). `known` are the top-level spaces the core reports, as for
-/// [`sidebar::SidebarModel::apply_known`].
+/// The operations that drop `item` on `target`; none when nothing would change.
+/// `known` are the top-level spaces the core reports.
 ///
-/// What each drop means:
-/// - before or after a top-level item: the dragged one goes there, out of its
-///   folder first when it was in one;
-/// - into a folder: the space goes to the end of the folder;
-/// - into a space: a new folder is made around that space and the dragged
-///   space goes into it;
-/// - onto a space inside a folder: the dragged space joins that folder (or
-///   is reordered inside it when it is from there);
-/// - a folder can only be moved before or after another top-level item.
+/// - into a space: a new folder around it takes both;
+/// - onto a space inside a folder: joins that folder, or is reordered inside
+///   it;
+/// - a folder only moves before or after a top-level item.
 pub fn plan(
     layout: &SidebarLayout,
     known: &[RoomId],
@@ -61,7 +34,6 @@ pub fn plan(
     let zone = target.zone;
     match (item, &target.item) {
         (RailKey::Folder(_), _) => {
-            // A folder only moves among the top-level items.
             if matches!(target_at, Place::Nested(_)) || zone == Zone::Into {
                 return ops;
             }
@@ -114,12 +86,9 @@ pub fn plan(
     ops
 }
 
-/// Where an item of the rail is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// On the rail itself.
     Top,
-    /// A space inside this folder.
     Nested(u16),
 }
 
@@ -130,7 +99,7 @@ fn to_folder(id: &RoomId, folder: u16) -> Op {
     }
 }
 
-/// Where `key` is drawn, or `None` when the rail does not draw it.
+/// `None` when the rail does not draw it.
 fn place(view: &SidebarLayout, known: &[RoomId], key: &RailKey) -> Option<Place> {
     for entry in &view.rail {
         match (entry, key) {
@@ -151,7 +120,6 @@ fn place(view: &SidebarLayout, known: &[RoomId], key: &RailKey) -> Option<Place>
     None
 }
 
-/// The folder that holds `space`.
 fn folder_of(layout: &SidebarLayout, space: &RoomId) -> Option<u16> {
     layout.rail.iter().find_map(|entry| match entry {
         RailEntry::Folder(f) if f.spaces.contains(space) => Some(f.id),
@@ -159,7 +127,6 @@ fn folder_of(layout: &SidebarLayout, space: &RoomId) -> Option<u16> {
     })
 }
 
-/// Takes a space out of its folder first (the card's "Remove from folder").
 fn detach(sim: &mut SidebarLayout, known: &[RoomId], id: &RoomId, at: Place, ops: &mut Vec<Op>) {
     if matches!(at, Place::Nested(_)) {
         let op = Op::RemoveFromFolder(id.clone());
@@ -169,7 +136,7 @@ fn detach(sim: &mut SidebarLayout, known: &[RoomId], id: &RoomId, at: Place, ops
     }
 }
 
-/// The drawn items that `key` is among: the rail, or its folder.
+/// The drawn items `key` is among: the rail's, or its folder's.
 fn siblings(view: &SidebarLayout, known: &[RoomId], key: &RailKey) -> Vec<RailKey> {
     if let RailKey::Space(id) = key
         && let Some(folder) = view.rail.iter().find_map(|entry| match entry {
@@ -194,8 +161,8 @@ fn siblings(view: &SidebarLayout, known: &[RoomId], key: &RailKey) -> Vec<RailKe
         .collect()
 }
 
-/// Steps `item` up or down, one drawn neighbour at a time, until it is right
-/// before or right after the target: the card's Move up and Move down.
+/// Steps `item` over one drawn neighbour at a time until it is next to the
+/// target, as the card's Move up and Move down do.
 fn reorder(
     sim: &mut SidebarLayout,
     known: &[RoomId],

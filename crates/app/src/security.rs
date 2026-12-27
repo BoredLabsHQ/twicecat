@@ -1,6 +1,3 @@
-//! Security state of the app: the banner, the Confirm-your-identity and
-//! recovery screens (plan Q5, Q6). Pure: nothing here sends a command.
-
 use std::fmt;
 use std::time::Duration;
 
@@ -15,41 +12,32 @@ use crate::screens::login;
 use crate::state::{App, Message};
 use crate::text_safety;
 
-/// Widget ID of the restore field.
 pub const RESTORE_INPUT_ID: &str = "security-restore-input";
-/// Widget ID of the password field.
 pub const REAUTH_INPUT_ID: &str = "security-reauth-input";
 
-/// Said after a reset that failed or was cancelled: the attempt deletes the
-/// key backup (plan Q14), whatever came after.
+/// Shown after a reset that failed or was cancelled: any attempt deletes the key backup.
 pub const BACKUP_GONE: &str =
     "Your key backup was deleted by the reset attempt. Set up recovery again once you are in.";
 
-/// The core's text for `EnableRecovery` on an account whose backup exists
-/// (`security.rs` of the core); matched by this part only.
+/// Part of the core's error text for `EnableRecovery` on an account that has a backup.
 const BACKUP_EXISTS_PART: &str = "key backup already exists";
 
-/// How long a copied recovery key may stay on the clipboard (plan Q5).
 pub const CLIPBOARD_CLEAR_AFTER: Duration = Duration::from_secs(60);
 
-/// A bar at the top of the main view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Banner {
-    /// This device is not verified. Never dismissible (plan Q6).
+    /// Never dismissible.
     DeviceUnverified,
-    /// Recovery is not set up.
     RecoveryDisabled,
     /// Recovery is set up, but this device lacks the secrets.
     RecoveryIncomplete,
 }
 
 impl Banner {
-    /// Whether the user may dismiss the banner for the session.
     pub fn dismissible(self) -> bool {
         !matches!(self, Self::DeviceUnverified)
     }
 
-    /// The banner's text.
     pub fn text(self) -> &'static str {
         match self {
             Self::DeviceUnverified => {
@@ -68,10 +56,7 @@ impl Banner {
     }
 }
 
-/// The banner to show, if any. A device that is `Unverified` always gives the
-/// persistent banner, whatever `dismissed_recovery` says; the recovery banners
-/// yield to it and to a dismissal; nothing is shown while the state is
-/// `Unknown`.
+/// The device banner wins over a dismissal; the recovery banners yield to both.
 pub fn banner(status: &SecurityStatus, dismissed_recovery: bool) -> Option<Banner> {
     if status.device == DeviceVerification::Unverified {
         return Some(Banner::DeviceUnverified);
@@ -86,9 +71,7 @@ pub fn banner(status: &SecurityStatus, dismissed_recovery: bool) -> Option<Banne
     }
 }
 
-/// Whether the Confirm-your-identity screen opens by itself (plan Q6): a fresh
-/// login (never a restored session) on an account that already has an
-/// identity, with this device unverified, and the user has not skipped.
+/// Only after a fresh login (never a restored session) to an account that already has an identity.
 pub fn needs_identity_screen(status: &SecurityStatus, fresh_login: bool, skipped: bool) -> bool {
     fresh_login
         && !skipped
@@ -96,26 +79,18 @@ pub fn needs_identity_screen(status: &SecurityStatus, fresh_login: bool, skipped
         && status.device == DeviceVerification::Unverified
 }
 
-/// A new recovery key on the show-once screen.
 pub struct RecoverySetup {
-    /// The key. Dropped (and zeroized) on **Done**, logout and window close.
+    /// Zeroized on drop.
     pub key: RecoveryKey,
-    /// "I've saved my recovery key" is ticked.
     pub saved_ticked: bool,
-    /// The key replaces an earlier one (**Change recovery key**).
     pub replaces_old: bool,
-    /// The key is drawn. It starts hidden: it shows only after **Show key**,
-    /// so a screen shared or glanced at does not leak it. **Copy** works
-    /// either way.
+    /// Starts hidden, so a shared or glanced-at screen does not leak the key.
     pub revealed: bool,
-    /// The key as drawn: lines of groups of four, made once here and
-    /// borrowed by every frame (no copy per redraw). Each line is a
-    /// [`RecoveryKey`], so it is zeroized when the screen goes.
+    /// The key as drawn, kept so no frame makes another copy of it.
     lines: Vec<RecoveryKey>,
 }
 
 impl RecoverySetup {
-    /// A screen for `key`, not ticked.
     pub fn new(key: RecoveryKey, replaces_old: bool) -> Self {
         let lines = key_lines(key.expose());
         Self {
@@ -127,7 +102,6 @@ impl RecoverySetup {
         }
     }
 
-    /// The lines of the key as drawn (see [`key_lines`]).
     pub fn lines(&self) -> &[RecoveryKey] {
         &self.lines
     }
@@ -143,7 +117,6 @@ impl fmt::Debug for RecoverySetup {
     }
 }
 
-/// The title of the key screen.
 pub fn key_title(setup: &RecoverySetup) -> &'static str {
     if setup.replaces_old {
         "Your new recovery key"
@@ -152,18 +125,12 @@ pub fn key_title(setup: &RecoverySetup) -> &'static str {
     }
 }
 
-/// How many characters make a group of the key as drawn.
 pub const KEY_GROUP: usize = 4;
-/// How many groups make a line of the key as drawn.
 pub const KEY_GROUPS_PER_LINE: usize = 4;
 
-/// The key as lines of groups of four (blanks in the key are dropped first),
-/// for reading it off the screen. Nothing is logged here. Each line is a
-/// [`RecoveryKey`] (zeroized when dropped) built in one buffer that is sized
-/// first, so no earlier, shorter copy is left behind by a reallocation, and
-/// no per-group `String` or `Vec<char>` of the key is made. What iced does
-/// with a drawn line is out of reach: its text layout keeps its own copy of
-/// the glyphs while the key is shown (the same residual as the text fields).
+/// The key without blanks, in lines of groups of four. Each line is built in one presized,
+/// zeroizing buffer, so no reallocation leaves a copy behind. iced's own copy of the glyphs
+/// is out of reach.
 pub fn key_lines(key: &str) -> Vec<RecoveryKey> {
     // Two blanks between groups, and up to four bytes a character.
     const LINE_BYTES: usize = (KEY_GROUP * KEY_GROUPS_PER_LINE + 2 * (KEY_GROUPS_PER_LINE - 1)) * 4;
@@ -190,30 +157,22 @@ pub fn key_lines(key: &str) -> Vec<RecoveryKey> {
     lines
 }
 
-/// The screen can be left only after the box is ticked.
 pub fn can_finish_setup(setup: &RecoverySetup) -> bool {
     setup.saved_ticked
 }
 
-/// Whether the clipboard still holds exactly `key` and must be cleared.
 pub fn should_clear_clipboard(clipboard: Option<&str>, key: &RecoveryKey) -> bool {
     clipboard.is_some_and(|held| !key.expose().is_empty() && held == key.expose())
 }
 
-/// The password prompt of an action that needs re-authentication.
 pub struct ReauthPrompt {
-    /// The action the core refused until it has the password.
     pub action: ReauthAction,
-    /// The password as typed.
     pub password: Password,
-    /// The server refused the last password.
     pub failed: bool,
-    /// The password was sent; waiting for the answer.
     pub waiting: bool,
 }
 
 impl ReauthPrompt {
-    /// An empty prompt for `action`.
     pub fn new(action: ReauthAction) -> Self {
         Self {
             action,
@@ -234,81 +193,54 @@ impl fmt::Debug for ReauthPrompt {
     }
 }
 
-/// A full-window screen over the main view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overlay {
-    /// "Confirm your identity" (plan Q6).
     ConfirmIdentity,
-    /// The field for a recovery key or passphrase (plan Q5).
     Restore,
-    /// The warning before an identity reset.
     ResetConfirm,
-    /// The warning before changing the recovery key (plan Task 15).
     ChangeKeyConfirm,
 }
 
-/// What the core is busy with for the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Busy {
-    /// Setting recovery up.
     SettingUp,
-    /// Restoring from a key.
     Restoring,
-    /// Resetting the identity. The core pauses sync meanwhile, so no event
-    /// arrives for up to about two minutes with OAuth: silence is not "unchanged".
+    /// The core pauses sync meanwhile (up to about two minutes with OAuth), so no event arrives.
     Resetting,
-    /// Changing the recovery key.
     ChangingKey,
 }
 
-/// The one security screen that is on top right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visible {
-    /// None.
     Nothing,
-    /// The show-once recovery key.
     Key,
-    /// The password prompt.
     Reauth,
-    /// An overlay.
     Overlay(Overlay),
 }
 
-/// The security part of the app state.
 pub struct SecurityModel {
-    /// The last status the core sent.
     pub status: SecurityStatus,
-    /// Progress of setting recovery up.
     pub progress: Option<RecoveryProgress>,
-    /// The show-once key screen.
     pub setup: Option<RecoverySetup>,
-    /// The restore field (secure); kept after a failed restore so it can be
-    /// corrected, emptied on success, logout and window close.
+    /// Kept after a failed restore so it can be corrected.
     pub restore_input: RecoveryKey,
-    /// **Skip for now** was pressed on the Confirm-your-identity screen.
     pub identity_screen_skipped: bool,
-    /// The recovery banner was dismissed for this session.
+    /// For this session only.
     pub dismissed_recovery_banner: bool,
-    /// The password prompt.
     pub reauth: Option<ReauthPrompt>,
-    /// The overlay, when one is open.
     pub overlay: Option<Overlay>,
-    /// What the core is working on.
     pub busy: Option<Busy>,
-    /// The login was fresh, not a restored session.
+    /// Not a restored session.
     pub fresh_login: bool,
-    /// A non-secret line about the last failure or outcome.
+    /// Never holds a secret.
     pub notice: Option<String>,
-    /// A reset was started and has not ended: its backup deletion is not undone
-    /// by a failure.
+    /// The attempt has deleted the backup, even if it fails later.
     pub reset_started: bool,
-    /// The browser was opened for an OAuth approval of the reset.
     pub waiting_approval: bool,
-    /// The key last copied, until the clipboard timer has checked it.
+    /// Until the clipboard timer has checked it.
     pub copied: Option<RecoveryKey>,
     /// Counts copies, so only the last clipboard timer acts.
     pub copy_seq: u64,
-    /// "Verify" was sent to another device and nothing came back yet.
     pub asked_other_device: bool,
 }
 
@@ -336,12 +268,10 @@ impl Default for SecurityModel {
 }
 
 impl SecurityModel {
-    /// The banner to show now.
     pub fn banner(&self) -> Option<Banner> {
         banner(&self.status, self.dismissed_recovery_banner)
     }
 
-    /// The screen on top: the key, then the password prompt, then an overlay.
     pub fn visible(&self) -> Visible {
         if self.setup.is_some() {
             Visible::Key
@@ -354,12 +284,10 @@ impl SecurityModel {
         }
     }
 
-    /// Where **Back** goes: the identity screen while the device is unverified.
     pub fn back_target(&self) -> Option<Overlay> {
         (self.status.device == DeviceVerification::Unverified).then_some(Overlay::ConfirmIdentity)
     }
 
-    /// Drops the key, the inputs and the copy (logout, window close).
     pub fn clear_secrets(&mut self) {
         self.setup = None;
         self.reauth = None;
@@ -368,7 +296,7 @@ impl SecurityModel {
     }
 }
 
-// Manual impl: the key, the inputs and the password stay out of `Debug`.
+// The key, the inputs and the password stay out of `Debug`.
 impl fmt::Debug for SecurityModel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SecurityModel")
@@ -381,72 +309,42 @@ impl fmt::Debug for SecurityModel {
     }
 }
 
-/// What the user can do on the security screens and the banner.
 #[derive(Debug, Clone)]
 pub enum SecurityMessage {
-    /// **Set up recovery**.
     SetupRecovery,
-    /// **Copy** on the key screen.
     CopyKey,
-    /// The 60 s clipboard timer of copy number `n` ended.
     ClipboardDue(u64),
-    /// The clipboard's contents, read for the check.
     ClipboardRead(Option<RecoveryKey>),
-    /// The clipboard's contents (first) read at once because the key (second)
-    /// is being dropped; cleared if it still holds that key.
+    /// The clipboard's contents, read because the key (second) is being dropped.
     ClipboardFlushed(Option<RecoveryKey>, RecoveryKey),
-    /// **Show key** or **Hide key** on the key screen.
     RevealToggled(bool),
-    /// "I've saved my recovery key" was toggled.
     SavedToggled(bool),
-    /// **Done** on the key screen.
     Done,
-    /// The restore field changed; its `Debug` is redacted.
     RestoreInput(RecoveryKey),
-    /// **Restore**.
     RestoreSubmitted,
-    /// **Enter recovery key** (banner).
     OpenRestore,
-    /// **Verify** (banner): reopens the Confirm-your-identity screen.
     OpenConfirmIdentity,
-    /// **Use another device**.
     UseOtherDevice,
-    /// **Skip for now**.
     SkipIdentity,
-    /// **Back**.
     Back,
-    /// **Can't confirm? Reset your identity**.
     ResetRequested,
-    /// **Reset identity** after the warning.
     ResetConfirmed,
-    /// The password prompt changed; its `Debug` is redacted.
     ReauthInput(Password),
-    /// **Continue** on the password prompt.
     ReauthSubmitted,
-    /// **Cancel** on the password prompt.
     ReauthCancelled,
-    /// **Cancel** while waiting for the approval in the browser.
     CancelApproval,
-    /// The browser launcher finished.
     BrowserOpened(bool),
-    /// The recovery banner's cross.
     DismissRecoveryBanner,
-    /// The cross on the security notice.
     DismissNotice,
-    /// **Change recovery key** (Sessions page): opens the warning.
     ChangeKeyRequested,
-    /// **Change key** after the warning.
     ChangeKeyConfirmed,
-    /// **Cancel** on the warning.
     ChangeKeyCancelled,
 }
 
-/// Whether `error` from `EnableRecovery` says a backup already exists.
 pub fn is_backup_exists(error: &CoreError) -> bool {
     matches!(error, CoreError::Internal(text) if text.contains(BACKUP_EXISTS_PART))
 }
 
-/// The one-line text of a core failure. The core's own texts are fixed.
 fn failure_line(error: &CoreError) -> String {
     let text = match error {
         CoreError::Internal(text) => text.clone(),
@@ -456,7 +354,6 @@ fn failure_line(error: &CoreError) -> String {
 }
 
 impl App {
-    /// Applies a message of the security screens.
     pub(crate) fn on_security(&mut self, message: SecurityMessage) -> Task<Message> {
         use SecurityMessage as M;
         match message {
@@ -518,9 +415,7 @@ impl App {
                 Task::none()
             }
             M::SavedToggled(ticked) => {
-                // Ticking is for a key that has been shown (the view leaves
-                // the box without a press until then; this is the handler's
-                // own guard). Unticking is always allowed.
+                // The view disables the box until the key was shown; this is a second guard.
                 if let Some(setup) = &mut self.security.setup
                     && (setup.revealed || !ticked)
                 {
@@ -546,8 +441,6 @@ impl App {
                 let key = RecoveryKey::from(typed);
                 self.security.notice = None;
                 self.security.busy = Some(Busy::Restoring);
-                // The field keeps the text until the answer: a wrong key can
-                // be corrected; success, logout and close empty it.
                 self.send(Command::Recover { key })
             }
             M::OpenRestore => {
@@ -681,12 +574,8 @@ impl App {
         }
     }
 
-    /// Esc over a security screen, if one is drawn: it only ever cancels,
-    /// backs out or is swallowed, never confirms (**Reset identity**,
-    /// **Change key**, **Restore** and **Done** are not reachable by it). The
-    /// key screen and every screen whose work runs swallow the key, so
-    /// nothing under them sees it; the sign-out card under them is untouched.
-    /// `None` when no security screen is drawn.
+    /// Esc over a security screen: it only cancels or backs out, never confirms, and is
+    /// swallowed while work runs. `None` when no security screen is drawn.
     pub(crate) fn security_escape(&mut self) -> Option<Task<Message>> {
         use SecurityMessage as M;
         let model = &self.security;
@@ -724,13 +613,11 @@ impl App {
         Some(self.update(Message::Security(message)))
     }
 
-    /// Drops the key, the inputs and the copy, and checks the clipboard at
-    /// once: a copied key still on it is cleared now, not after 60 s (the
-    /// timer would find nothing to compare with). Returns that task.
+    /// Drops every secret and clears a copied key from the clipboard now: the timer would find
+    /// nothing left to compare with.
     pub(crate) fn drop_secrets(&mut self) -> Task<Message> {
         let copied = self.security.copied.take();
         self.security.clear_secrets();
-        // The sign-out password prompt: dropping it zeroizes the field.
         self.sessions.reauth = None;
         match copied {
             Some(key) => {
@@ -746,8 +633,8 @@ impl App {
         }
     }
 
-    /// An identity reset must not start while a sign-out is pending (see
-    /// `refuse_sign_out_during_reset`). Gives a notice and answers `true`.
+    /// Answers `true`, with a notice, while a sign-out is pending (see
+    /// `refuse_sign_out_during_reset`).
     fn refuse_reset_during_sign_out(&mut self) -> bool {
         if self.sessions.pending.is_none() {
             return false;
@@ -757,7 +644,6 @@ impl App {
         true
     }
 
-    /// Sends the typed password with the action that asked for it.
     fn submit_reauth(&mut self) -> Task<Message> {
         let resets = self
             .security
@@ -781,7 +667,7 @@ impl App {
             ReauthAction::BootstrapCrossSigning => Command::BootstrapCrossSigning {
                 password: Some(password),
             },
-            // Task 13 (Sessions) asks for its own password.
+            // The Sessions screen asks for its own password.
             ReauthAction::DeleteDevices => return Task::none(),
         };
         prompt.waiting = true;
@@ -790,8 +676,6 @@ impl App {
         self.send(command)
     }
 
-    /// Handles the security events of the core; any other event changes
-    /// nothing.
     pub(crate) fn on_security_event(&mut self, event: CoreEvent) -> Task<Message> {
         match event {
             CoreEvent::Security(status) => self.on_status(status),
@@ -855,8 +739,8 @@ impl App {
     fn on_status(&mut self, status: SecurityStatus) -> Task<Message> {
         let model = &mut self.security;
         let was_restore = model.overlay == Some(Overlay::Restore);
-        // A status never ends a reset: on a new account the status before it
-        // equals the one after it. `IdentityReset` does.
+        // A status never ends a reset: on a new account it is the same before and after.
+        // `IdentityReset` ends it.
         model.status = status;
         if status.recovery == RecoveryStatus::Enabled {
             model.progress = None;
@@ -881,8 +765,7 @@ impl App {
     fn on_recovery_failed(&mut self, error: &CoreError) -> Task<Message> {
         let model = &mut self.security;
         if model.busy == Some(Busy::ChangingKey) {
-            // Started from the Sessions page, which covers the main view's
-            // notice bar: the reason goes on the page.
+            // Started from the Sessions page, which covers the main view's notice bar.
             model.busy = None;
             if model.overlay == Some(Overlay::ChangeKeyConfirm) {
                 model.overlay = None;
@@ -900,8 +783,6 @@ impl App {
         Task::none()
     }
 
-    /// The core's answer to a reset: it is over, and the status after it was
-    /// sent before this.
     fn on_reset_done(&mut self) {
         let model = &mut self.security;
         if model.busy != Some(Busy::Resetting) {
@@ -924,7 +805,6 @@ impl App {
         model.waiting_approval = false;
         let line = match (error, model.reauth.as_mut()) {
             (CoreError::ReauthFailed, Some(prompt)) => {
-                // The prompt stays, so the password can be typed again.
                 prompt.waiting = false;
                 prompt.failed = true;
                 prompt.password = Password::from(String::new());
@@ -946,11 +826,10 @@ impl App {
         });
     }
 
-    /// Opens the OAuth approval page of a reset, only from the discovered
-    /// `https` endpoint; otherwise cancels the reset.
+    /// Opens the OAuth approval page of a reset, over `https` only.
     fn on_approval_url(&mut self, url: &AuthUrl) -> Task<Message> {
         if self.security.busy != Some(Busy::Resetting) {
-            // Not ours (Task 13 handles the Sessions screen).
+            // The Sessions screen's.
             return Task::none();
         }
         match login::check_browser_url(url.expose()) {

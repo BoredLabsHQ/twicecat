@@ -1,19 +1,17 @@
-//! A widget that reports a left press over its content without taking it.
+//! Reports a left press over its content without taking it.
 //!
-//! `mouse_area(..).on_press(..)` captures the press, and a sweeten column
-//! that wants to pick an item for a drag looks only at presses nobody
-//! captured (`sweeten-0.14.0/src/widget/column.rs:636-650`). The rail's slots
-//! must tell the app which item the button went down on (so a plain click can
-//! be told from the end of a drag), and must leave the press to the column.
-//! [`press_spy`] does the first and not the second. The content gets every
-//! event first, as in any wrapper.
+//! `mouse_area(..).on_press(..)` captures the press, and a sweeten column picks
+//! an item only from a press nobody captured
+//! (`sweeten-0.14.0/src/widget/column.rs:636-650`). The rail needs both: the
+//! app must know which item was pressed, to tell a click from the end of a
+//! drag.
 
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::{Element, Event, Length, Rectangle, Size, Theme, Vector, touch};
 
-/// `content`, which also publishes `message` when the left button (or a
-/// finger) goes down over it. The press is not captured.
+/// Publishes `message` when the left button, or a finger, goes down over
+/// `content`.
 pub fn press_spy<'a, M: Clone + 'a>(
     content: impl Into<Element<'a, M>>,
     message: M,
@@ -109,8 +107,7 @@ impl<M: Clone> Widget<M, Theme, iced::Renderer> for PressSpy<'_, M> {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
                 | Event::Touch(touch::Event::FingerPressed { .. })
         );
-        // Whoever captured the press (a button inside, say) keeps it, and
-        // nothing is reported for it.
+        // Whoever captured the press (a button inside, say) keeps it.
         if pressed && !shell.is_event_captured() && cursor.is_over(layout.bounds()) {
             shell.publish(self.message.clone());
         }

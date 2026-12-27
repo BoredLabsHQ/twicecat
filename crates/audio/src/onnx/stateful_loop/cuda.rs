@@ -1,6 +1,5 @@
 //! CUDA and TensorRT: the state stays on the GPU and each call replays one
-//! captured CUDA graph, on a CUDA stream of ours (see the parent module's
-//! docs for why one stream, and the thread-local capture mode).
+//! captured graph, on a stream of ours (the parent module says why).
 
 use std::ffi::{c_int, c_uint, c_void};
 use std::ops::Range;
@@ -18,8 +17,7 @@ type MemcpyAsync =
 type MemsetAsync = unsafe extern "C" fn(*mut c_void, c_int, usize, *mut c_void) -> c_int;
 type StreamCall = unsafe extern "C" fn(*mut c_void) -> c_int;
 
-/// The CUDA runtime's stream, copy and fill functions, from the library the
-/// CUDA provider loaded.
+/// The CUDA runtime's functions, from the library the CUDA provider loaded.
 struct Cudart {
     memcpy_async: MemcpyAsync,
     memset_async: MemsetAsync,
@@ -31,7 +29,6 @@ struct Cudart {
     _library: libloading::Library,
 }
 
-/// A CUDA stream, destroyed on drop.
 struct Stream {
     raw: *mut c_void,
     destroy: StreamCall,
@@ -90,8 +87,8 @@ impl Cudart {
         Err("no CUDA runtime library".into())
     }
 
-    /// A new stream (a blocking one: it also waits for work on the default
-    /// stream, should anything put some there).
+    /// A blocking one: it also waits for work on the default stream, should
+    /// anything put some there.
     fn stream(&self) -> Result<Stream, String> {
         let mut raw = std::ptr::null_mut();
         // SAFETY: `raw` is a valid place for the new stream.
@@ -104,10 +101,8 @@ impl Cudart {
         }
     }
 
-    /// Queues a copy of `bytes` from `src` to `dst` (`kind`: direction) on
-    /// `stream`. A host source may be reused when this returns (pageable
-    /// memory is staged at once); a host destination is filled when the
-    /// stream has been waited for.
+    /// Queues a copy on `stream`; `kind` is its direction. A host source may be
+    /// reused when this returns: pageable memory is staged at once.
     ///
     /// # Safety
     /// Both pointers must be valid for `bytes` on their side of the copy,
@@ -128,7 +123,7 @@ impl Cudart {
     }
 
     /// Lets this thread call CUDA while another thread captures a graph (see
-    /// the module docs); once per thread.
+    /// the parent module).
     fn allow_beside_captures(&self) -> Result<(), String> {
         thread_local! {
             static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -137,8 +132,8 @@ impl Cudart {
             return Ok(());
         }
         let mut mode = CAPTURE_MODE_THREAD_LOCAL;
-        // SAFETY: `mode` is a valid place for the mode in and the old one
-        // out; the call changes only this thread's capture interaction.
+        // SAFETY: `mode` is a valid place for the mode in and the old one out;
+        // only this thread's capture mode changes.
         match unsafe { (self.exchange_capture_mode)(&mut mode) } {
             0 => {
                 DONE.set(true);
@@ -150,7 +145,6 @@ impl Cudart {
         }
     }
 
-    /// Waits until everything queued on `stream` has run.
     fn wait(&self, stream: &Stream) -> Result<(), String> {
         // SAFETY: a valid stream.
         match unsafe { (self.stream_synchronize)(stream.raw) } {
@@ -160,19 +154,15 @@ impl Cudart {
     }
 }
 
-/// The state on the GPU, each call replaying the captured CUDA graph.
-///
-/// Fields drop in order: the binding and buffers, then the allocator they
-/// were made with (freeing a tensor goes through it), then the session, then
-/// the stream it runs on, then the runtime library.
+/// Fields drop in order: the binding and buffers, the allocator that frees
+/// them, the session, the stream it runs on, the runtime library.
 pub(super) struct CudaLoop {
     binding: IoBinding,
-    /// Runs without ONNX Runtime's wait at the end: `run` waits for the
-    /// stream once, after the copies (measured: the least CPU per frame of
-    /// the orders tried, and no slower).
+    /// Skips ONNX Runtime's wait at the end: `run` waits for the stream once,
+    /// after the copies.
     no_wait: RunOptions,
-    /// Device buffers: the input, the state, the constants; the binding owns
-    /// the output and the next state.
+    /// The input, the state, the constants; the binding owns the output and the
+    /// next state.
     _held: Vec<Tensor<f32>>,
     _allocator: Allocator,
     session: Session,
@@ -182,7 +172,7 @@ pub(super) struct CudaLoop {
     output: *mut c_void,
     state: *mut c_void,
     next_state: *mut c_void,
-    /// Every row's state.
+    /// Of every row.
     state_bytes: usize,
     rows: usize,
 }
@@ -199,12 +189,9 @@ impl CudaLoop {
     ) -> Result<Self, String> {
         let text = |e: ort::Error| e.to_string();
         let cudart = Cudart::load()?;
-        // Waiting for the GPU (at the end of each run) spun the calling
-        // thread through the whole replay, about 0.3 ms of CPU per frame, as
-        // much as running the networks on the CPU. Blocking makes the wait
-        // cheap. The flag belongs to the process's context on the device, so
-        // it is set before the session creates that context (and left as it
-        // is, with a note, if something created it first).
+        // Sleeping while the GPU runs: spinning cost as much CPU as running the
+        // networks on the CPU. The flag belongs to the process's context on the
+        // device, so it is set before the session creates that context.
         // SAFETY: a plain CUDA runtime call with a valid flag.
         match unsafe { (cudart.set_device_flags)(SCHEDULE_BLOCKING_SYNC) } {
             0 => {}
@@ -282,9 +269,8 @@ impl CudaLoop {
             state_bytes: rows * state_len * size_of::<f32>(),
             rows,
         };
-        // The first call captures the graph (ONNX Runtime runs it more than
-        // once inside that call): here, not on the audio thread, and failing
-        // here if capture does.
+        // The first call captures the graph: here, not on the audio thread, and
+        // failing here if capture does.
         this.reset(0..rows)?;
         let mut scratch = vec![0.0; rows * spec.output.1];
         let zeros = vec![0.0; rows * spec.input.1];
@@ -296,9 +282,9 @@ impl CudaLoop {
     pub(super) fn run(&mut self, input: &[f32], output: &mut [f32]) -> Result<(), String> {
         self.cudart.allow_beside_captures()?;
         // SAFETY: each device buffer holds the floats copied in or out: the
-        // input and output lengths come from the spec the buffers were made
-        // with (checked by `OnnxLoop::run`), the state from the model; the
-        // host output is not touched before the wait below.
+        // lengths come from the spec the buffers were made with (checked by
+        // `OnnxLoop::run`), the state's from the model. The host output is not
+        // touched before the wait below.
         unsafe {
             self.cudart.copy(
                 &self.stream,

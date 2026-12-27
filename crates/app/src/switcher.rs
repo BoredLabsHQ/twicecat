@@ -1,10 +1,5 @@
-//! The room switcher (Ctrl+K, plan Q18, Task 16): a field and a ranked list
-//! of rooms, driven from the keyboard.
-//!
-//! [`rank_rooms`] is pure. The model keeps the query, the highlighted row and
-//! what is needed to put the room list back as it was: a query with few local
-//! matches also asks the core to search (`SetRoomListQuery`), which changes
-//! the sidebar list for as long as the switcher is open.
+//! The room switcher (Ctrl+K). A query with few local matches also asks the
+//! core to search, which changes the room list until the switcher closes.
 
 use std::fmt;
 
@@ -13,24 +8,18 @@ use twicecat_core::api::{RoomId, RoomListQuery, RoomListTab, RoomSummary};
 
 use crate::state::{App, Message, Screen};
 
-/// Widget ID of the switcher's field.
 pub const INPUT_ID: &str = "switcher-input";
 
-/// Widget ID of the list's scrollable.
 pub const LIST_ID: &str = "switcher-list";
 
-/// Most rooms the list shows.
 pub const MAX_RESULTS: usize = 20;
-/// Longest query, in characters.
 pub const MAX_QUERY_CHARS: usize = 100;
 /// With fewer local matches than this, the core is asked to search too.
 pub const MIN_LOCAL_MATCHES: usize = 3;
 
-/// Lowercase, without accents: the form names and queries are compared in.
-///
-/// There is no normalisation crate in the app, so Latin letters with
-/// diacritics (Latin-1 and Latin Extended-A) map to their base letter by a
-/// table, and combining marks are dropped (a name that arrives decomposed).
+/// Lowercase, without accents. The app has no normalisation crate, so a table
+/// maps the letters of Latin-1 and Latin Extended-A, and combining marks are
+/// dropped.
 pub fn fold(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
@@ -70,7 +59,7 @@ fn base_letter(c: char) -> char {
     }
 }
 
-/// How well a folded name matches a folded query; lower is better.
+/// Lower is better.
 fn rank(name: &str, query: &str) -> Option<u8> {
     if name.starts_with(query) {
         return Some(0);
@@ -90,11 +79,9 @@ fn rank(name: &str, query: &str) -> Option<u8> {
     name.contains(query).then_some(2)
 }
 
-/// The rooms that match `query`, best first: a name that starts with it, then
-/// one with a word that starts with it, then any that contains it; in list
-/// order within each group. Case- and accent-insensitive, at most
-/// [`MAX_RESULTS`]. A blank query lists the first rooms. Spaces are left out
-/// (they have no timeline).
+/// Best first: a name that starts with `query`, then one with a word that does,
+/// then any that contains it, in list order within each group. Spaces are left
+/// out: they have no timeline.
 pub fn rank_rooms<'a>(
     query: &str,
     rooms: impl IntoIterator<Item = &'a RoomSummary>,
@@ -119,19 +106,16 @@ pub fn rank_rooms<'a>(
         .collect()
 }
 
-/// The switcher's state. `Debug` hides the query and the room names.
+/// `Debug` hides the query and the room names.
 #[derive(Clone, Default)]
 pub struct SwitcherModel {
-    /// The switcher is open.
     pub open: bool,
-    /// The field as typed.
     pub query: String,
-    /// The highlighted row.
     pub selected: usize,
-    /// The room list query to put back on close, when a search replaced it.
+    /// The query to put back on close, when a search replaced it.
     pub restore: Option<RoomListQuery>,
-    /// The rooms of the list when the switcher opened, so results the core's
-    /// search adds are merged with them and not instead of them.
+    /// The rooms listed at opening, so the core's search results add to them
+    /// instead of replacing them.
     pub seed: Vec<RoomSummary>,
 }
 
@@ -147,20 +131,14 @@ impl fmt::Debug for SwitcherModel {
     }
 }
 
-/// A message of the switcher. `Debug` hides the typed text.
+/// `Debug` hides the typed text.
 #[derive(Clone)]
 pub enum SwitcherMessage {
-    /// The field changed.
     Input(String),
-    /// Highlight the next row.
     Next,
-    /// Highlight the previous row.
     Previous,
-    /// Enter: open the highlighted room.
     Submit,
-    /// A row was clicked.
     Pick(RoomId),
-    /// Close without choosing.
     Close,
 }
 
@@ -178,8 +156,7 @@ impl fmt::Debug for SwitcherMessage {
 }
 
 impl SwitcherModel {
-    /// The rooms to rank: the ones the list had when the switcher opened,
-    /// then the list now without repeats.
+    /// The seed, then the live rooms it lacks.
     pub fn candidates<'a>(&'a self, live: &'a [RoomSummary]) -> Vec<&'a RoomSummary> {
         let mut all: Vec<&RoomSummary> = self.seed.iter().collect();
         for room in live {
@@ -190,12 +167,10 @@ impl SwitcherModel {
         all
     }
 
-    /// The rows now, best first.
     pub fn results(&self, live: &[RoomSummary]) -> Vec<RoomId> {
         rank_rooms(&self.query, self.candidates(live))
     }
 
-    /// The name of room `id`, wherever it is known.
     pub fn name<'a>(&'a self, live: &'a [RoomSummary], id: &RoomId) -> Option<&'a RoomSummary> {
         self.candidates(live)
             .into_iter()
@@ -204,7 +179,6 @@ impl SwitcherModel {
 }
 
 impl App {
-    /// Opens the switcher over the main view, with the field focused.
     pub(crate) fn open_switcher(&mut self) -> Task<Message> {
         if self.screen != Screen::Main || self.switcher.open || self.any_overlay_open() {
             return Task::none();
@@ -268,9 +242,8 @@ impl App {
         self.scroll_to_selected()
     }
 
-    /// Scrolls the list so the highlighted row is in view. Rows are one
-    /// height, so the same fraction of the scroll range as of the rows keeps
-    /// any row fully visible.
+    /// Rows are one height, so scrolling by the row's fraction keeps any row
+    /// fully visible.
     fn scroll_to_selected(&self) -> Task<Message> {
         let count = self.switcher.results(&self.rooms).len();
         let y = if count > 1 {
@@ -287,10 +260,9 @@ impl App {
         )
     }
 
-    /// Opens room `id` and closes the switcher.
     fn switcher_choose(&mut self, id: RoomId) -> Task<Message> {
-        // A room only the opening list knew (the core's search left it out)
-        // joins the list for the selection; the restored list replaces it.
+        // A room only the opening list knew joins the list for the selection;
+        // the restored list replaces it.
         if !crate::room_list::contains(&self.rooms, &id)
             && let Some(room) = self.switcher.seed.iter().find(|room| room.id == id)
         {
@@ -305,7 +277,6 @@ impl App {
         ])
     }
 
-    /// Esc: closes the switcher and gives the focus back to the composer.
     pub(crate) fn close_switcher(&mut self) -> Task<Message> {
         let restore = self.end_switcher();
         Task::batch([
@@ -314,7 +285,6 @@ impl App {
         ])
     }
 
-    /// Closes the model and puts the room list query back.
     fn end_switcher(&mut self) -> Task<Message> {
         let restore = self.switcher.restore.take();
         self.switcher = SwitcherModel::default();

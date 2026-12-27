@@ -1,5 +1,5 @@
-//! The gamepad source: one button on any connected pad (gilrs; on SteamOS
-//! and the Steam Frame, Steam Input's virtual pads).
+//! One button on any connected pad, through gilrs (on SteamOS, Steam Input's
+//! virtual pads).
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -15,12 +15,10 @@ use crate::{PttEvent, Shared, Source};
 /// How often the thread checks for a stop request.
 const POLL: Duration = Duration::from_millis(100);
 
-/// What the source needs from a gilrs event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PadEvent {
     Pressed(gilrs::Button),
     Released(gilrs::Button),
-    /// The pad disconnected.
     Gone,
 }
 
@@ -43,7 +41,7 @@ pub(crate) struct PadState {
 }
 
 impl PadState {
-    /// Applies one event; returns whether the button is held afterwards.
+    /// Returns whether the button is held afterwards.
     pub(crate) fn apply(&mut self, pad: usize, event: PadEvent, button: GamepadButton) -> bool {
         match event {
             PadEvent::Pressed(b) if b == button.button() => {
@@ -61,7 +59,6 @@ impl PadState {
     }
 }
 
-/// The running gamepad thread.
 pub(crate) struct Gamepads {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,

@@ -1,16 +1,12 @@
-//! A synthetic video source for tests and measurements: moving content
-//! (a scrolling gradient, moving chroma and a square that crosses the
-//! picture, so that every frame differs and an encoder has motion to code),
-//! and a stamp at the top that carries the frame's counter and its send
-//! time.
+//! A synthetic video source for tests: moving content, so that every frame differs
+//! and an encoder has motion to code, and a stamp with the frame's counter and
+//! send time.
 //!
-//! The stamp is 96 bits in 3 rows of 32 square blocks across the whole
-//! width (block side = width / 32): the counter (32 bits), the send time in
-//! microseconds (48 bits) and a CRC-16 of both. A bit is a block of white
-//! (Y 235) or black (Y 16) with neutral chroma, large enough to survive a
-//! lossy encoder and scaling down to a simulcast layer: the stamp is found
-//! from the frame's own width, so a 1280 × 720 pattern still decodes at
-//! 320 × 180.
+//! The stamp is 96 bits in 3 rows of 32 square blocks across the whole width: the
+//! counter (32 bits), the send time in microseconds (48) and a CRC-16 of both. A
+//! bit is a white or black block, large enough to survive a lossy encoder. The
+//! stamp is found from the frame's own width, so a 1280 × 720 pattern still
+//! decodes at 320 × 180.
 
 use std::time::Duration;
 
@@ -18,34 +14,32 @@ use crate::frame::{ColorSpace, CpuFrame, PixelFormat, Plane};
 
 /// Blocks per stamp row.
 const COLUMNS: usize = 32;
-/// Stamp rows.
 const ROWS: usize = 3;
 const BLACK: u8 = 16;
 const WHITE: u8 = 235;
 /// Luma period of the scrolling gradient.
 const PERIOD: usize = 220;
 
-/// What a frame's stamp says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
-    /// The frame's number since the pattern started.
     pub counter: u32,
-    /// When it was sent, on the sender's clock (microseconds, 48 bits).
+    /// On the sender's clock (microseconds, 48 bits).
     pub sent: Duration,
 }
 
-/// Makes NV12 test frames (BT.709, limited range) of one size.
+/// Makes NV12 frames in BT.709, limited range.
 #[derive(Clone, Debug)]
 pub struct TestPattern {
     width: u32,
     height: u32,
-    /// The gradient, twice over, so a row is one slice of it.
+    /// The gradient, one period longer than a row, so a row at any offset is one
+    /// slice of it.
     luma: Vec<u8>,
 }
 
 impl TestPattern {
-    /// A pattern of `width` × `height`, rounded down to even (4:2:0), at
-    /// least 64 wide and tall enough for the stamp (3 / 32 of the width).
+    /// Rounded down to even (4:2:0), at least 64 wide and tall enough for the
+    /// stamp.
     pub fn new(width: u32, height: u32) -> Self {
         let width = (width & !1).max(64);
         let stamp_rows = (ROWS * block(width as usize)) as u32;
@@ -60,18 +54,15 @@ impl TestPattern {
         }
     }
 
-    /// Width in pixels.
     pub fn width(&self) -> u32 {
         self.width
     }
 
-    /// Height in pixels.
     pub fn height(&self) -> u32 {
         self.height
     }
 
-    /// Frame `counter`, stamped as sent at `sent`; `sent` is also its
-    /// timestamp.
+    /// `sent` is also the frame's timestamp.
     pub fn frame(&self, counter: u32, sent: Duration) -> CpuFrame {
         let (w, h) = (self.width as usize, self.height as usize);
         let n = counter as usize;
@@ -80,7 +71,7 @@ impl TestPattern {
             let start = (2 * y + 4 * n) % PERIOD;
             row.copy_from_slice(&self.luma[start..start + w]);
         }
-        // The square: a twelfth of the width, crossing in 4 s at 60 fps.
+        // The square: a twelfth of the width, crossing in 60 frames.
         let side = (w / 12).max(2);
         let travel = w - side;
         let left = (n * 4 * travel / 240) % travel.max(1);
@@ -151,8 +142,8 @@ fn stamp(y_plane: &mut [u8], uv: &mut [u8], w: usize, h: usize, counter: u32, se
     uv[..w * (ROWS * b / 2)].fill(128);
 }
 
-/// Reads the stamp of a test-pattern frame (NV12 or I420, any size the
-/// pattern was scaled to). `None` when there is none or it is damaged.
+/// NV12 or I420, at any size the pattern was scaled to. `None` without a stamp, or
+/// when it is damaged.
 pub fn read_stamp(frame: &CpuFrame) -> Option<Stamp> {
     if !matches!(frame.format(), PixelFormat::Nv12 | PixelFormat::I420) {
         return None;

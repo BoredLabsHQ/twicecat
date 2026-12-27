@@ -1,8 +1,8 @@
-//! The update check (Phase 7 plan Task 9, Q7 a): one request to GitHub's
-//! "latest release" API for this repository. Nothing is downloaded or run;
-//! the app shows a link to the release page. Checks run once a day while the
-//! user has them on ([`run_schedule`]); the app keeps the opt-in and the time
-//! of the last check with its settings.
+//! The update check: one daily request to GitHub's "latest release" API while
+//! the user has it on. Nothing is downloaded or run; the app shows a link to
+//! the release page, and keeps the opt-in and the time of the last check with
+//! its settings. An AppImage that can update itself uses `appimage_update`
+//! instead.
 //!
 //! Never logs the reply, and its errors never carry server text.
 
@@ -14,16 +14,14 @@ use tokio::sync::mpsc;
 
 use crate::api::{CoreEvent, is_newer_version, update_check_due};
 
-/// The newest release, as GitHub names it.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Release {
-    /// The tag, such as `v1.2.0`.
+    /// Such as `v1.2.0`.
     pub tag: String,
-    /// Its page on github.com.
     pub url: String,
 }
 
-/// Why a check gave no answer (fixed texts only).
+/// Fixed texts only.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Fail {
     Unreachable,
@@ -36,19 +34,16 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// GitHub's reply for one release is a few kilobytes, more with long notes.
 const REPLY_CAP: usize = 1 << 20;
 
-/// `https://github.com/<owner>/<repo>`, from the workspace's `repository`.
+/// `https://github.com/<owner>/<repo>`.
 fn repository() -> &'static str {
     env!("CARGO_PKG_REPOSITORY").trim_end_matches('/')
 }
 
-/// The API endpoint for this repository's latest release.
 fn endpoint() -> String {
     let path = repository().trim_start_matches("https://github.com/");
     format!("https://api.github.com/repos/{path}/releases/latest")
 }
 
-/// Asks `endpoint` for the latest release; its page must be
-/// `<repository>/releases/tag/<tag>`.
 pub(crate) async fn latest_release(endpoint: &str, repository: &str) -> Result<Release, Fail> {
     let client = reqwest::Client::builder()
         .timeout(TIMEOUT)
@@ -76,15 +71,14 @@ pub(crate) async fn latest_release(endpoint: &str, repository: &str) -> Result<R
     parse_release(&body, repository)
 }
 
-/// `tag_name` and `html_url` from GitHub's release object.
+/// Accepts only this repository's own page for the tag: it is the only link
+/// ever shown.
 pub(crate) fn parse_release(body: &[u8], repository: &str) -> Result<Release, Fail> {
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| Fail::Malformed)?;
     let field = |name: &str| value.get(name).and_then(|v| v.as_str()).map(str::to_owned);
     let (Some(tag), Some(url)) = (field("tag_name"), field("html_url")) else {
         return Err(Fail::Malformed);
     };
-    // The only link ever shown: this repository's page for that tag, as
-    // GitHub writes it.
     let tag_ok = !tag.is_empty()
         && tag.len() <= 64
         && tag
@@ -97,8 +91,7 @@ pub(crate) fn parse_release(body: &[u8], repository: &str) -> Result<Release, Fa
     Ok(Release { tag, url })
 }
 
-/// The event for a check's outcome against `current`; `None` when it failed
-/// (logged without detail; the app tries again the next day).
+/// `None` when the check failed; the app tries again the next day.
 pub(crate) fn outcome(result: Result<Release, Fail>, current: &str) -> Option<CoreEvent> {
     match result {
         Ok(release) if is_newer_version(&release.tag, current) => {
@@ -117,9 +110,8 @@ pub(crate) fn outcome(result: Result<Release, Fail>, current: &str) -> Option<Co
     }
 }
 
-/// The check the engine runs: an AppImage that can update itself reads the
-/// signed manifest of the latest release (installable), any other copy asks
-/// GitHub's API (a link only).
+/// An AppImage that can update itself reads the signed manifest of the latest
+/// release (installable); any other copy asks GitHub's API (a link only).
 pub(crate) async fn check() -> Option<CoreEvent> {
     #[cfg(target_os = "linux")]
     if crate::appimage_update::available() {
@@ -142,8 +134,7 @@ pub(crate) async fn check() -> Option<CoreEvent> {
     outcome(result, env!("CARGO_PKG_VERSION"))
 }
 
-/// `Command::InstallUpdate`: the AppImage's updater, or a failure anywhere
-/// else.
+/// Fails anywhere but in an AppImage that can update itself.
 pub(crate) async fn install() -> CoreEvent {
     #[cfg(target_os = "linux")]
     {
@@ -162,7 +153,6 @@ pub(crate) async fn install() -> CoreEvent {
     }
 }
 
-/// Seconds since the Unix epoch on the wall clock.
 pub(crate) fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -174,10 +164,9 @@ pub(crate) fn unix_now() -> u64 {
 /// change.
 const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 
-/// Checks once a day until aborted: the first time when a check is due after
-/// `last`, announced by `UpdateChecked` (so the app keeps the time even when
-/// GitHub gives no answer), then `check`'s answer. Ends when the event
-/// channel closes.
+/// Checks once a day until the event channel closes. `UpdateChecked` goes out
+/// before each check, so the app keeps the time even when GitHub gives no
+/// answer.
 pub(crate) async fn run_schedule<C, F>(
     mut last: u64,
     now: fn() -> u64,

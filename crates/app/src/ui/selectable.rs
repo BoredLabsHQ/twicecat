@@ -1,21 +1,19 @@
-//! Selectable message text: drag, word and line click, Ctrl+C.
+//! Selectable message text: drag, word and line click, Ctrl+C and a context
+//! menu.
 //!
-//! iced 0.14 has no selectable text (`iced_widget-0.14.2/src/text/rich.rs`
-//! handles link clicks only), so [`selectable_rich`] wraps a `rich_text`
-//! element and adds a selection on top. Layout, drawing and link clicks stay
-//! the child's own: the node returned by `layout` is the child's node.
+//! iced 0.14 has no selectable text, so [`selectable_rich`] wraps a `rich_text`
+//! element, which keeps its own layout, drawing and link clicks, and puts a
+//! selection on top.
 //!
-//! Hit testing and the selection rectangles come from "shadow" paragraphs,
-//! one per hard (`\n`-separated) line, built only after the user first
-//! presses in the widget. `Paragraph::hit_test` returns a byte offset inside
-//! one hard line and drops the line number
-//! (`iced_graphics-0.14.0/src/text/paragraph.rs:262`), so the lines are laid
-//! out one by one and mapped to block offsets by the pure [`Model`].
+//! Hit testing and the selection rectangles use "shadow" paragraphs, one per
+//! hard (`\n`-separated) line, built at the first press: `Paragraph::hit_test`
+//! returns an offset inside one hard line and drops the line number
+//! (`iced_graphics-0.14.0/src/text/paragraph.rs:262`). [`Model`] maps those to
+//! block offsets.
 //!
-//! A selection lives inside one block and only one exists in the window: a
-//! left press anywhere outside a widget clears its selection. What is copied
-//! is the displayed text (a hidden spoiler is the word "Spoiler"); nothing
-//! here logs span or selection text.
+//! Only one selection exists in the window: a press outside a widget clears its
+//! own. Only displayed text is copied (a hidden spoiler is the word "Spoiler"),
+//! and nothing here logs it.
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -34,11 +32,9 @@ use iced::{Element, Event, Length, Pixels, Point, Rectangle, Size, Theme, Vector
 use crate::theme;
 use crate::ui::tokens;
 
-/// The narrow no-break space a pill carries on both sides of its label
-/// (`rich_text::PILL_MARGIN`); it is layout, not text, and is never copied.
+/// The space a pill carries on both sides of its label
+/// (`rich_text::PILL_MARGIN`): layout, not text, so it is never copied.
 const PILL_MARGIN: char = '\u{202F}';
-
-// ---- the pure model -------------------------------------------------------
 
 /// The largest char boundary of `text` that is at most `i`.
 pub fn floor_boundary(text: &str, i: usize) -> usize {
@@ -49,8 +45,7 @@ pub fn floor_boundary(text: &str, i: usize) -> usize {
     i
 }
 
-/// The byte ranges of the hard lines of `text` (without the `\n`). There is
-/// always at least one line.
+/// The byte ranges of the hard lines, without the `\n`; always at least one.
 pub fn line_ranges(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut start = 0;
@@ -64,7 +59,7 @@ pub fn line_ranges(text: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// `span` without its link; links do not affect layout.
+/// Links do not affect layout.
 fn unlink<L>(span: &Span<'static, L>) -> Span<'static, ()> {
     Span {
         text: span.text.clone(),
@@ -80,8 +75,8 @@ fn unlink<L>(span: &Span<'static, L>) -> Span<'static, ()> {
     }
 }
 
-/// The (hard line, byte offset inside it) of the block offset `off`. A
-/// position on a `\n` belongs to the line it ends.
+/// The hard line of the block offset `off`, and the byte offset inside it. A
+/// `\n` belongs to the line it ends.
 pub fn to_line(text: &str, off: usize) -> (usize, usize) {
     let off = floor_boundary(text, off);
     let lines = line_ranges(text);
@@ -92,9 +87,7 @@ pub fn to_line(text: &str, off: usize) -> (usize, usize) {
     (line, off - lines[line].start)
 }
 
-/// The block offset of `local` bytes into hard line `line`. A local offset
-/// past the end of the line stops at the end of the line, and a line past the
-/// last is the end of the text.
+/// The inverse of [`to_line`], clamped to the end of the line and of the text.
 pub fn from_line(text: &str, line: usize, local: usize) -> usize {
     let lines = line_ranges(text);
     let Some(range) = lines.get(line) else {
@@ -103,13 +96,11 @@ pub fn from_line(text: &str, line: usize, local: usize) -> usize {
     floor_boundary(text, range.start.saturating_add(local).min(range.end))
 }
 
-/// `a` and `b` as a range, smaller end first.
 pub fn normalise(a: usize, b: usize) -> Range<usize> {
     a.min(b)..a.max(b)
 }
 
-/// The text of a block as the user sees it, with the byte ranges of its
-/// spans.
+/// The displayed text of a block, with the byte ranges of its spans.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Model {
     text: String,
@@ -118,8 +109,7 @@ pub struct Model {
 }
 
 impl Model {
-    /// The model of spans with the given displayed texts. `pills[i]` says
-    /// that span `i` has a pill margin on each side.
+    /// `pills[i]`: span `i` has a pill margin on each side.
     pub fn new<'t>(texts: impl IntoIterator<Item = &'t str>, pills: &[bool]) -> Self {
         let mut text = String::new();
         let mut parts = Vec::new();
@@ -131,17 +121,14 @@ impl Model {
         Self { text, parts }
     }
 
-    /// The model of `spans`.
     fn of_spans<L>(spans: &[Span<'static, L>], pills: &[bool]) -> Self {
         Self::new(spans.iter().map(|span| span.text.as_ref()), pills)
     }
 
-    /// The whole displayed text.
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Whether `spans` still show exactly this text.
     fn matches<L>(&self, spans: &[Span<'static, L>]) -> bool {
         spans.len() == self.parts.len()
             && spans
@@ -150,9 +137,8 @@ impl Model {
                 .all(|(span, (range, _))| self.text[range.clone()] == *span.text)
     }
 
-    /// The displayed text of `range` (either order is fine; offsets are
-    /// clamped to char boundaries): lines are joined with `\n` and the pill
-    /// margins are left out.
+    /// Takes `range` in either order, clamped to char boundaries, and leaves
+    /// the pill margins out.
     pub fn selected_text(&self, range: Range<usize>) -> String {
         let range = normalise(range.start, range.end);
         let lo = floor_boundary(&self.text, range.start);
@@ -174,9 +160,8 @@ impl Model {
         out
     }
 
-    /// The word around `off`: the run of alphanumeric or `_` characters
-    /// touching it (the character at `off` first, then the one before), or a
-    /// single character when there is none.
+    /// The run of alphanumeric or `_` characters touching `off` (the character
+    /// after it first), or a single other character.
     pub fn word_at(&self, off: usize) -> Range<usize> {
         let text = &self.text;
         let off = floor_boundary(text, off);
@@ -201,16 +186,14 @@ impl Model {
         start..end
     }
 
-    /// The hard line around `off`.
     pub fn line_at(&self, off: usize) -> Range<usize> {
         let (line, _) = to_line(&self.text, off);
         line_ranges(&self.text).swap_remove(line)
     }
 }
 
-/// `spans` cut at every `\n`: one list of spans per hard line (`\n`s are
-/// dropped). Every piece keeps its span's look and link. The result has as
-/// many lines as [`line_ranges`] of the joined text.
+/// Cuts `spans` at every `\n`, into as many lines as [`line_ranges`] of the
+/// joined text.
 pub fn split_lines<L: Clone>(spans: &[Span<'static, L>]) -> Vec<Vec<Span<'static, L>>> {
     let mut lines = vec![Vec::new()];
     for span in spans {
@@ -230,8 +213,8 @@ pub fn split_lines<L: Clone>(spans: &[Span<'static, L>]) -> Vec<Vec<Span<'static
     lines
 }
 
-/// The spans of one line cut at the ends of `selected` (offsets inside the
-/// line): each piece comes with whether it is selected. Looks are unchanged.
+/// Cuts one line's spans at the ends of `selected` (offsets inside the line),
+/// and says which pieces are selected.
 pub fn split_for_selection<L: Clone>(
     line: &[Span<'static, L>],
     selected: Range<usize>,
@@ -256,9 +239,8 @@ pub fn split_for_selection<L: Clone>(
     out
 }
 
-/// Whether a key press is the platform's copy shortcut: Ctrl+C (Cmd+C on
-/// macOS), with no Shift and no Alt. A letter that is not Latin falls back to
-/// the physical key, so it works on other layouts.
+/// Ctrl+C (Cmd+C on macOS). A letter that is not Latin falls back to the
+/// physical key, so it works on other layouts.
 pub fn is_copy_key(key: &Key, physical: Physical, modifiers: Modifiers) -> bool {
     modifiers.command()
         && !modifiers.shift()
@@ -268,30 +250,22 @@ pub fn is_copy_key(key: &Key, physical: Physical, modifiers: Modifiers) -> bool 
             .is_some_and(|c| c.eq_ignore_ascii_case(&'c'))
 }
 
-/// Whether a key press is the Esc the app's shortcut listener acts on: plain
-/// and not an auto-repeat (`keys.rs`). Any other Esc is left alone: no
-/// shortcut follows it, so a published `on_escape` would be taken for the
-/// next plain Esc.
+/// Only the Esc that the app's shortcut listener acts on (`keys.rs`). No
+/// shortcut follows any other one, so a published `on_escape` would be taken
+/// for the next plain Esc.
 fn is_escape_key(key: &Key, modifiers: Modifiers, repeat: bool) -> bool {
     *key == Key::Named(Named::Escape) && modifiers.is_empty() && !repeat
 }
 
-// ---- the context menu (pure parts) ----------------------------------------
-
-/// An entry of the right-click menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
-    /// Copy the selection.
     Copy,
-    /// Select the whole block.
     SelectAll,
 }
 
-/// The entries, top to bottom.
 pub const ENTRIES: [Entry; 2] = [Entry::Copy, Entry::SelectAll];
 
 impl Entry {
-    /// The label.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Copy => "Copy",
@@ -299,8 +273,6 @@ impl Entry {
         }
     }
 
-    /// Whether the entry can be used when the block has (or has not) a
-    /// non-empty selection.
     pub const fn enabled(self, has_selection: bool) -> bool {
         match self {
             Self::Copy => has_selection,
@@ -309,14 +281,10 @@ impl Entry {
     }
 }
 
-/// Width of the menu.
 const MENU_WIDTH: f32 = 160.0;
-/// Height of one row.
 const ROW_HEIGHT: f32 = 32.0;
-/// Space between the menu's edge and its rows.
 const MENU_PAD: f32 = tokens::XS;
 
-/// The menu's size.
 pub fn menu_size() -> Size {
     Size::new(
         MENU_WIDTH,
@@ -324,8 +292,8 @@ pub fn menu_size() -> Size {
     )
 }
 
-/// Where the menu goes: at `anchor`, moved so it stays inside `window`
-/// (and pinned to the top left corner when it does not fit).
+/// At `anchor`, moved to stay inside `window`; at the top left corner when it
+/// does not fit.
 pub fn menu_position(anchor: Point, size: Size, window: Size) -> Point {
     let fit = |at: f32, extent: f32, room: f32| at.min(room - extent).max(0.0);
     Point::new(
@@ -334,7 +302,6 @@ pub fn menu_position(anchor: Point, size: Size, window: Size) -> Point {
     )
 }
 
-/// The row of entry `index` in a menu at `menu`.
 pub fn row_bounds(menu: Rectangle, index: usize) -> Rectangle {
     Rectangle {
         x: menu.x + MENU_PAD,
@@ -344,7 +311,6 @@ pub fn row_bounds(menu: Rectangle, index: usize) -> Rectangle {
     }
 }
 
-/// The entry under `point` in a menu at `menu`.
 pub fn entry_at(menu: Rectangle, point: Point) -> Option<Entry> {
     ENTRIES
         .into_iter()
@@ -353,9 +319,9 @@ pub fn entry_at(menu: Rectangle, point: Point) -> Option<Entry> {
         .map(|(_, entry)| entry)
 }
 
-/// The colour of selected text: the theme's accent, see-through so that the
-/// row's own background (hover, mention) still shows. `Semantic::selection` is
-/// a wash that is nearly the hover background, so it cannot mark text.
+/// The accent, see-through so the row's own background still shows.
+/// `Semantic::selection` is nearly the hover background, so it cannot mark
+/// text.
 fn highlight(theme: &Theme) -> iced::Color {
     iced::Color {
         a: 0.4,
@@ -363,34 +329,26 @@ fn highlight(theme: &Theme) -> iced::Color {
     }
 }
 
-// ---- the widget -----------------------------------------------------------
-
 type Paragraph = <iced::Renderer as text::Renderer>::Paragraph;
 
 #[cfg(test)]
 thread_local! {
-    /// How many paragraphs this thread has laid out (tests only).
     static BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How the child text is set. The shadow paragraphs use the same values.
+/// The shadow paragraphs use the same values as the child.
 #[derive(Clone, Copy, Debug)]
 pub struct Params {
-    /// Text size; the renderer's default when `None`.
+    /// The renderer's default when `None`, as for `font`.
     pub size: Option<Pixels>,
-    /// Font; the renderer's default when `None`.
     pub font: Option<iced::Font>,
-    /// Wrapping.
     pub wrapping: Wrapping,
-    /// Draw in the muted colour.
     pub muted: bool,
 }
 
-/// `spans` as selectable text. `pills[i]` says that span `i` is a pill (its
-/// text has a margin on each side that is not copied). `on_link_click`
-/// is the child's, as in `rich_text`. `on_escape` is published when an Esc
-/// clears the selection or closes the menu, so that the app does not let the
-/// same Esc also close a dialog, panel or the switcher.
+/// `pills[i]` says that span `i` is a pill, whose margins are not copied.
+/// `on_escape` is published when an Esc clears the selection or closes the
+/// menu, so that the app does not let the same Esc close something else too.
 pub fn selectable_rich<'a, Link, M>(
     spans: Vec<Span<'static, Link>>,
     pills: Vec<bool>,
@@ -430,20 +388,15 @@ struct Selectable<'a, Link, M> {
     spans: Rc<[Span<'static, Link>]>,
     pills: Vec<bool>,
     params: Params,
-    /// Published when this widget used an Esc (selection cleared or menu
-    /// closed).
     on_escape: Option<M>,
 }
 
-/// One shadow line.
 struct ShadowLine {
-    /// Where the line is in the block text.
     range: Range<usize>,
     top: f32,
     height: f32,
-    /// The spans `paragraph` was laid out from (one blank span for an empty
-    /// line), kept so that a drag lays out only its two edge lines again.
-    /// Links do not affect layout, so they are dropped.
+    /// What `paragraph` was laid out from, kept so that a drag lays out only
+    /// its two edge lines again.
     spans: Vec<Span<'static, ()>>,
     paragraph: Paragraph,
 }
@@ -457,7 +410,7 @@ struct Shadow {
 struct State {
     model: Option<Model>,
     shadow: Option<Shadow>,
-    /// Anchor and head of the selection, as block offsets.
+    /// Anchor and head, as block offsets.
     selection: Option<(usize, usize)>,
     dragging: bool,
     last_click: Option<mouse::Click>,
@@ -480,8 +433,8 @@ impl State {
         self.dragging = false;
         self.quads.clear();
         if self.menu.is_none() {
-            // `ensure_shadow` rebuilds both on the next press; keeping them
-            // would grow the tree state of every block ever pressed.
+            // The next press rebuilds both; keeping them would grow the state
+            // of every block ever pressed.
             self.model = None;
             self.shadow = None;
         }
@@ -515,7 +468,7 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
         })
     }
 
-    /// A single blank span, to give an empty line its height.
+    /// Gives an empty line its height.
     fn blank(&self) -> Vec<Span<'static, ()>> {
         let mut span = self.spans.first().map(unlink).unwrap_or_default();
         span.text = " ".into();
@@ -550,7 +503,7 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
         Shadow { width, lines }
     }
 
-    /// The block offset under `point` (relative to the widget).
+    /// `point` is relative to the widget.
     fn offset_at(shadow: &Shadow, model: &Model, point: Point) -> usize {
         let text = model.text();
         let Some(first) = shadow.lines.first() else {
@@ -577,7 +530,8 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
         }
     }
 
-    /// The rectangles of `range`, relative to the widget.
+    /// Relative to the widget. Only the edge lines of a drag are laid out
+    /// again.
     fn quads_for(
         &self,
         renderer: &iced::Renderer,
@@ -592,7 +546,6 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
                 continue;
             }
             if lo == line.range.start && hi == line.range.end {
-                // A whole line: its shadow paragraph already has the layout.
                 for i in 0..line.spans.len() {
                     out.extend(
                         line.paragraph
@@ -606,7 +559,6 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
                 }
                 continue;
             }
-            // Only the edge lines of a drag are laid out again.
             let parts =
                 split_for_selection(&line.spans, lo - line.range.start..hi - line.range.start);
             let spans: Vec<_> = parts.iter().map(|(span, _)| span.clone()).collect();
@@ -624,8 +576,6 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
         out
     }
 
-    /// Builds the model and the shadow paragraphs, if they are missing or
-    /// were laid out for another width.
     fn ensure_shadow(&self, state: &mut State, renderer: &iced::Renderer, width: f32) {
         let model = state
             .model
@@ -639,13 +589,11 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
         }
     }
 
-    /// Drops what no longer fits the spans.
+    /// Drops a selection whose text changed.
     ///
-    /// The state belongs to the tree position, not to the message: the
-    /// timeline column is unkeyed, so after the rows shift a message with
-    /// the same text ("ok", "+1") can take over a neighbour's state, and
-    /// with it the highlight. A selection is dropped only when the text at
-    /// this position changes. This is accepted.
+    /// The state belongs to the tree position and the timeline column is
+    /// unkeyed, so after the rows shift a message with the same text ("ok",
+    /// "+1") can take over a neighbour's highlight. This is accepted.
     fn sync(&self, state: &mut State) {
         if state
             .model
@@ -920,7 +868,7 @@ impl<Link: Clone + 'static, M: Clone> Widget<M, Theme, iced::Renderer> for Selec
 }
 
 impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
-    /// A left press inside the widget that nothing captured.
+    /// A left press that nothing captured.
     fn press(
         &self,
         state: &mut State,
@@ -960,11 +908,10 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
     }
 }
 
-/// The right-click menu, drawn over the window at the press point.
 struct MenuOverlay<'b, 'a, Link, M> {
     owner: &'b Selectable<'a, Link, M>,
     state: &'b mut State,
-    /// The press point in window coordinates (scroll offset included).
+    /// The press point in window coordinates, scroll offset included.
     origin: Point,
 }
 
@@ -976,7 +923,7 @@ impl<Link: Clone + 'static, M> MenuOverlay<'_, '_, Link, M> {
     fn close(&mut self) {
         self.state.menu = None;
         if self.state.selection.is_none() {
-            // As in `State::clear`: nothing left to keep the paragraphs for.
+            // As in `State::clear`.
             self.state.model = None;
             self.state.shadow = None;
         }

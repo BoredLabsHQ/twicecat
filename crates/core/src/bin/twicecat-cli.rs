@@ -1,8 +1,8 @@
 //! `twicecat-cli`: a small command-line front end on the core's command and
-//! event API. It never touches the Matrix SDK directly.
+//! event API.
 //!
-//! Message bodies are printed to stdout because that is the program's output;
-//! nothing here sends a token, password, or message body to the log.
+//! Message bodies go to stdout because that is the program's output; no token,
+//! password or message body goes to the log.
 
 #[path = "twicecat-cli/calls/mod.rs"]
 mod calls;
@@ -176,7 +176,7 @@ const START_FAILED_HINT: &str =
 /// How long to wait for the engine to finish after `Shutdown`.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(20);
 
-/// How long to wait for the server logout of an ephemeral session on exit.
+/// The server logout of an ephemeral session on exit.
 const LOGOUT_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -206,9 +206,8 @@ enum Repl {
     Logout,
     Update,
     Quit,
-    /// A call or audio command, or its usage when the arguments are wrong.
+    /// Or the usage, when the arguments are wrong.
     Call(Result<calls::CallCmd, &'static str>),
-    /// A video command, or its usage.
     Video(Result<video::VideoCmd, &'static str>),
     Unknown(String),
     Text(String),
@@ -279,7 +278,7 @@ fn parse_repl(line: &str) -> Repl {
     }
 }
 
-/// Picks a room by its index in `rooms` or by its room ID.
+/// By index in `rooms` or by room ID.
 fn resolve_room(rooms: &[RoomSummary], arg: &str) -> Option<RoomId> {
     if let Ok(index) = arg.parse::<usize>() {
         return rooms.get(index).map(|room| room.id.clone());
@@ -290,10 +289,10 @@ fn resolve_room(rooms: &[RoomSummary], arg: &str) -> Option<RoomId> {
         .map(|room| room.id.clone())
 }
 
-/// Message printed instead of a new recovery key.
+/// Printed instead of a new recovery key.
 const RECOVERY_KEY_LINE: &str = "recovery key received, not shown";
 
-/// One line for a security status: states only, nothing secret.
+/// States only, nothing secret.
 fn security_line(status: &SecurityStatus) -> String {
     format!(
         "[security] recovery: {:?}, device: {:?}, cross-signing: {:?}",
@@ -301,8 +300,8 @@ fn security_line(status: &SecurityStatus) -> String {
     )
 }
 
-/// One non-secret line for a Phase 5 event, or `None` for any other event.
-/// Previews, names, file names, keywords and bytes are never printed.
+/// One line for an event the CLI only counts, `None` for any other. Previews,
+/// names, file names, keywords and bytes are never printed.
 fn phase5_line(event: &CoreEvent) -> Option<String> {
     Some(match event {
         CoreEvent::Media {
@@ -381,9 +380,8 @@ fn is_spoofing_format_char(c: char) -> bool {
         | '\u{FEFF}')
 }
 
-/// Replaces control and bidi/invisible formatting characters so
-/// server-controlled text cannot drive the terminal with escape sequences or
-/// reorder and hide what is shown.
+/// Keeps server-controlled text from driving the terminal with escape
+/// sequences, or reordering and hiding what is shown.
 fn sanitize(text: &str) -> String {
     text.chars()
         .map(|c| {
@@ -396,23 +394,20 @@ fn sanitize(text: &str) -> String {
         .collect()
 }
 
-/// What the terminal reader thread is asked to read next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Request {
-    /// One REPL line (also the password line with `--password-stdin`).
+    /// Also the password line with `--password-stdin`.
     Line,
-    /// One password with echo off.
+    /// With echo off.
     Password,
 }
 
-/// What the terminal reader thread produced.
 #[derive(Debug, PartialEq, Eq)]
 enum Input {
     Line(String),
     Password(Option<String>),
 }
 
-/// The terminal, as the single reader thread sees it.
 trait Source {
     fn read_line(&mut self) -> Option<String>;
     fn read_password(&mut self) -> Option<String>;
@@ -465,8 +460,8 @@ struct Gate {
 }
 
 impl Gate {
-    /// A line request to issue now, if any. At most one is ever outstanding,
-    /// and none while a password is being read.
+    /// At most one line request is ever outstanding, and none while a password
+    /// is being read.
     fn line_request(&mut self, reading: bool) -> Option<Request> {
         if reading && !self.line_outstanding && !self.password_pending {
             self.line_outstanding = true;
@@ -476,7 +471,7 @@ impl Gate {
         }
     }
 
-    /// Routes reader output headed for the REPL: only lines get through.
+    /// Only lines get through.
     fn repl_line(&mut self, input: Input) -> Option<String> {
         match input {
             Input::Line(line) => {
@@ -487,8 +482,8 @@ impl Gate {
         }
     }
 
-    /// Takes the terminal for a password. `false` if a line read is still
-    /// outstanding (the reader would race for the same input).
+    /// `false` if a line read is still outstanding: the reader would race for
+    /// the same input.
     fn begin_password(&mut self) -> bool {
         if self.line_outstanding {
             return false;
@@ -513,22 +508,19 @@ fn format_message(room: &str, sender: &str, body: &str) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
-    /// Waiting for a command.
     Idle,
     /// The next plain line is a username.
     Username,
     /// A login is in flight; stdin is not read until it resolves.
     Busy,
-    /// OAuth is waiting for the browser; only `/quit` is useful.
+    /// Waiting for the browser; only `/quit` is useful.
     OAuth,
 }
 
-/// What Ctrl-C does right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CtrlC {
-    /// Shut down at once.
     Quit,
-    /// Wait: a hidden password read is pending.
+    /// A hidden password read is pending.
     Defer,
 }
 
@@ -568,7 +560,6 @@ struct Cli {
     video: video::Video,
 }
 
-/// What the loop should do after handling one input.
 enum Flow {
     Continue,
     Quit,
@@ -620,8 +611,8 @@ impl Cli {
     }
 
     fn interrupt_action(&self) -> CtrlC {
-        // With --password-stdin the read is a plain line read: echo is not
-        // involved, so Ctrl-C need not wait for it.
+        // `--password-stdin` is a plain line read with echo on: no need to
+        // wait.
         ctrl_c_action(self.gate.password_pending && !self.password_stdin)
     }
 
@@ -667,7 +658,7 @@ impl Cli {
         password.map(Password::from)
     }
 
-    /// Logs out on the server and waits (bounded) for the engine's answer.
+    /// Waits for the server's answer, at most [`LOGOUT_WAIT`].
     async fn logout_and_wait(&mut self) {
         if !self.logged_in || self.core.commands.send(Command::Logout).await.is_err() {
             return;
@@ -868,7 +859,7 @@ impl Cli {
                     ListDiff::apply(diff, &mut self.rooms);
                 }
             }
-            // Room list paging and avatars are for the graphical app.
+            // For the graphical app only.
             CoreEvent::RoomListLoaded { .. }
             | CoreEvent::Avatar { .. }
             | CoreEvent::Pagination { .. }
@@ -877,7 +868,6 @@ impl Cli {
             | CoreEvent::DraftLoaded { .. }
             | CoreEvent::ActionFailed { .. } => {}
             CoreEvent::Security(status) => println!("{}", security_line(&status)),
-            // The key is never printed.
             CoreEvent::RecoveryKeyReady(_) => println!("{RECOVERY_KEY_LINE}"),
             CoreEvent::UpdateAvailable { version, url, .. } => {
                 println!("[update] Twicecat {version} is available: {url}");
@@ -890,8 +880,7 @@ impl Cli {
             ),
             // The CLI schedules no checks.
             CoreEvent::UpdateChecked { .. } => {}
-            // Recovery progress, re-authentication, verification (including
-            // QR codes), devices and trust are for the graphical app.
+            // For the graphical app only.
             CoreEvent::RecoveryProgress(_)
             | CoreEvent::Recovered
             | CoreEvent::IdentityReset
@@ -901,7 +890,6 @@ impl Cli {
             | CoreEvent::Verification { .. }
             | CoreEvent::Devices(_)
             | CoreEvent::UserTrust { .. } => {}
-            // One short line each; see `phase5_line`.
             event @ (CoreEvent::Media { .. }
             | CoreEvent::MediaSaved { .. }
             | CoreEvent::MediaLimits { .. }
@@ -950,8 +938,8 @@ impl Cli {
                     println!("{line}");
                 }
             }
-            // A terminal shows no pictures: feeds are dropped, and the
-            // core's statistics count what arrives.
+            // A terminal shows no pictures; the core's statistics count what
+            // arrives.
             CoreEvent::VideoFeed { .. } | CoreEvent::CameraPreview(_) => {}
             event @ (CoreEvent::VideoTracks { .. }
             | CoreEvent::LocalVideo(_)
@@ -1000,8 +988,8 @@ impl VirtualAudio for Silence {
     fn playback(&self, _: &[f32; AUDIO_FRAME_LEN]) {}
 }
 
-/// A fresh, unpredictable path under the system temp dir; the core creates it
-/// with owner-only permissions when it first needs it.
+/// An unpredictable path; the core creates it with owner-only permissions when
+/// it first needs it.
 fn ephemeral_dir() -> PathBuf {
     let mut bytes = [0_u8; 16];
     rand::fill(&mut bytes[..]);
@@ -1092,8 +1080,7 @@ async fn main() -> ExitCode {
     // the runtime from shutting down.
     std::thread::spawn(move || reader_loop(request_rx, input_tx, TerminalSource));
 
-    // Ctrl-C is delivered to the loop as a message, so it can be deferred
-    // while a hidden password read is pending (see `ctrl_c_action`).
+    // Sent as a message, so that the loop can defer it (see `ctrl_c_action`).
     let (interrupt_tx, interrupts) = mpsc::channel(1);
     tokio::spawn(async move {
         while tokio::signal::ctrl_c().await.is_ok() {
@@ -1125,7 +1112,7 @@ async fn main() -> ExitCode {
     if cleanup.is_some() {
         cli.logout_and_wait().await;
     }
-    // Ask the engine to stop and wait until it has released the store.
+    // Wait until the engine has released the store.
     let _ = cli.core.commands.send(Command::Shutdown).await;
     let drain = async { while cli.core.events.recv().await.is_some() {} };
     if tokio::time::timeout(SHUTDOWN_WAIT, drain).await.is_err() {

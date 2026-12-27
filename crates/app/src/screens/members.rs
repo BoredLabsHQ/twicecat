@@ -1,14 +1,5 @@
-//! The member list, the Members tab of the room panel (plan Q13, Task 12;
-//! restyled in UI/UX rework Task 15; moved from a modal into the room panel
-//! in UI review fixes Task 4): who is in the room, in sections (Admins, Moderators, Members and
-//! Invited), with a search field, a trust tag and an "In the call" tag, plus
-//! **Invite**. Display only; changing power levels is not part of Phase 5.
-//!
-//! Names and IDs are other people's text. They pass through
-//! [`crate::rooms::member_lines`] (cleaned, capped, an ID cut only in the
-//! middle) and are drawn with a break inside a word when there is none, so the
-//! end of an ID is never cut off or covered. A name that reads like one of the
-//! tags is drawn in quotes ([`shown_name`]), so it cannot pass for a status.
+//! The Members tab of the room panel. Names and IDs are other people's text:
+//! see [`shown_name`] and [`crate::rooms::member_lines`].
 
 use std::collections::HashSet;
 
@@ -28,16 +19,11 @@ use crate::ui::kit::{
 };
 use crate::ui::tokens;
 
-/// Widget ID of the search field.
 pub const SEARCH_ID: &str = "members-search";
-/// Widget ID of the invite field.
 pub const INVITE_ID: &str = "members-invite";
-/// The note under a list that was cut.
 pub const TRUNCATED_NOTE: &str = "Showing the first 5,000 members";
-/// What the "in the call" tag says.
 pub const IN_CALL: &str = "In the call";
 
-/// The title: how many members the list holds.
 pub fn title_text(listed: Option<usize>, truncated: bool) -> String {
     match listed {
         None => "Members".to_owned(),
@@ -46,8 +32,8 @@ pub fn title_text(listed: Option<usize>, truncated: bool) -> String {
     }
 }
 
-/// The words of every tag a row can carry, and of the section headings, in
-/// lower case. A name equal to one of them is quoted.
+/// The words of every tag and section heading, in lower case. A name equal to
+/// one of them is quoted.
 const TAG_WORDS: [&str; 16] = [
     "verified",
     "not verified",
@@ -67,8 +53,7 @@ const TAG_WORDS: [&str; 16] = [
     "level",
 ];
 
-/// Latin letter for a Cyrillic or Greek one that is drawn alike, so
-/// "\u{410}dmin" (Cyrillic A) is read as "admin". A short table: only the
+/// The Latin letter that a Cyrillic or Greek one is drawn like. Only the
 /// letters the tag words are made of.
 fn latin_look(c: char) -> char {
     match c {
@@ -90,8 +75,8 @@ fn latin_look(c: char) -> char {
 }
 
 /// `name` the way a person would read it against the tag words: lower case,
-/// look-alike letters as Latin, blanks collapsed, and anything that is not a
-/// letter or a digit trimmed off both ends ("Verified \u{2713}", "\u{2605} Admin").
+/// look-alike letters as Latin, and symbols trimmed off both ends ("Verified
+/// \u{2713}").
 fn read_as(name: &str) -> String {
     let lower: String = name
         .chars()
@@ -105,10 +90,9 @@ fn read_as(name: &str) -> String {
     words.join(" ")
 }
 
-/// `name` as a row shows it. A name that reads like a tag or a section
-/// heading ("Verified", "Verified \u{2713}", "\u{2605} Admin", "Admin (75)",
-/// "Admins (2)", "Level 50", "Moderator, invited") is put in quotes, so it
-/// cannot pass for the status next to it; any other name is drawn as it is.
+/// A name that reads like a tag or a section heading ("Verified", "Admin (75)",
+/// "Moderator, invited") is put in quotes, so it cannot pass for the status
+/// next to it.
 pub fn shown_name(name: &str) -> String {
     let plain = read_as(name);
     let level = |prefix: &str| {
@@ -137,17 +121,16 @@ pub fn shown_name(name: &str) -> String {
     }
 }
 
-/// The trust tag for `user`, when the core has reported their trust and they
-/// have an identity: the words and the colour say the same. Nothing is drawn
-/// for a person the core has not reported (the app does not guess).
+/// `None` for a person whose trust the core has not reported: the app does not
+/// guess.
 pub fn trust_tag<'a>(app: &App, user: &UserId) -> Option<Element<'a, Message>> {
     let (_, trust) = app.user_trust.iter().find(|(known, _)| known == user)?;
     let badge = trust_badge(*trust)?;
     Some(kit::severity_tag(badge.severity(), badge.label()))
 }
 
-/// The members state of the selected room, only while it is that room's: a
-/// panel left over for another room is never drawn.
+/// The members state, only while it is the selected room's: a panel left over
+/// for another room is never drawn.
 pub fn shown(app: &App) -> Option<&MembersPanel> {
     app.rooms_ui
         .members_panel
@@ -155,7 +138,6 @@ pub fn shown(app: &App) -> Option<&MembersPanel> {
         .filter(|panel| app.selected.as_ref() == Some(&panel.room))
 }
 
-/// The Members tab of the room panel.
 pub fn view(app: &App) -> Element<'_, Message> {
     match shown(app) {
         Some(panel) => card(app, panel),
@@ -163,7 +145,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 }
 
-/// The people in the call of `room`, as a set.
 fn in_call(app: &App, room: &twicecat_core::api::RoomId) -> HashSet<UserId> {
     app.calls
         .call_in(room)
@@ -290,7 +271,7 @@ fn list<'a>(
     list.into()
 }
 
-/// The tag for a role, unless the section already says as much.
+/// `None` when the section already says as much.
 fn role_tag(member: &RoomMemberView, section: MemberSection) -> Option<String> {
     let badge = role_badge(member)?;
     let said = match section {
@@ -314,7 +295,6 @@ fn member_row<'a>(
     if id != name {
         who = who.push(words(id).size(tokens::CAPTION).style(muted));
     }
-    // The tags wrap onto the next line rather than squeeze the words.
     let mut tags = row![].spacing(tokens::XS);
     let mut any = false;
     if let Some(role) = role_tag(member, section) {

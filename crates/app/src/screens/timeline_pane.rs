@@ -1,11 +1,8 @@
-//! The timeline pane: only the rows around the viewport are built, between
-//! two spacers that stand in for the rest (plan Q14, Q15, Q20 to Q23).
+//! The timeline pane: only the rows around the viewport are built, between two
+//! spacers that stand in for the rest.
 //!
-//! The model ([`TimelineView`]) decides which rows to build and how tall the
-//! spacers are. Each built row sits in a `sensor` that reports its real
-//! height, so estimates are replaced by measurements as rows come into view.
-//! A `Set` diff keeps the old measurement of a replaced item; the sensor
-//! reports the new height by itself when the rebuilt row has another size.
+//! Each built row sits in a `sensor` that reports its real height, so the
+//! model's ([`TimelineView`]) estimates are replaced by measurements.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -50,59 +47,40 @@ use crate::ui::kit;
 use crate::ui::tokens::{self, Density};
 use crate::upload;
 
-/// How many lines of a body are shown.
 pub const MAX_BODY_LINES: usize = 200;
 
-/// How many characters of an event type are shown.
 const MAX_EVENT_TYPE_CHARS: usize = 64;
-/// Longest reply quote line, in characters (the core already cuts at 200).
+/// In characters; the core already cuts at 200.
 const MAX_QUOTE_CHARS: usize = 200;
 
-/// What the pane needs besides the timeline to draw formatted text.
 #[derive(Clone, Copy)]
 pub struct RichEnv<'a> {
-    /// The theme, for span colours (spans cannot read it while drawing).
     pub theme: &'a Theme,
-    /// The signed-in user, whose mentions get the stronger pill.
     pub own_user: Option<&'a UserId>,
-    /// Spoilers the user revealed.
     pub revealed: &'a Revealed,
-    /// Hover and delete confirmation, for the action bar of a message.
     pub actions: &'a ActionState,
-    /// Known rooms, for the names on room pills.
     pub rooms: &'a [RoomSummary],
-    /// The open room's members, for the names on user pills.
     pub members: &'a [RoomMemberView],
-    /// The same members' pictures by user, for the avatar on a header row.
     pub member_avatars: &'a crate::rooms::MemberAvatars,
-    /// The pictures of senders, for the avatar on a header row.
     pub avatars: &'a Avatars,
-    /// Thumbnails and saved files, for media messages.
     pub media: &'a MediaModel,
-    /// The open room, which keys the media cache.
     pub room: Option<&'a RoomId>,
-    /// The density, which sets the space above and between rows.
     pub density: Density,
 }
 
-/// What differs between the room's timeline pane and the thread panel's: the
-/// scrollable's ID, the messages the scroll and the row sensors send, and the
-/// actions a row offers.
+/// What differs between the room's timeline pane and the thread panel's.
 #[derive(Clone, Copy)]
 pub struct Pane {
-    /// The scrollable's widget ID, which scroll tasks name.
     pub scroll_id: &'static str,
-    /// The message for a scroll of the pane.
     pub on_scroll: fn(scrollable::Viewport) -> Message,
-    /// The message for a measured row: the item's ID and its height.
+    /// The item's ID and its height.
     pub on_measure: fn(String, f32) -> Message,
-    /// The pane is the thread panel: no **Reply** or **Edit** (they belong to
-    /// the room's composer) and no thread summary row.
+    /// The thread panel has no **Reply** or **Edit** (they belong to the room's
+    /// composer) and no thread summary row.
     pub thread: bool,
 }
 
 impl Pane {
-    /// The room's timeline.
     pub const MAIN: Self = Self {
         scroll_id: TIMELINE_ID,
         on_scroll: Message::TimelineScrolled,
@@ -110,7 +88,6 @@ impl Pane {
         thread: false,
     };
 
-    /// The thread panel's timeline.
     pub const THREAD: Self = Self {
         scroll_id: crate::threads::THREAD_SCROLL_ID,
         on_scroll: |viewport| Message::Threads(crate::threads::ThreadsMessage::Scrolled(viewport)),
@@ -120,7 +97,6 @@ impl Pane {
         thread: true,
     };
 
-    /// The buttons a row of this pane offers, from what the core allows.
     fn limit(self, buttons: ActionButtons) -> ActionButtons {
         if self.thread {
             ActionButtons {
@@ -134,18 +110,14 @@ impl Pane {
     }
 }
 
-/// The pane for the selected room's timeline, in the local time zone.
 pub fn view<'a>(timeline: &'a TimelineView, env: RichEnv<'_>) -> Element<'a, Message> {
     let now = Local::now().timestamp_millis();
     view_in(timeline, u64::try_from(now).unwrap_or(0), &Local, env)
 }
 
-/// [`view`] with the clock and the time zone given.
-///
-/// The scrollable's content is a column of the top spacer, the rows of
-/// [`TimelineView::window`] and the bottom spacer, so its height is the
-/// content height of the model. While older events load, a "Loading" badge
-/// floats over the top edge instead of taking space in the content.
+/// [`view`] with the clock and the time zone given. The content is always as
+/// tall as the model says; the "Loading" badge floats over it instead of taking
+/// space in it.
 pub fn view_in<'a, Tz: TimeZone>(
     timeline: &'a TimelineView,
     now_ms: u64,
@@ -155,7 +127,6 @@ pub fn view_in<'a, Tz: TimeZone>(
     view_pane(timeline, now_ms, tz, env, Pane::MAIN)
 }
 
-/// [`view_in`] for the pane `pane` names.
 pub fn view_pane<'a, Tz: TimeZone>(
     timeline: &'a TimelineView,
     now_ms: u64,
@@ -169,8 +140,7 @@ pub fn view_pane<'a, Tz: TimeZone>(
     rows.push(space().height(above).into());
     rows.extend(window.map(|i| built_row(timeline, i, now_ms, tz, env, pane)));
     rows.push(space().height(below).into());
-    // `from_vec`, because `Column::push` drops zero-size children, and the
-    // content is always the two spacers plus the window.
+    // `from_vec`, because `Column::push` drops zero-size children.
     let list = scrollable(
         Column::from_vec(rows)
             .width(Fill)
@@ -181,10 +151,8 @@ pub fn view_pane<'a, Tz: TimeZone>(
     .on_scroll(pane.on_scroll)
     .width(Fill)
     .height(Fill);
-    // Always a stack with the list first: iced keeps a widget's state only
-    // while the widget at that place in the tree keeps its type, so returning
-    // the bare list when idle would reset the scroll offset to the bottom on
-    // every pagination.
+    // Always a stack with the list first: returning the bare list when idle
+    // would reset the scroll offset to the bottom on every pagination.
     let badge: Element<'a, Message> = if timeline.pagination == PaginationState::Loading {
         container(text("Loading\u{2026}").size(tokens::CAPTION).style(muted))
             .center_x(Fill)
@@ -208,7 +176,6 @@ fn accent(theme: &Theme) -> text::Style {
     }
 }
 
-/// Row `i` in a sensor that reports its height.
 fn built_row<'a, Tz: TimeZone>(
     timeline: &'a TimelineView,
     i: usize,
@@ -271,15 +238,14 @@ fn row_content<'a, Tz: TimeZone>(
             if let Some(media) = details.media.as_deref() {
                 content = content.push(media_view(&items[i].id, media, env));
             }
-            // A media message with no caption has no text: its body is the
-            // file name, which the card or the image already shows.
+            // Without a caption the body is the file name, which the card or
+            // the image already shows.
             let shows_text = details
                 .media
                 .as_deref()
                 .is_none_or(|media| has_caption(body, media));
-            // The body sits below the header in its own widget, so it cannot
-            // pass for a sender line. Rich text has no muted colour and no
-            // small size, so it cannot copy the time next to a name either.
+            // The body is a widget of its own below the header, so it cannot
+            // pass for a sender line.
             if shows_text {
                 let body = body_widget(
                     &items[i].id,
@@ -289,9 +255,8 @@ fn row_content<'a, Tz: TimeZone>(
                     sender,
                     env,
                 );
-                // A continuation has no header to carry the shield, so it
-                // sits beside the body (the same height: it only narrows the
-                // body).
+                // A continuation has no header to carry the shield, so it sits
+                // beside the body and the row's height stays the same.
                 content = content.push(match details.shield.filter(|_| continuation) {
                     Some(shield) => row![body, shield_view(shield)]
                         .spacing(6)
@@ -306,8 +271,8 @@ fn row_content<'a, Tz: TimeZone>(
                 content = content.push(text(label).size(tokens::CAPTION).style(muted));
             }
             let buttons = pane.limit(actions::action_buttons(details, *is_own));
-            // The thread to open from the bar: only a message that already
-            // heads one, and only in the room's pane.
+            // Only a message that already heads a thread, and only in the
+            // room's pane.
             let thread_root = match (&details.thread, &items[i].event_id) {
                 (Some(_), Some(root)) if !pane.thread => Some(root),
                 _ => None,
@@ -377,8 +342,8 @@ fn row_content<'a, Tz: TimeZone>(
                 .size(tokens::CAPTION + 1.0)
                 .style(muted)
                 .width(Fill);
-            // A call notice starts with the call icon; the words say the
-            // same, so the icon is a cue and not the message.
+            // The words say the same as the call icon, so the icon is only a
+            // cue.
             let words: Element<'a, Message> = match state_icon(change) {
                 Some(icon) => row![
                     text(icon.glyph()).size(tokens::CAPTION + 1.0).style(muted),
@@ -425,8 +390,8 @@ fn row_content<'a, Tz: TimeZone>(
     }
 }
 
-/// The line under a thread root, "N replies · name: preview"; clicking it
-/// opens the thread panel.
+/// The line under a thread root, "N replies · name: preview", which opens the
+/// thread panel.
 fn thread_row<'a>(root: &EventId, summary: &ThreadSummaryView) -> Element<'a, Message> {
     button(
         row![
@@ -449,7 +414,6 @@ fn thread_row<'a>(root: &EventId, summary: &ThreadSummaryView) -> Element<'a, Me
     .into()
 }
 
-/// The media of a message: an image in its fixed box, or a card.
 fn media_view<'a>(id: &str, media: &MediaContent, env: RichEnv<'_>) -> Element<'a, Message> {
     match media.kind {
         MediaKind::Image => {
@@ -467,7 +431,6 @@ fn media_view<'a>(id: &str, media: &MediaContent, env: RichEnv<'_>) -> Element<'
     }
 }
 
-/// A note in the middle of an image box.
 fn box_note<'a>(label: &'static str) -> Element<'a, Message> {
     container(text(label).size(tokens::CAPTION + 1.0).style(muted))
         .center(Fill)
@@ -475,9 +438,8 @@ fn box_note<'a>(label: &'static str) -> Element<'a, Message> {
         .into()
 }
 
-/// An image in the box [`media_box`] gives, whatever has arrived: the box is
-/// fixed by the sender's size, so the row never changes height when the
-/// thumbnail comes (Q7). Clicking opens the viewer.
+/// The box is fixed by the sender's size, so the row never changes height when
+/// the thumbnail arrives.
 fn image_box<'a>(id: &str, media: &MediaContent, thumb: Option<&Thumb>) -> Element<'a, Message> {
     let size = media_box(media.width, media.height);
     let inner: Element<'a, Message> = match thumb {
@@ -500,8 +462,8 @@ fn image_box<'a>(id: &str, media: &MediaContent, thumb: Option<&Thumb>) -> Eleme
     .into()
 }
 
-/// A card for a file, video or audio message: kind, sanitised name, size and
-/// type, **Save...** and, after a save of a safe file, **Open**.
+/// A card for a file, video or audio message. **Open** is there only after a
+/// save of a safe file.
 fn file_card<'a>(id: &str, media: &MediaContent, open: bool) -> Element<'a, Message> {
     let detail = format!("{} \u{b7} {}", size_label(media.size), type_label(media));
     let mut actions = row![small_button(
@@ -539,19 +501,17 @@ fn file_card<'a>(id: &str, media: &MediaContent, open: bool) -> Element<'a, Mess
     .into()
 }
 
-/// Whether the action bar of message `id` is drawn: the pointer is over it,
-/// or its delete question is open.
+/// Under the pointer, or while its delete question is open.
 pub fn bar_visible(state: &ActionState, id: &str) -> bool {
     state.hovered.as_deref() == Some(id) || state.confirm_delete.as_deref() == Some(id)
 }
 
-/// The text of a reaction chip: the key (one line, capped) and the count.
+/// The key is remote text: one line, capped.
 pub fn chip_label(group: &ReactionGroup) -> String {
     format!("{} {}", actions::key_label(&group.key), group.count)
 }
 
-/// The `key count` chips under a message, then a "+" chip. Chips toggle only
-/// where the core allows reacting.
+/// Chips toggle only where the core allows reacting.
 fn reactions_row<'a>(
     id: &str,
     groups: &[ReactionGroup],
@@ -592,7 +552,6 @@ fn reactions_row<'a>(
     .into()
 }
 
-/// A small text button: **Retry**, **Discard**, **Cancel**, **Save...**.
 fn small_button<'a>(label: &'static str, message: Message) -> Element<'a, Message> {
     button(text(label).size(tokens::CAPTION + 1.0))
         .padding([2.0, tokens::S])
@@ -601,11 +560,9 @@ fn small_button<'a>(label: &'static str, message: Message) -> Element<'a, Messag
         .into()
 }
 
-/// The icon buttons of the hover bar of message `id` and what each sends:
-/// Reply, Edit, React, Copy, Thread (only on a message that heads a thread,
-/// whose root is `thread`), then Delete last, set apart by a gap of at least
-/// `tokens::M` and drawn in the danger colour. Delete
-/// only asks: the confirmation row has its own **Delete**.
+/// The icon buttons of the hover bar and what each sends. **Thread** is there
+/// only on a message that heads the thread `thread`. **Delete** is last and
+/// only asks: the confirmation row has its own.
 pub fn bar_actions(
     id: &str,
     buttons: ActionButtons,
@@ -636,7 +593,6 @@ pub fn bar_actions(
     actions
 }
 
-/// The hover bar of message `id`, or the delete question.
 fn action_bar<'a>(
     id: &str,
     buttons: ActionButtons,
@@ -657,8 +613,7 @@ fn action_bar<'a>(
     } else {
         for (index, (icon, message)) in bar_actions(id, buttons, thread).into_iter().enumerate() {
             if icon == Icon::Delete {
-                // Delete is set apart so a slip on a neighbour cannot land
-                // on it, and its glyph is in the danger colour.
+                // Set apart, so a slip on a neighbour cannot land on Delete.
                 if index > 0 {
                     bar = bar.push(space().width(tokens::M));
                 }
@@ -680,9 +635,8 @@ fn action_bar<'a>(
         .into()
 }
 
-/// Wraps a message row so that hovering it shows the action bar. The bar is
-/// a stack layer over the row's top right corner: it never changes the row's
-/// height, so the measurements stay valid.
+/// The bar is a stack layer over the row's top right corner: it never changes
+/// the row's height, so the measurements stay valid.
 fn with_actions<'a>(
     id: &str,
     row: Element<'a, Message>,
@@ -710,9 +664,8 @@ fn with_actions<'a>(
         .into()
 }
 
-/// `content` with Element's emote prefix, "* name ", at the start of its
-/// first paragraph, or on a line of its own before a list, quote or other
-/// block.
+/// `content` with Element's emote prefix, "* name ", in its first paragraph, or
+/// on a line of its own before a list, quote or other block.
 pub fn with_emote_prefix(content: &RichText, name: &str) -> RichText {
     let prefix = Inline::Text {
         text: format!("* {name} "),
@@ -726,8 +679,7 @@ pub fn with_emote_prefix(content: &RichText, name: &str) -> RichText {
     RichText { blocks }
 }
 
-/// The body of a message: its formatted content, or the plain text when the
-/// core sent none. An emote starts with "* name ", as in Element.
+/// The formatted content, or the plain text when the core sent none.
 fn body_widget<'a>(
     id: &str,
     body: &str,
@@ -763,21 +715,17 @@ fn body_widget<'a>(
     }
 }
 
-/// The marker under an edited message.
 pub fn edited_text(details: &MessageDetails) -> Option<&'static str> {
     details.edited.then_some("(edited)")
 }
 
-/// Width of the upload progress bar, in pixels.
 const UPLOAD_BAR_W: f32 = 160.0;
 
-/// "42 %" for a fraction of one.
 pub fn upload_percent(fraction: f32) -> String {
     format!("{} %", (fraction.clamp(0.0, 1.0) * 100.0).floor() as u32)
 }
 
-/// The status line of a local echo: muted while sending, in the danger
-/// colour when failed, with **Retry** and **Discard**.
+/// The status line of a local echo.
 fn echo_row<'a>(
     id: &str,
     echo: Echo,
@@ -786,7 +734,7 @@ fn echo_row<'a>(
     let label = echo_text(echo)?;
     Some(match echo {
         Echo::Delivered => return None,
-        // An upload on its way: a bar, and **Cancel** (a discard).
+        // **Cancel** is a discard.
         Echo::Sending if upload.is_some() => {
             let progress = upload.map_or(0.0, upload::fraction);
             row![
@@ -827,18 +775,16 @@ fn receipts_row<'a>(items: &[TimelineItem], i: usize) -> Option<Element<'a, Mess
     )
 }
 
-/// A message body ready to draw: line breaks kept, bidi controls replaced,
-/// capped in lines and characters.
+/// A plain body ready to draw: line breaks kept, bidi controls replaced, capped
+/// in lines and characters.
 pub fn body_text(body: &str) -> String {
     multi_line_capped(body, MAX_BODY_CHARS, MAX_BODY_LINES)
 }
 
-/// A line centred in a row of a fixed height.
 fn fixed_height<'a>(label: Element<'a, Message>, height: f32) -> Element<'a, Message> {
     container(label).center_x(Fill).center_y(height).into()
 }
 
-/// `label` centred between two rules.
 fn ruled<'a>(label: Element<'a, Message>) -> Element<'a, Message> {
     row![kit::divider(), label, kit::divider()]
         .spacing(tokens::S)
@@ -848,13 +794,13 @@ fn ruled<'a>(label: Element<'a, Message>) -> Element<'a, Message> {
         .into()
 }
 
-/// The icon a state line starts with: the call icon on a call notice.
+/// The call icon on a call notice.
 pub fn state_icon(change: &StateChange) -> Option<Icon> {
     matches!(change, StateChange::CallStarted | StateChange::LegacyCall).then_some(Icon::Call)
 }
 
-/// The sender and time above a message. The name is `BODY_LARGE` SemiBold in
-/// the sender's `colour`; the time stays small and muted after it.
+/// The name is larger, in the sender's `colour`; the time stays small and
+/// muted, so a name cannot copy it.
 fn header<'a>(
     name: String,
     time: String,
@@ -876,18 +822,15 @@ fn header<'a>(
     line.into()
 }
 
-/// The colour of a sender's name in a group header: the colour of their
-/// initials placeholder, made readable on every surface a row can have.
+/// The colour of the sender's initials placeholder, made readable on every
+/// surface a row can have.
 pub fn header_name_colour(sender: &UserId, theme: &Theme) -> Color {
     theme::sender_colour(placeholder_color(&RoomId::from(sender.as_str())), theme)
 }
 
-/// The sender's picture for the header row `i`, [`AVATAR_PX`] wide: `None` for
-/// a continuation and for items that are not messages. It reads only what is
-/// already known (the open room's members and the avatars already fetched),
-/// so drawing never asks for anything; the requests are the bounded ones of
-/// `fetch_member_avatars`. It has no tooltip and no press, so it is no Tab
-/// stop.
+/// `None` for a continuation and for items that are not messages. Reads only
+/// pictures already fetched: the requests are the bounded ones of
+/// `fetch_member_avatars`, never made by drawing.
 pub fn header_avatar<'a>(
     items: &[TimelineItem],
     i: usize,
@@ -924,17 +867,14 @@ pub fn header_avatar<'a>(
     ))
 }
 
-/// Side of the shield mark, in pixels.
 const SHIELD_SIZE: f32 = 16.0;
 
-/// The small shield of a message: a red or grey mark with the text of its
-/// code as tooltip (plan Q10). The mark is a drawn badge, not a glyph, so it
-/// does not depend on the fonts installed.
+/// The mark is a plain "!" on a drawn badge, so it does not depend on the fonts
+/// installed.
 fn shield_view<'a>(shield: Shield) -> Element<'a, Message> {
     let (look, label) = shield_text(shield);
-    // The colours are the theme's (`Semantic::shield_*`): the red one is the
-    // danger colour, the grey one a neutral of its own, both with a glyph
-    // that reaches 4.5:1 on its fill (tests in `theme.rs`).
+    // Both colours have a glyph that reaches 4.5:1 on its fill (tests in
+    // `theme.rs`).
     let colours = move |theme: &Theme| {
         let sem = theme::semantic(theme);
         match look {
@@ -964,20 +904,15 @@ fn shield_view<'a>(shield: Shield) -> Element<'a, Message> {
     .into()
 }
 
-/// What decides the background of a message row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RowLook {
-    /// The message mentions the user.
     pub highlighted: bool,
-    /// The pointer is over the row.
     pub hovered: bool,
-    /// A reply quote jumped to this row a moment ago.
     pub flashed: bool,
 }
 
-/// The background of a message row: the jump flash, else the mention
-/// highlight, else the hover background under the pointer (so each message
-/// of a run from one sender shows where it starts and ends), else none.
+/// The flash of a jump, else the mention highlight, else the hover, which shows
+/// where each message of a run from one sender starts and ends.
 pub fn row_background(sem: &theme::Semantic, look: RowLook) -> Option<Color> {
     if look.flashed {
         Some(sem.selection)
@@ -995,12 +930,9 @@ pub fn reply_quote_text(reply: &ReplyPreview) -> (String, String) {
     match reply.state {
         ReplyState::Ready => {
             let name = sender_label(reply.sender_name.as_deref(), false, &reply.sender);
-            // The core sends one line, but an older or other client's body
-            // may still start with blank lines: skip them, so no line break
-            // mark stands for the text.
-            // Choose the line by what is visible after cleaning: a line of
-            // only invisible characters (U+200B, U+FEFF, bidi controls,
-            // fillers) is skipped like a blank one.
+            // The first line that is visible after cleaning: a body may start
+            // with blank lines, or with ones of only invisible characters
+            // (U+200B, U+FEFF, bidi controls).
             let line = reply
                 .body
                 .lines()
@@ -1020,7 +952,6 @@ pub fn reply_quote_text(reply: &ReplyPreview) -> (String, String) {
     }
 }
 
-/// The quote above a reply, on the quote surface behind the accent bar.
 /// Clicking it jumps to the original.
 fn reply_quote<'a>(reply: &ReplyPreview) -> Element<'a, Message> {
     let (name, line) = reply_quote_text(reply);
@@ -1048,9 +979,8 @@ fn reply_quote<'a>(reply: &ReplyPreview) -> Element<'a, Message> {
         .into()
 }
 
-/// Pads a message row: indented, with less space above a continuation, on
-/// the [`row_background`]. A header row puts the sender's `avatar` in the
-/// indent, top-aligned with the name.
+/// Pads a message row, with less space above a continuation. A header row puts
+/// the sender's `avatar` in the indent.
 fn framed<'a>(
     content: Element<'a, Message>,
     avatar: Option<Element<'a, Message>>,
@@ -1096,8 +1026,8 @@ fn framed<'a>(
         .into()
 }
 
-/// The name to show for a sender: the display name, sanitised and capped, or
-/// the user ID when there is none. An ambiguous name also shows the user ID.
+/// The display name, sanitised and capped, or the user ID when there is none.
+/// An ambiguous name also shows the user ID.
 pub fn sender_label(name: Option<&str>, ambiguous: bool, id: &UserId) -> String {
     let id_label = || name_or_placeholder(&id.to_string(), MAX_NAME_CHARS);
     let Some(name) = name else {
@@ -1113,16 +1043,13 @@ pub fn sender_label(name: Option<&str>, ambiguous: bool, id: &UserId) -> String 
     }
 }
 
-/// How a shield looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
-    /// A warning.
     Red,
-    /// A caution.
     Grey,
 }
 
-/// The look and the tooltip of an authenticity shield (plan Q10).
+/// The look and the tooltip of an authenticity shield.
 pub fn shield_text(shield: Shield) -> (Look, &'static str) {
     let (look, code) = match shield {
         Shield::Red(code) => (Look::Red, code),
@@ -1144,7 +1071,6 @@ pub fn shield_text(shield: Shield) -> (Look, &'static str) {
     (look, text)
 }
 
-/// The line of a message that could not be decrypted (plan Q11).
 pub fn utd_text(reason: Option<UtdReason>) -> &'static str {
     match reason {
         Some(UtdReason::SentBeforeWeJoined) => "You don't have access to this message",
@@ -1166,8 +1092,7 @@ pub fn utd_text(reason: Option<UtdReason>) -> &'static str {
     }
 }
 
-/// The line of a placeholder row: the reason-specific text for an
-/// undecryptable message, else [`placeholder_text`].
+/// The reason for an undecryptable message, else [`placeholder_text`].
 pub fn placeholder_line(what: PlaceholderKind, utd: Option<UtdReason>) -> &'static str {
     match what {
         PlaceholderKind::UnableToDecrypt => utd_text(utd),
@@ -1175,7 +1100,6 @@ pub fn placeholder_line(what: PlaceholderKind, utd: Option<UtdReason>) -> &'stat
     }
 }
 
-/// The muted text of a placeholder row.
 pub fn placeholder_text(what: PlaceholderKind) -> &'static str {
     match what {
         PlaceholderKind::Redacted => "Message deleted",
@@ -1191,13 +1115,13 @@ pub fn placeholder_text(what: PlaceholderKind) -> &'static str {
     }
 }
 
-/// A person named in a state event: the name when there is one, else the ID.
+/// The name when there is one, else the ID.
 fn who(name: Option<&str>, id: &UserId) -> String {
     sender_label(name, false, id)
 }
 
-/// The muted one-line text of a state event. `actor` is already sanitised
-/// (see [`sender_label`]); every other name is sanitised here.
+/// `actor` is already sanitised (see [`sender_label`]); every other name is
+/// sanitised here.
 pub fn state_text(actor: &str, change: &StateChange) -> String {
     match change {
         StateChange::Joined => format!("{actor} joined"),
@@ -1290,17 +1214,13 @@ pub fn state_text(actor: &str, change: &StateChange) -> String {
     }
 }
 
-/// How many characters of a name in "Seen by" and the typing line are shown.
 pub const MAX_SHORT_NAME_CHARS: usize = 24;
-/// How many characters of a user ID are shown next to an ambiguous name.
 const MAX_SHORT_ID_CHARS: usize = 48;
-/// How many names "Seen by" lists before "+N".
 pub const MAX_SEEN_NAMES: usize = 3;
-/// How many earlier items are searched for the name of a user.
 const NAME_SEARCH_REACH: usize = 500;
 
-/// The part of a user ID between `@` and the first `:`, sanitised and
-/// capped; the whole ID when that part is empty.
+/// The part of a user ID between `@` and the first `:`, sanitised and capped;
+/// the whole ID when that part is empty.
 fn localpart(id: &UserId) -> String {
     let full = id.to_string();
     let local = full
@@ -1311,8 +1231,8 @@ fn localpart(id: &UserId) -> String {
     name_or_placeholder(local, MAX_SHORT_NAME_CHARS)
 }
 
-/// A short name: the display name (sanitised, capped), followed by the user
-/// ID when the name is ambiguous; the localpart when there is no usable name.
+/// The display name, followed by the user ID when it is ambiguous; the
+/// localpart when there is no usable name.
 fn short_name(name: Option<&str>, ambiguous: bool, id: &UserId) -> String {
     let clean = name
         .map(|n| one_line_capped(n, MAX_SHORT_NAME_CHARS))
@@ -1329,8 +1249,7 @@ fn short_name(name: Option<&str>, ambiguous: bool, id: &UserId) -> String {
     }
 }
 
-/// The text above the composer about who is typing (plan Q13), or `None`
-/// when nobody is. Names with the same text show the user ID too.
+/// Who is typing, or `None`. Names with the same text show the user ID too.
 pub fn typing_line(users: &[TypingUser]) -> Option<String> {
     let label = |user: &TypingUser| {
         let clean = user
@@ -1356,8 +1275,7 @@ pub fn typing_line(users: &[TypingUser]) -> Option<String> {
     }
 }
 
-/// "Seen by A, B, C +N" for the users whose receipt points at an item
-/// (plan Q12). `known` gives a user's display name and whether it is
+/// "Seen by A, B, C +N". `known` gives a user's display name and whether it is
 /// ambiguous, when the timeline knows it.
 pub fn seen_by_line(
     read_by: &[UserId],
@@ -1382,8 +1300,8 @@ pub fn seen_by_line(
     })
 }
 
-/// The display name a message in `items` gave for `user`, searching the
-/// newest items first, and whether it is ambiguous.
+/// The display name the newest message of `user` gave, and whether it is
+/// ambiguous.
 pub fn known_name(items: &[TimelineItem], user: &UserId) -> Option<(String, bool)> {
     items
         .iter()
@@ -1400,21 +1318,17 @@ pub fn known_name(items: &[TimelineItem], user: &UserId) -> Option<(String, bool
         })
 }
 
-/// The delivery state of a message, for its row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Echo {
-    /// Confirmed by the server, or received from it.
     Delivered,
     /// Queued or in flight.
     Sending,
-    /// Failed; Retry and Discard are offered.
     Failed {
         /// The queue retries by itself when the network returns.
         recoverable: bool,
     },
 }
 
-/// The [`Echo`] of a message (plan Q11).
 pub fn echo_of(sent: SendStatus, details: &MessageDetails) -> Echo {
     match sent {
         SendStatus::Sent => Echo::Delivered,
@@ -1425,7 +1339,6 @@ pub fn echo_of(sent: SendStatus, details: &MessageDetails) -> Echo {
     }
 }
 
-/// The status line under a local echo.
 pub fn echo_text(echo: Echo) -> Option<&'static str> {
     match echo {
         Echo::Delivered => None,

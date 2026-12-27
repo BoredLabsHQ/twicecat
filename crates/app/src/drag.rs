@@ -1,41 +1,24 @@
-//! The state machine of dragging in the sidebar (plan decision 6): `Idle`,
-//! then `Pressed`, then `Dragging` after 4 px of movement, then a drop or a
-//! cancel.
+//! Dragging in the room list, as a state machine that knows no window. One
+//! press may become a click or a drag, never both.
 //!
-//! iced 0.14 has no drag-and-drop widget, so the sectioned room list builds
-//! it from `mouse_area` events plus a window listener (see `spaces.rs`). This
-//! module knows none of that: it is generic over the item and the target and
-//! takes plain events, so it is tested without a window. The only iced type
-//! it uses is [`Point`].
-//!
-//! It serves **the room list only** (`Drag<ListKey>`): the press that may
-//! become a click is the same press that may become a drag, so a click and a
-//! drag can never both happen. The rail no longer uses it: its items reorder
-//! in sweeten columns (`rail_reorder.rs`), because a sweeten column can reorder
-//! the children of one container and the room list is virtualized, so it
-//! cannot be one.
+//! iced 0.14 has no drag and drop, and the sweeten columns the rail uses cannot
+//! reorder a virtualized list.
 
 use iced::{Point, Size};
 
-/// How far the pointer must move after the press for the press to become a
-/// drag, in pixels. Less than this is a click that wobbled.
+/// In pixels: a press that moved less than this is still a click.
 pub const THRESHOLD: f32 = 4.0;
 
-/// Which part of a slot the pointer is over: the top third, the middle or the
-/// bottom third.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zone {
-    /// The top third: before the item.
     Before,
-    /// The middle third: into the item.
     Into,
-    /// The bottom third: after the item.
     After,
 }
 
 impl Zone {
-    /// The zone of height `y` inside a slot `height` tall. Outside the slot
-    /// the nearest zone is used.
+    /// The third of the slot that `y` falls in; outside the slot, the nearest
+    /// one.
     pub fn of(y: f32, height: f32) -> Self {
         if height <= 0.0 || y < height / 3.0 {
             Self::Before
@@ -47,81 +30,58 @@ impl Zone {
     }
 }
 
-/// Where a drag would drop: on an item, in one of its zones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target<I> {
-    /// The item under the pointer.
     pub item: I,
-    /// The part of it.
     pub zone: Zone,
 }
 
-/// What an event did, for the caller to act on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome<I> {
-    /// Nothing to do.
     Nothing,
-    /// A press and a release with no movement: select or toggle the item.
     Click(I),
-    /// The press became a drag.
     Started,
-    /// The drag ended on a target: do it.
     Drop {
-        /// What was dragged.
         item: I,
-        /// Where it was dropped.
         target: Target<I>,
     },
-    /// A drag ended with no drop (Esc, focus lost, or no target): nothing is
-    /// done and nothing is saved.
+    /// Ended with no drop: Esc, focus lost, or no target.
     Cancelled,
 }
 
-/// Where the drag stands.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Drag<I> {
-    /// No button is down on an item.
     #[default]
     Idle,
-    /// The left button went down on `item` and has not moved far enough yet.
     Pressed {
-        /// The item.
         item: I,
-        /// Where the pointer was at the first movement after the press
-        /// (window coordinates); `None` until there is one.
+        /// Window coordinates of the first movement after the press.
         at: Option<Point>,
-        /// Whether the item may be dragged at all (Home may not).
         draggable: bool,
-        /// Whether the pointer has left the item since the press: the click
-        /// is then over.
+        /// The pointer left the item since the press, so it is no longer a
+        /// click.
         left: bool,
-        /// Where the pointer was inside the item (item-local coordinates)
-        /// when first seen after the press: the grab offset of the ghost.
+        /// Item-local place first seen after the press: where the ghost is
+        /// held.
         grab: Option<Point>,
     },
-    /// A drag is running.
     Dragging {
-        /// What is dragged.
         item: I,
-        /// Where it would drop now.
         target: Option<Target<I>>,
-        /// The last target worked out, so the same one is not worked out
-        /// again on every pointer move.
+        /// The last target worked out, so moving over it again costs nothing.
         seen: Option<Target<I>>,
-        /// A place the pointer is over where the dragged item may not go
-        /// (drawn as not allowed). Never a target: a release there cancels.
+        /// A place the dragged item may not go: drawn as not allowed, never a
+        /// target.
         refused: Option<Target<I>>,
-        /// Where the pointer is now (window coordinates): the ghost follows it.
+        /// Window coordinates.
         pointer: Point,
-        /// Where the pointer was inside the item at the press, if it was
-        /// seen (item-local coordinates).
+        /// Item-local place at the press, if it was seen.
         grab: Option<Point>,
     },
 }
 
-/// Where the top left corner of the ghost tile goes: the pointer minus the
-/// grab offset (so the pointer stays at the same place on the tile as at the
-/// press), kept inside the window. A tile larger than the window sits at 0.
+/// The ghost's top left corner: the pointer minus the grab offset, kept inside
+/// the window.
 ///
 /// ```
 /// use iced::{Point, Size};
@@ -146,10 +106,8 @@ pub fn ghost_position(pointer: Point, grab: Point, tile: Size, window: Size) -> 
     )
 }
 
-/// The grab offset the ghost tile is held by: the place seen in the dragged
-/// row, kept on the tile (a header's tile is narrower than its row, so a grab
-/// far to the right is held by the tile's right edge). Without a seen grab the
-/// tile is held near its left edge, in the middle of its height.
+/// The place seen in the row, kept on the tile (a header's tile is narrower
+/// than its row). Never seen: near the left edge, at mid height.
 pub fn ghost_grab(seen: Option<Point>, tile: Size) -> Point {
     let held = seen.unwrap_or(Point::new(16.0, tile.height / 2.0));
     // `max` first: a NaN grab becomes 0, not a panic in `clamp`.
@@ -160,18 +118,14 @@ pub fn ghost_grab(seen: Option<Point>, tile: Size) -> Point {
 }
 
 impl<I: Clone + PartialEq> Drag<I> {
-    /// Whether a button is down on an item: the window listener is needed.
     pub fn is_active(&self) -> bool {
         !matches!(self, Self::Idle)
     }
 
-    /// Whether a drag (not just a press) is running.
     pub fn is_dragging(&self) -> bool {
         matches!(self, Self::Dragging { .. })
     }
 
-    /// The item the button is down on while no drag has started (a click that
-    /// may still become a drag).
     pub fn pressed(&self) -> Option<&I> {
         match self {
             Self::Pressed { item, .. } => Some(item),
@@ -179,7 +133,6 @@ impl<I: Clone + PartialEq> Drag<I> {
         }
     }
 
-    /// What is dragged.
     pub fn dragged(&self) -> Option<&I> {
         match self {
             Self::Dragging { item, .. } => Some(item),
@@ -187,7 +140,6 @@ impl<I: Clone + PartialEq> Drag<I> {
         }
     }
 
-    /// Where the drag would drop.
     pub fn target(&self) -> Option<&Target<I>> {
         match self {
             Self::Dragging { target, .. } => target.as_ref(),
@@ -195,9 +147,8 @@ impl<I: Clone + PartialEq> Drag<I> {
         }
     }
 
-    /// The left button went down on `item`. Ignored during a drag; a second
-    /// press while only pressed replaces the first (the earlier release was
-    /// lost).
+    /// Ignored during a drag. While only pressed it replaces the first press,
+    /// whose release was lost.
     pub fn press(&mut self, item: I, draggable: bool) {
         if self.is_dragging() {
             return;
@@ -211,7 +162,7 @@ impl<I: Clone + PartialEq> Drag<I> {
         };
     }
 
-    /// The pointer moved to `at` (window coordinates) with the button down.
+    /// `at` is in window coordinates.
     pub fn moved(&mut self, at: Point) -> Outcome<I> {
         if let Self::Dragging { pointer, .. } = self {
             *pointer = at;
@@ -246,9 +197,8 @@ impl<I: Clone + PartialEq> Drag<I> {
         Outcome::Started
     }
 
-    /// The pointer is at `local` (inside `item`) while the button is down on
-    /// it and no drag has started: the first such place is the grab offset
-    /// of the ghost. Ignored otherwise.
+    /// The first place seen in the pressed item becomes the ghost's grab
+    /// offset.
     pub fn grab(&mut self, item: &I, local: Point) {
         if let Self::Pressed {
             item: pressed,
@@ -262,7 +212,6 @@ impl<I: Clone + PartialEq> Drag<I> {
         }
     }
 
-    /// The pointer's window position, while a drag runs.
     pub fn pointer(&self) -> Option<Point> {
         match self {
             Self::Dragging { pointer, .. } => Some(*pointer),
@@ -270,7 +219,6 @@ impl<I: Clone + PartialEq> Drag<I> {
         }
     }
 
-    /// Where the pointer was inside the dragged item at the press.
     pub fn grab_offset(&self) -> Option<Point> {
         match self {
             Self::Dragging { grab, .. } => *grab,
@@ -278,8 +226,7 @@ impl<I: Clone + PartialEq> Drag<I> {
         }
     }
 
-    /// The pointer is over `target` (or over no target) during a drag. The
-    /// dragged item itself is no target.
+    /// The dragged item itself is no target.
     pub fn hover(&mut self, target: Option<Target<I>>) {
         if let Self::Dragging {
             item,
@@ -293,9 +240,8 @@ impl<I: Clone + PartialEq> Drag<I> {
         }
     }
 
-    /// The pointer is over `target`, which the dragged item may not be dropped
-    /// on: there is no drop target, and the place is remembered so it can be
-    /// drawn as not allowed.
+    /// The item may not be dropped on `place`: no target, but drawn as not
+    /// allowed.
     pub fn refuse(&mut self, place: Target<I>) {
         if let Self::Dragging {
             item,
@@ -309,7 +255,6 @@ impl<I: Clone + PartialEq> Drag<I> {
         }
     }
 
-    /// The place the pointer is over where the dragged item may not go.
     pub fn refused(&self) -> Option<&Target<I>> {
         match self {
             Self::Dragging { refused, .. } => refused.as_ref(),
@@ -317,9 +262,7 @@ impl<I: Clone + PartialEq> Drag<I> {
         }
     }
 
-    /// Whether `target` is the one evaluated last (so its work can be
-    /// skipped); records it otherwise. Only meaningful during a drag; reset by
-    /// [`Self::leave`] and [`Self::forget_seen`].
+    /// Whether `target` is the one evaluated last; records it otherwise.
     pub fn seen(&mut self, target: &Target<I>) -> bool {
         let Self::Dragging { seen, .. } = self else {
             return false;
@@ -331,14 +274,14 @@ impl<I: Clone + PartialEq> Drag<I> {
         false
     }
 
-    /// Forgets the target evaluated last (the layout changed under the drag).
+    /// The layout changed under the drag, so the last target must be evaluated
+    /// again.
     pub fn forget_seen(&mut self) {
         if let Self::Dragging { seen, .. } = self {
             *seen = None;
         }
     }
 
-    /// The pointer left `item`.
     pub fn leave(&mut self, item: &I) {
         match self {
             Self::Pressed { left, .. } => *left = true,
@@ -362,9 +305,8 @@ impl<I: Clone + PartialEq> Drag<I> {
         }
     }
 
-    /// The button came up over `item`: a click when it went down on the same
-    /// item and the pointer has not left it. During a drag this does nothing;
-    /// [`Self::end`] ends it.
+    /// A click when the press was on the same item and the pointer never left
+    /// it. A drag ends in [`Self::end`] instead.
     pub fn release_on(&mut self, item: &I) -> Outcome<I> {
         match self {
             Self::Pressed {
@@ -380,7 +322,7 @@ impl<I: Clone + PartialEq> Drag<I> {
         }
     }
 
-    /// The left button came up anywhere in the window.
+    /// The button came up anywhere in the window.
     pub fn end(&mut self) -> Outcome<I> {
         match std::mem::take(self) {
             Self::Dragging {
@@ -401,8 +343,7 @@ impl<I: Clone + PartialEq> Drag<I> {
         }
     }
 
-    /// Forgets what `keep` refuses: a press or drag of an item that is no
-    /// longer drawn is dropped, and so is a target that is gone.
+    /// Drops a press, drag or target whose item is no longer drawn.
     pub fn retain(&mut self, keep: impl Fn(&I) -> bool) {
         match self {
             Self::Idle => {}

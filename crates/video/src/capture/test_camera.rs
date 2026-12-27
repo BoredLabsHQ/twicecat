@@ -1,12 +1,9 @@
-//! A camera made in this process, for tests (plan Task 9's virtual camera:
-//! no `v4l2loopback` here). A PipeWire `Video/Source` node with the
-//! `Camera` role, as the session manager makes for a real one, so it is
-//! listed and opened as one: [`TestCamera::start`] sends the test pattern
-//! with its stamps (to follow its frames through a call); the crate's own
-//! tests also send one flat colour in YUYV or NV12, or a JPEG frame.
+//! A camera made in this process, for tests: a PipeWire `Video/Source` node with
+//! the `Camera` role, as the session manager makes for a real one, so it is listed
+//! and opened as one.
 //!
-//! Compiled for this crate's tests and with the `test-camera` feature
-//! (the core's tests).
+//! Compiled for this crate's tests and with the `test-camera` feature (the core's
+//! tests).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -34,10 +31,9 @@ use super::camera::CameraFormat;
 use super::pw_video::serialize;
 use crate::test_pattern::TestPattern;
 
-/// What a test camera shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Picture {
-    /// The test pattern with its stamps, NV12, said to be BT.709 limited.
+    /// The test pattern with its stamps, in NV12, said to be BT.709 limited.
     Pattern,
     /// Red in BT.601 limited (Y 81, U 90, V 240), colours unsaid, in the
     /// raw formats; `jpeg` in MJPEG.
@@ -48,7 +44,7 @@ pub(crate) enum Picture {
     Flat { jpeg: &'static [u8] },
 }
 
-/// A camera in this process, until dropped.
+/// Present until dropped.
 pub struct TestCamera {
     stop: pw::channel::Sender<()>,
     thread: Option<JoinHandle<()>>,
@@ -70,12 +66,8 @@ impl Drop for TestCamera {
 }
 
 impl TestCamera {
-    /// A camera named `name` (its identifier; described as "Twicecat Test
-    /// Camera") sending the test pattern at `width` × `height` and `fps`,
-    /// in NV12. Returns once its node exists.
-    ///
-    /// # Errors
-    /// [`CaptureError::Unavailable`] without a PipeWire daemon.
+    /// Sends the test pattern in NV12. `name` is the camera's identifier.
+    /// Returns once its node exists.
     pub fn start(name: &str, width: u32, height: u32, fps: u32) -> Result<Self, CaptureError> {
         Self::start_with(
             name,
@@ -85,7 +77,6 @@ impl TestCamera {
         )
     }
 
-    /// A camera offering `formats` at one size and rate, showing `picture`.
     pub(crate) fn start_with(
         name: &str,
         mode: (u32, u32, u32),
@@ -117,7 +108,6 @@ impl TestCamera {
     }
 }
 
-/// Its format pod for one format.
 fn offer(format: CameraFormat, (w, h, fps): (u32, u32, u32), picture: Picture) -> Object {
     let id = |v: u32| Value::Id(Id(v));
     let mut properties = vec![
@@ -178,7 +168,7 @@ fn offer(format: CameraFormat, (w, h, fps): (u32, u32, u32), picture: Picture) -
     }
 }
 
-/// The buffers it fills: one block of shared memory of `size` bytes.
+/// One block of shared memory of `size` bytes.
 fn buffers(size: u32, stride: u32) -> Object {
     let int = |key, v: u32| Property::new(key, Value::Int(v as i32));
     Object {
@@ -203,7 +193,7 @@ fn buffers(size: u32, stride: u32) -> Object {
     }
 }
 
-/// Bytes and row length of one frame in `format`.
+/// Bytes and row length of one frame.
 fn layout(format: CameraFormat, (w, h): (u32, u32), picture: Picture) -> (u32, u32) {
     match (format, picture) {
         (CameraFormat::Nv12, _) => (w * h * 3 / 2, w),
@@ -213,7 +203,7 @@ fn layout(format: CameraFormat, (w, h): (u32, u32), picture: Picture) -> (u32, u
     }
 }
 
-/// Fills `bytes` with frame `counter`; its size in bytes.
+/// Returns the frame's size in bytes.
 fn fill(
     bytes: &mut [u8],
     format: CameraFormat,

@@ -1,37 +1,31 @@
-//! Sanitising of text that comes from other people (message bodies, room
-//! names, display names) before it is drawn on one line.
-//!
-//! Line breaks could fake another sender's line, and bidi controls or
-//! zero-width characters could reorder or hide text. Every remote string goes
-//! through [`one_line`] or [`one_line_capped`] before it reaches a widget.
+//! Sanitising of text that comes from other people. Line breaks could fake another
+//! sender's line, and bidi controls or zero-width characters could reorder or hide
+//! text, so every remote string goes through here before it reaches a widget.
 
-/// Shown in place of a line break.
 pub const LINE_BREAK_MARK: char = '\u{23CE}';
 
 /// Shown in place of a control or bidi character.
 pub const REPLACEMENT: char = '\u{FFFD}';
 
-/// Shown at the end of a capped string.
 pub const ELLIPSIS: char = '\u{2026}';
 
-/// How many characters a room name or sender name may show.
+/// For a room name or sender name.
 pub const MAX_NAME_CHARS: usize = 256;
 
-/// How many combining marks may follow one base character; more are dropped.
+/// After one base character; more are dropped.
 pub const MAX_COMBINING_MARKS: usize = 4;
 
-/// How many characters a message body may show.
 pub const MAX_BODY_CHARS: usize = 4096;
 
-/// How many tag characters may follow a black flag (U+1F3F4) to spell a
-/// subdivision flag such as England; the rest are dropped.
+/// After a black flag (U+1F3F4), to spell a subdivision flag such as England; the
+/// rest are dropped.
 pub const MAX_TAG_CHARS: usize = 8;
 
-/// Shown in place of a name that is empty or blank once sanitised.
+/// For a name that is blank once sanitised.
 pub const NAME_PLACEHOLDER: &str = "(unnamed)";
 
-/// What [`one_line`] last wrote, for the rules that depend on the character
-/// before.
+/// What [`one_line`] last wrote. Hidden characters write nothing, so they cannot
+/// reset the mark count.
 #[derive(Default)]
 struct Run {
     /// Combining marks since the last base character that was written.
@@ -44,22 +38,18 @@ struct Run {
     tags: Option<usize>,
 }
 
-/// `text` on one line: line breaks become [`LINE_BREAK_MARK`]; bidi controls,
-/// other control characters and blank fillers become [`REPLACEMENT`];
-/// zero-width and other invisible format characters are removed; more than
-/// [`MAX_COMBINING_MARKS`] combining marks in a row are dropped.
+/// `text` on one line: line breaks become [`LINE_BREAK_MARK`], controls and blank
+/// fillers [`REPLACEMENT`], and invisible format characters go.
 ///
-/// Variation selectors (U+FE0E/F) and joiners (U+200C/D) are needed by emoji
-/// and by Persian and Indic text, so one of each is kept per base character
-/// and the rest dropped. Tag characters are kept only right after a black
-/// flag (subdivision flags), at most [`MAX_TAG_CHARS`] of them.
+/// Emoji and Persian and Indic text need variation selectors (U+FE0E/F) and
+/// joiners (U+200C/D), so one of each is kept per base character. Tag characters
+/// are kept only right after a black flag.
 ///
 /// ```
 /// assert_eq!(twicecat_app::text_safety::one_line("a\nb"), "a\u{23CE}b");
 /// ```
 pub fn one_line(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    // Hidden characters write nothing, so they cannot reset the mark count.
     let mut run = Run::default();
     for c in text.chars() {
         let previous_tags = run.tags.take();
@@ -72,10 +62,9 @@ pub fn one_line(text: &str) -> String {
             | '\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2066}'..='\u{2069}' => Some(REPLACEMENT),
-            // Blank-rendering fillers: Hangul fillers, half-width filler,
-            // braille blank. Visible as a gap, so shown as a mark.
+            // Blank-rendering fillers: Hangul, half-width, braille blank.
             '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}' => Some(REPLACEMENT),
-            // Kept once per base: emoji/text presentation selectors.
+            // Emoji/text presentation selectors.
             '\u{FE0E}' | '\u{FE0F}' => {
                 if !run.selector {
                     run.selector = true;
@@ -83,7 +72,7 @@ pub fn one_line(text: &str) -> String {
                 }
                 continue;
             }
-            // Kept once per base: zero-width (non-)joiner.
+            // Zero-width (non-)joiner.
             '\u{200C}' | '\u{200D}' => {
                 if !run.joiner {
                     run.joiner = true;
@@ -91,7 +80,7 @@ pub fn one_line(text: &str) -> String {
                 }
                 continue;
             }
-            // Kept only straight after a black flag.
+            // Tag characters.
             '\u{E0020}'..='\u{E007F}' => {
                 if let Some(n) = previous_tags.filter(|n| *n < MAX_TAG_CHARS) {
                     run.tags = Some(n + 1);
@@ -99,12 +88,12 @@ pub fn one_line(text: &str) -> String {
                 }
                 continue;
             }
-            // Invisible: zero-width space, soft hyphen, word joiner and
-            // invisible operators, deprecated format controls, Khmer inherent
-            // vowels, Mongolian free variation selectors and vowel separator,
-            // combining grapheme joiner, musical format controls, object and
-            // interlinear annotation controls, other variation selectors,
-            // other tag characters, BOM.
+            // Invisible: zero-width space, soft hyphen, word joiner and invisible
+            // operators, deprecated format controls, Khmer inherent vowels,
+            // Mongolian free variation selectors and vowel separator, combining
+            // grapheme joiner, musical format controls, object and interlinear
+            // annotation controls, other variation selectors and tag characters,
+            // BOM.
             '\u{200B}'
             | '\u{00AD}'
             | '\u{2060}'..='\u{2064}'
@@ -141,8 +130,8 @@ pub fn one_line(text: &str) -> String {
 }
 
 /// Combining marks (Unicode Mn and Me) of the Latin, Greek, Cyrillic, Hebrew,
-/// Arabic, Thai and Vedic blocks, the diacritical blocks, and marks for
-/// symbols and half marks.
+/// Arabic, Thai and Vedic blocks, the diacritical blocks, and marks for symbols
+/// and half marks.
 fn is_combining_mark(c: char) -> bool {
     matches!(
         c,
@@ -177,10 +166,9 @@ fn is_combining_mark(c: char) -> bool {
     )
 }
 
-/// Whether `clean` (the result of [`one_line`]) has a character a reader can
-/// see: not a blank, not the [`REPLACEMENT`] mark that stands for a bidi
-/// control or filler, and not a [`LINE_BREAK_MARK`]. A name made only of
-/// those says nothing, so callers fall back to something else.
+/// Whether `clean` (the result of [`one_line`]) has a character a reader can see.
+/// A name made only of blanks and replacement marks says nothing, so callers fall
+/// back to something else.
 ///
 /// ```
 /// use twicecat_app::text_safety::{has_visible_char, one_line};
@@ -196,9 +184,8 @@ pub fn has_visible_char(clean: &str) -> bool {
     })
 }
 
-/// [`one_line_capped`], or [`NAME_PLACEHOLDER`] when the result is empty or
-/// only blanks (space, U+00A0, U+2000 to U+200A, U+3000), which would
-/// otherwise draw as nothing at all.
+/// [`one_line_capped`], or [`NAME_PLACEHOLDER`] when the result would draw as
+/// nothing at all.
 pub fn name_or_placeholder(text: &str, max_chars: usize) -> String {
     let clean = one_line_capped(text, max_chars);
     let blank = clean
@@ -211,8 +198,7 @@ pub fn name_or_placeholder(text: &str, max_chars: usize) -> String {
     }
 }
 
-/// [`one_line`], then at most `max_chars` characters (ending in [`ELLIPSIS`]
-/// when it was cut), always on a character boundary.
+/// [`one_line`], then at most `max_chars` characters, the [`ELLIPSIS`] included.
 pub fn one_line_capped(text: &str, max_chars: usize) -> String {
     let clean = one_line(text);
     if clean.chars().count() <= max_chars {
@@ -226,8 +212,8 @@ pub fn one_line_capped(text: &str, max_chars: usize) -> String {
     cut
 }
 
-/// Splits at the first line break (`\n`, `\r\n`, `\r`, NEL, LS or PS): the
-/// line, and the rest after the break when there was one.
+/// Splits at the first line break: the line, and the rest after the break when
+/// there was one.
 fn split_line(text: &str) -> (&str, Option<&str>) {
     let Some((at, c)) = text
         .char_indices()
@@ -244,10 +230,8 @@ fn split_line(text: &str) -> (&str, Option<&str>) {
     (&text[..at], Some(rest))
 }
 
-/// [`one_line`] for text that may span lines: every line break variant
-/// becomes `\n` (CRLF counts once), and the result has at most `max_lines`
-/// lines and `max_chars` characters (line breaks count). A cut ends in
-/// [`ELLIPSIS`], and always falls on a character boundary.
+/// [`one_line`] for text that may span lines: every line break variant becomes `\n`
+/// (CRLF counts once, and breaks count as characters). A cut ends in [`ELLIPSIS`].
 ///
 /// ```
 /// use twicecat_app::text_safety::multi_line_capped;

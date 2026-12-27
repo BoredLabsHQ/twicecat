@@ -1,11 +1,9 @@
-//! Sample-format and channel conversion between device buffers and the
-//! internal mono `f32` signal. Used inside device callbacks, so nothing here
-//! allocates or locks.
+//! Sample-format and channel conversion, used inside device callbacks: nothing
+//! here allocates or locks.
 
 use cpal::{FromSample, Sample};
 
-/// Averages each interleaved frame of `data` (with `channels` channels) into
-/// one mono sample and hands it to `push`.
+/// Averages each interleaved frame into one mono sample.
 pub(crate) fn downmix<T>(data: &[T], channels: usize, mut push: impl FnMut(f32))
 where
     T: Sample,
@@ -19,8 +17,8 @@ where
     }
 }
 
-/// Fills each interleaved frame of `out` (with `channels` channels) with the
-/// next mono sample from `next`, the same value on every channel.
+/// Copies each mono sample from `next`, clamped to -1.0..=1.0, to every channel
+/// of a frame.
 pub(crate) fn upmix<T>(out: &mut [T], channels: usize, mut next: impl FnMut() -> f32)
 where
     T: Sample + FromSample<f32>,

@@ -1,7 +1,4 @@
-//! Calls and audio (Phase 6 call UI, plan `docs/plans/phase6-call-ui.md`):
-//! the current call, the call counts of the room list, the rooms that ring,
-//! and the core's audio settings, devices and meters. Pure: the core's events
-//! change this state, and only `App`'s handlers in this file send commands.
+//! The core's events change this state; only `App`'s handlers here send commands.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -19,113 +16,81 @@ use crate::state::{App, Message};
 use crate::text_safety::{NAME_PLACEHOLDER, has_visible_char, one_line_capped};
 use crate::ui::icons::Icon;
 
-/// How many ringing rooms are kept; the oldest goes first.
+/// The oldest ring goes first.
 pub const MAX_RINGS: usize = 16;
-/// How many people who declined our ring are kept for the call bar.
 pub const MAX_DECLINED: usize = 32;
-/// How many characters a call notice may show.
+/// In characters.
 pub const MAX_NOTICE_CHARS: usize = 256;
-/// The speaker mark of the call pill in the room list.
 pub const CALL_MARK: &str = Icon::Call.glyph();
-/// The mark of a muted participant.
 pub const MUTED_MARK: &str = Icon::Muted.glyph();
-/// Highest per-user volume, percent (the core's `limits::MAX_VOLUME_PERCENT`).
-pub const MAX_VOLUME: u16 = 200;
-/// What the participants panel's **−** and **+** change, percent.
+pub const MAX_VOLUME: u16 = twicecat_core::api::limits::VOLUME_PERCENT;
+/// In percent.
 pub const VOLUME_STEP: u16 = 10;
-/// A volume slider moved by the wheel or the keys has no release: its value
-/// is sent after this pause.
+/// A volume slider moved by the wheel or the keys has no release: its value is sent after this
+/// pause.
 pub const VOLUME_SETTLE: Duration = Duration::from_millis(400);
-/// Width of the participants panel.
 pub const PANEL_WIDTH: f32 = 320.0;
 
-/// A call control.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallMessage {
-    /// Join (or start) the call of a room: the header's call button.
     Join(RoomId),
-    /// Join (or start) the call of a room as a video call: the camera comes
-    /// on once connected (the header's **Video** button).
+    /// Join with the camera on once connected.
     JoinWithVideo(RoomId),
-    /// Leave the current call.
     Leave,
-    /// Mute or unmute the microphone (**Mute**, Ctrl+Shift+M). Unmuting
-    /// while deafened also undeafens, as in Discord.
+    /// Unmuting while deafened also undeafens, as in Discord.
     ToggleMute,
-    /// Deafen or undeafen (**Deafen**, Ctrl+Shift+D).
     ToggleDeafen,
-    /// Open or close the participants panel (the header's **People**).
     TogglePanel,
-    /// Open the call's room with the participants panel (the call bar's
-    /// room name).
+    /// Open the call's room with the participants panel.
     ShowCall,
-    /// Close the call notice.
     DismissNotice,
-    /// A volume slider moved.
     Volume {
-        /// Whose voice.
         user_id: UserId,
-        /// The slider's value, percent.
         percent: u16,
     },
-    /// The volume slider was let go: send its value.
     VolumeReleased,
-    /// The pause after a slider move ended; stale numbers do nothing.
+    /// The pause after a slider move ended; a stale number does nothing.
     VolumeDue(u64),
-    /// **−** or **+** beside a volume slider.
     VolumeStep {
-        /// Whose voice.
         user_id: UserId,
-        /// **+**.
+        /// **+**, else **−**.
         up: bool,
     },
-    /// The voice cleaning menu of a participant.
     Cleaning {
-        /// Whose voice.
         user_id: UserId,
-        /// The choice.
         choice: CleaningChoice,
     },
-    /// **Accept** on the incoming-call card: join that room's call.
     Accept(RoomId),
-    /// **Decline** on the incoming-call card.
     Decline(RoomId),
-    /// Esc on the incoming-call card: hide the cards of every ring sounding
-    /// now and stop the ringtone; the rooms still ring (their pills, the
-    /// header's button).
+    /// Hide the cards of every ring sounding now and stop the ringtone; the rooms still ring.
     HideRing,
 }
 
 /// A command sent and not answered yet: a second press sends nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
-    /// `JoinCall` for this room, until its first call state.
+    /// Until the join's first call state.
     Join(RoomId),
-    /// `LeaveCall`, until `Left`.
+    /// Until `Left`.
     Leave,
 }
 
-/// The header's call button: its label, and what a press does (`None`
-/// draws it off).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CallButton {
-    /// The words on the button.
     pub label: String,
-    /// The message of a press; `None` while nothing can be done.
+    /// `None` while nothing can be done: the button is off.
     pub press: Option<CallMessage>,
 }
 
-/// The call pill of a room list row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallPill {
-    /// Devices in the room's call (0 while only a ring is known).
+    /// 0 while only a ring is known.
     pub count: u32,
-    /// The room rings (or notifies of a call) for us.
+    /// The room rings, or notifies of a call.
     pub ringing: bool,
 }
 
 impl CallPill {
-    /// The pill's words: the speaker and the count.
     pub fn label(self) -> String {
         if self.count == 0 {
             CALL_MARK.to_owned()
@@ -135,22 +100,16 @@ impl CallPill {
     }
 }
 
-/// The per-person voice cleaning menu: [`VoiceCleaning`] with words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CleaningChoice {
-    /// As the global switch says.
     Automatic,
-    /// Always clean this voice.
     Always,
-    /// Never clean this voice.
     Never,
 }
 
 impl CleaningChoice {
-    /// The menu's choices, in order.
     pub const ALL: [Self; 3] = [Self::Automatic, Self::Always, Self::Never];
 
-    /// The core's setting.
     pub fn cleaning(self) -> VoiceCleaning {
         match self {
             Self::Automatic => VoiceCleaning::Automatic,
@@ -159,7 +118,6 @@ impl CleaningChoice {
         }
     }
 
-    /// The choice for the core's setting.
     pub fn from_cleaning(cleaning: VoiceCleaning) -> Self {
         match cleaning {
             VoiceCleaning::Automatic => Self::Automatic,
@@ -179,12 +137,10 @@ impl fmt::Display for CleaningChoice {
     }
 }
 
-/// Where the local call is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallPhase {
     /// Getting the token, connecting, publishing.
     Joining,
-    /// In the call.
     Connected {
         /// Media is end-to-end encrypted.
         encrypted: bool,
@@ -197,7 +153,6 @@ pub enum CallPhase {
 }
 
 impl CallPhase {
-    /// The call bar's line about the phase.
     pub fn label(self) -> String {
         match self {
             Self::Joining => "Connecting\u{2026}".to_owned(),
@@ -208,29 +163,25 @@ impl CallPhase {
     }
 }
 
-/// The call this device is in, from `Joining` until `Left`.
+/// From `Joining` until `Left`.
 #[derive(Clone, PartialEq)]
 pub struct CurrentCall {
-    /// Room of the call.
     pub room_id: RoomId,
-    /// Where the call is.
     pub phase: CallPhase,
-    /// Everyone in the call, this device included, oldest first.
+    /// This device included, oldest first.
     pub participants: Vec<Participant>,
     /// People who declined the ring of the call we started.
     pub declined: Vec<UserId>,
-    /// The microphone is muted (the core resets it on join).
+    /// The core resets it on join.
     pub muted: bool,
-    /// Nothing plays and the microphone is off (the core resets it on join).
+    /// Nothing plays and the microphone is off; the core resets it on join.
     pub deafened: bool,
-    /// The call room's members, for names and pictures; `None` until the
-    /// core answered `ListRoomMembers`.
+    /// `None` until the core has answered `ListRoomMembers`.
     pub members: Option<Vec<RoomMemberView>>,
-    /// Participants not in the member list when it was last asked for, so
-    /// one newcomer asks once.
+    /// Participants missing from the member list when it was last asked for, so one newcomer asks
+    /// once.
     pub members_asked: Vec<UserId>,
-    /// The room's name when the call started, for the dock while a search or
-    /// tab hides the room from the list (issue #48 showed "Call").
+    /// Kept for the dock while a search or a tab hides the room from the list.
     pub room_name: Option<String>,
 }
 
@@ -249,13 +200,12 @@ impl CurrentCall {
         }
     }
 
-    /// The member entry of `user`, once the member list is known.
     pub fn member(&self, user: &UserId) -> Option<&RoomMemberView> {
         self.members.as_ref()?.iter().find(|m| m.user_id == *user)
     }
 
-    /// Participants whose user the member list lacks and who were not asked
-    /// for yet. Empty while the list is on its way.
+    /// Participants the member list lacks and who were not asked for yet. Empty while the list is
+    /// on its way.
     fn unknown_users(&self) -> Vec<UserId> {
         if self.members.is_none() {
             return Vec::new();
@@ -287,38 +237,29 @@ impl fmt::Debug for CurrentCall {
     }
 }
 
-/// A room that rings (a DM call) or lets us know a call started (a group
-/// room), until the core says the ringing stopped.
+/// A room that rings (a DM call) or lets us know a call started (a group room).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Ring {
-    /// Room that rings.
     pub room_id: RoomId,
-    /// Who started the call.
     pub caller: UserId,
-    /// A ring; `false` for a quiet notification.
+    /// `false` for a quiet notification.
     pub ring: bool,
     /// Esc hid its card.
     pub hidden: bool,
-    /// Accept or Decline was pressed; its buttons are off until the core
-    /// answers (or refuses).
+    /// Accept or Decline was pressed; its buttons are off until the core answers.
     pub answered: bool,
-    /// Counts the calls that rang this room: a new call in the same room is
-    /// a new ring, whose card arms again.
+    /// Tells calls in one room apart: a new call is a new ring, whose card arms again.
     pub epoch: u64,
 }
 
-/// How long a card that just showed (or changed to another ring) ignores
-/// answers: the clicks and keys already on their way when it came up were
-/// meant for what was under it.
+/// How long a card that just showed ignores answers: the clicks and keys already on their way
+/// were meant for what was under it.
 pub const RING_ARMING: Duration = Duration::from_millis(600);
 
-/// The card's arming: which ring it is for and whether the wait is over.
-/// View state only; nothing of it is sent to the core.
+/// Which ring the card is for, and whether its wait is over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RingArm {
-    /// The ring the card shows.
     pub room_id: RoomId,
-    /// That ring's [`Ring::epoch`].
     pub epoch: u64,
     /// Tells this wait's timer from an earlier one's.
     pub seq: u64,
@@ -326,39 +267,29 @@ pub struct RingArm {
     pub live: bool,
 }
 
-/// One row of the participants panel, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticipantRow {
-    /// Account.
     pub user_id: UserId,
-    /// The name to show: the call's, the member list's, else the user ID;
-    /// one line, capped.
+    /// One line, capped.
     pub name: String,
-    /// The member's picture, when known.
     pub avatar: Option<twicecat_core::api::AvatarId>,
-    /// This device.
     pub is_local: bool,
-    /// Talking now.
     pub speaking: bool,
-    /// Their microphone is off (for this device, also while deafened).
+    /// For this device, also while deafened.
     pub muted: bool,
-    /// How this device cleans their voice, when there is something to say.
     pub cleaning: Option<&'static str>,
-    /// The volume and cleaning controls: on the first row of each other
-    /// person (the core's settings are per person, not per device).
+    /// On the first row of each other person: the core's settings are per person, not per device.
     pub controls: Option<UserControls>,
 }
 
-/// The controls of a participant row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UserControls {
-    /// Playback volume, percent.
+    /// Percent.
     pub volume: u16,
-    /// The cleaning choice.
     pub cleaning: CleaningChoice,
 }
 
-/// What the call bar says about a cleaning status; nothing when off.
+/// `None` when off.
 pub fn cleaning_label(status: CleaningStatus) -> Option<&'static str> {
     match status {
         CleaningStatus::Off => None,
@@ -373,60 +304,42 @@ pub fn cleaning_label(status: CleaningStatus) -> Option<&'static str> {
     }
 }
 
-/// The call and audio state the screens show.
 #[derive(Default)]
 pub struct CallModel {
-    /// The call this device is in.
     pub call: Option<CurrentCall>,
-    /// A join or leave sent and not answered yet.
     pub pending: Option<Pending>,
-    /// The room whose call was joined with **Video**: its camera starts when
-    /// the call connects.
+    /// Joined with **Video**: the camera starts when this room's call connects.
     pub camera_on_connect: Option<RoomId>,
-    /// Devices in each room's call, for the room list; rooms without a call
-    /// are not kept.
+    /// Devices in each room's call; rooms without a call are not kept.
     pub counts: HashMap<RoomId, u32>,
-    /// The people in each room's call, for the voice rooms of the room list;
-    /// rooms with nobody are not kept (cleared with [`Self::counts`]).
+    /// For the voice rooms of the room list. Cleared with [`Self::counts`].
     pub members: HashMap<RoomId, Vec<CallMemberView>>,
-    /// Rooms that ring, oldest first, one entry per room; at most
-    /// [`MAX_RINGS`].
+    /// Oldest first, one per room, at most [`MAX_RINGS`].
     pub rings: Vec<Ring>,
-    /// A non-secret line about the last call failure: why the call ended, or
-    /// a refused call or audio command.
+    /// Non-secret: why the last call ended, or a refused command.
     pub notice: Option<String>,
-    /// The participants panel is open (it shows while the call's room is).
+    /// Open, though it shows only beside the call's room.
     pub panel_open: bool,
-    /// A volume slider being moved: whose, and its value, until it is sent.
+    /// The slider being moved and its value, until it is sent.
     pub volume_drag: Option<(UserId, u16)>,
     /// Counts slider moves, so only the last pause sends.
     pub volume_seq: u64,
-    /// The people whose row in the participants panel shows its volume and
-    /// cleaning controls (the **More** button). View state only: it is not
-    /// sent anywhere and ends with the call.
+    /// The people whose row shows its volume and cleaning controls (**More**).
     pub rows_open: HashSet<UserId>,
-    /// The arming of the card now showing, if one shows. View state only.
     pub arm: Option<RingArm>,
     /// Counts armings, so a timer of an earlier wait does nothing.
     pub arm_counter: u64,
-    /// Counts incoming calls, for [`Ring::epoch`].
+    /// For [`Ring::epoch`].
     pub ring_epoch: u64,
-    /// Ctrl+Shift+A or Ctrl+Shift+X went down and has not come up: its
-    /// auto-repeats answer nothing, whichever card they find. The composer
-    /// forwards repeats the window's key events could tell apart.
+    /// Ctrl+Shift+A or Ctrl+Shift+X is down: its auto-repeats answer nothing, whichever card they
+    /// find.
     pub chord_held: bool,
-    /// The audio settings as the core last echoed them. Edits are made on a
-    /// copy and sent whole.
+    /// As the core last echoed them. Edits are made on a copy and sent whole.
     pub settings: Option<AudioSettings>,
-    /// The audio devices as the core last listed them.
     pub devices: Option<AudioDevices>,
-    /// The latest microphone level (mic test or call).
     pub level: Option<InputLevel>,
-    /// The latest processing statistics.
     pub stats: Option<AudioStats>,
-    /// Where speech enhancement can run on the GPU, and where it runs.
     pub gpu: Option<GpuEnhancement>,
-    /// The call's video: pictures, our camera and share, the video settings.
     pub video: crate::video::VideoModel,
 }
 
@@ -447,12 +360,10 @@ impl fmt::Debug for CallModel {
     }
 }
 
-/// How many characters of a call member's name a line may show.
+/// In characters.
 pub const MEMBER_NAME_CHARS: usize = 64;
 
-/// The localpart of a member's user ID, cleaned, or the placeholder when
-/// nothing of it can be seen. The user ID is the raw `sender` of a remote
-/// server, so it is cleaned like any name.
+/// Cleaned like any name: the user ID is the raw `sender` of a remote server.
 fn localpart_name(member: &CallMemberView) -> String {
     let local = member
         .user_id
@@ -469,14 +380,10 @@ fn localpart_name(member: &CallMemberView) -> String {
     }
 }
 
-/// The name drawn for a call member: its display name, cleaned to one line
-/// and capped, else the localpart of its user ID. A display name with no
-/// visible character once cleaned (only bidi controls, fillers or blanks)
-/// counts as none, so it never shows as a row of replacement marks. When
-/// nothing can be seen in either, the placeholder.
+/// The display name, else the localpart, else the placeholder. A display name with nothing
+/// visible once cleaned (bidi controls, fillers, blanks) counts as none.
 ///
-/// Two members of one room can have the same name: use [`member_names`] for
-/// the names of a room's people.
+/// Two members of one room can have the same name: use [`member_names`] for a room's people.
 pub fn member_name(member: &CallMemberView) -> String {
     member
         .display_name
@@ -486,14 +393,12 @@ pub fn member_name(member: &CallMemberView) -> String {
         .unwrap_or_else(|| localpart_name(member))
 }
 
-/// The most characters of the tag ("localpart" or full user ID) added to a
-/// repeated name. The name is cut to what is left, never the tag.
+/// For the "(localpart)" or full user ID added to a repeated name. The name is cut to what is
+/// left, never the tag.
 const TAG_CHARS: usize = 40;
-/// The fewest characters of a repeated name that are kept.
 const MIN_NAME_CHARS: usize = 8;
 
-/// `clean` cut to at most `max` characters in the MIDDLE (the start and the
-/// end around an ellipsis), so the server at the end of a user ID survives.
+/// Cuts in the middle, so the server at the end of a user ID survives.
 fn shorten_middle(clean: &str, max: usize) -> String {
     let count = clean.chars().count();
     if count <= max {
@@ -508,8 +413,6 @@ fn shorten_middle(clean: &str, max: usize) -> String {
     out
 }
 
-/// The whole user ID, cleaned and shortened in the middle to at most `max`
-/// characters, or the placeholder when nothing of it can be seen.
 fn full_id_within(member: &CallMemberView, max: usize) -> String {
     let clean = crate::text_safety::one_line(member.user_id.as_str());
     if has_visible_char(&clean) {
@@ -519,7 +422,7 @@ fn full_id_within(member: &CallMemberView, max: usize) -> String {
     }
 }
 
-/// `name (tag)`, the name cut so that the tag (already short) survives.
+/// The name is cut so that the tag, already short, survives.
 fn with_tag(name: &str, tag: &str) -> String {
     let room = MEMBER_NAME_CHARS
         .saturating_sub(tag.chars().count() + 3)
@@ -541,23 +444,13 @@ fn shared_among_users(members: &[CallMemberView], rows: &[String]) -> HashSet<St
     shared
 }
 
-/// The names drawn for the people of one room's call, one per member, in the
-/// same order, so that no two different users have the same row:
-///
-/// 1. A name that different users share also shows the localpart ("Name
-///    (localpart)"), the name cut first so the localpart is always whole.
-/// 2. When those users also share a localpart (two servers), the full user ID
-///    is shown instead.
-/// 3. Finally the rows are compared with each other (a raw display name can
-///    look like a composed row): any still shared by different users falls
-///    back to the full user ID.
-///
-/// The same user listed twice is one person.
+/// The names of the people of one room's call, in the same order. No two different users get the
+/// same row, or one could pass for the other: a shared name also shows the localpart, a shared
+/// localpart the full user ID, and `make_distinct` numbers what is still the same.
 pub fn member_names(members: &[CallMemberView]) -> Vec<String> {
     let names: Vec<String> = members.iter().map(member_name).collect();
     let shared_names = shared_among_users(members, &names);
     let locals: Vec<String> = members.iter().map(localpart_name).collect();
-    // Within the users that share a name, which localparts are shared.
     let mut by_name_and_local: HashMap<(&str, &str), (&UserId, bool)> = HashMap::new();
     for ((member, name), local) in members.iter().zip(&names).zip(&locals) {
         by_name_and_local
@@ -586,9 +479,8 @@ pub fn member_names(members: &[CallMemberView]) -> Vec<String> {
         })
         .collect();
     let mut rows = first_pass;
-    // Rows that different users share, raw names included, fall back to the
-    // full user ID. A fallback can itself equal another row (a raw name made
-    // to look like it), so this repeats until nothing changes.
+    // Raw names can look like composed rows, so a fallback can itself equal another row: repeat
+    // until nothing changes.
     for _ in 0..4 {
         let shared = shared_among_users(members, &rows);
         let mut changed = false;
@@ -609,9 +501,8 @@ pub fn member_names(members: &[CallMemberView]) -> Vec<String> {
     rows
 }
 
-/// The guarantee: after this no two different users share a row. The first
-/// user keeps a row; a later one with the same row gets " #2", " #3", ...
-/// (the row cut to leave room), the first number whose row nobody has.
+/// The first user keeps a row; a later one with the same row gets " #2", " #3", ... (the row cut
+/// to leave room).
 fn make_distinct(members: &[CallMemberView], rows: &mut [String]) {
     let mut owner: HashMap<String, UserId> = HashMap::new();
     for (member, row) in members.iter().zip(rows.iter()) {
@@ -639,14 +530,12 @@ fn make_distinct(members: &[CallMemberView], rows: &mut [String]) {
 }
 
 impl CallModel {
-    /// Devices in `room`'s call; 0 without a call.
     pub fn count(&self, room: &RoomId) -> u32 {
         self.counts.get(room).copied().unwrap_or(0)
     }
 
-    /// Whether `user` speaks and whether they are muted, as the call this
-    /// device is in reports it. Only that call is known (the membership state
-    /// carries neither): any other room gives `(false, false)`.
+    /// Whether `user` speaks and is muted. Only the call this device is in is known; any other room
+    /// gives `(false, false)`.
     pub fn member_marks(&self, room: &RoomId, user: &UserId) -> (bool, bool) {
         let Some(call) = self.call_in(room) else {
             return (false, false);
@@ -656,8 +545,7 @@ impl CallModel {
             return (false, false);
         };
         let mut speaking = first.speaking;
-        // Muted when every device of the user is (as the panel's row says
-        // for one device); our own mute and deafen are ours alone.
+        // Muted when every device of the user is; our own mute and deafen are ours alone.
         let muted_of = |p: &Participant| p.muted || (p.is_local && (call.muted || call.deafened));
         let mut muted = muted_of(first);
         for p in devices {
@@ -667,12 +555,10 @@ impl CallModel {
         (speaking, muted)
     }
 
-    /// The ring of `room`, if it rings.
     pub fn ring(&self, room: &RoomId) -> Option<&Ring> {
         self.rings.iter().find(|r| r.room_id == *room)
     }
 
-    /// The call, if it is in `room`.
     pub fn call_in(&self, room: &RoomId) -> Option<&CurrentCall> {
         self.call.as_ref().filter(|c| c.room_id == *room)
     }
@@ -681,13 +567,11 @@ impl CallModel {
         self.call.as_mut().filter(|c| c.room_id == *room)
     }
 
-    /// Whether the participants panel shows beside `selected`.
     pub fn panel_shown(&self, selected: Option<&RoomId>) -> bool {
         self.panel_open && selected.is_some_and(|room| self.call_in(room).is_some())
     }
 
-    /// The header's call button for `room`. A space or an invitation has
-    /// none. Voice rooms (MSC3417) say "Join voice", other rooms "Call".
+    /// `None` for a space or an invitation. Voice rooms are MSC3417.
     pub fn button(&self, room: &RoomSummary) -> Option<CallButton> {
         if room.is_space || room.is_invite {
             return None;
@@ -719,8 +603,7 @@ impl CallModel {
         })
     }
 
-    /// The header's **Video** button: a call with the camera on, offered where
-    /// **Call** is (a room with no call of ours and no voice room).
+    /// Offered where **Call** is: a room with no call of ours that is no voice room.
     pub fn video_button(&self, room: &RoomSummary) -> Option<CallButton> {
         if room.is_space || room.is_invite || room.is_call_room || self.call_in(&room.id).is_some()
         {
@@ -735,16 +618,14 @@ impl CallModel {
         })
     }
 
-    /// The ring whose card shows: the oldest DM ring not hidden, unless we
-    /// are joining or in that room's call (the ring stays until the core
-    /// stops it, so a failed join shows the card again).
+    /// The oldest DM ring not hidden, unless we are joining or in that room's call. The ring stays
+    /// until the core stops it, so a failed join shows the card again.
     pub fn card(&self) -> Option<&Ring> {
         self.rings
             .iter()
             .find(|r| r.ring && !r.hidden && self.call_in(&r.room_id).is_none())
     }
 
-    /// Whether the card now showing is still waiting to answer.
     pub fn arming(&self) -> bool {
         self.card().is_some() && self.live_card().is_none()
     }
@@ -758,19 +639,16 @@ impl CallModel {
             .map(|_| ring)
     }
 
-    /// The sequence number of the wait now running (what its timer carries).
     pub fn arm_seq(&self) -> u64 {
         self.arm.as_ref().map_or(0, |a| a.seq)
     }
 
-    /// Whether a ring chord is down.
     pub fn chord_held(&self) -> bool {
         self.chord_held
     }
 
-    /// Starts a wait when the card shows a ring it was not waiting for, and
-    /// forgets it when no card shows. Returns the sequence to time, if one
-    /// started.
+    /// Starts a wait when the card shows a ring it was not waiting for. Returns the sequence to
+    /// time, if one started.
     pub fn sync_arming(&mut self) -> Option<u64> {
         let Some(ring) = self.card() else {
             self.arm = None;
@@ -794,28 +672,23 @@ impl CallModel {
         Some(self.arm_counter)
     }
 
-    /// The timer of wait `seq` ended: the card answers if it is still the
-    /// one the wait was for.
     pub fn arm_ended(&mut self, seq: u64) {
         if let Some(arm) = self.arm.as_mut().filter(|a| a.seq == seq) {
             arm.live = true;
         }
     }
 
-    /// The call pill of `room`'s row: when its call has devices or it rings.
     pub fn pill(&self, room: &RoomId) -> Option<CallPill> {
         let count = self.count(room);
         let ringing = self.ring(room).is_some();
         (count > 0 || ringing).then_some(CallPill { count, ringing })
     }
 
-    /// Whether `user`'s row shows its controls.
     pub fn row_open(&self, user: &UserId) -> bool {
         self.rows_open.contains(user)
     }
 
-    /// **More** on a row: shows or hides its controls. Only someone else in
-    /// the call has controls, so any other user is ignored.
+    /// Only someone else in the call has controls; any other user is ignored.
     pub fn toggle_row(&mut self, user: &UserId) {
         if self.rows_open.remove(user) {
             return;
@@ -830,8 +703,7 @@ impl CallModel {
         }
     }
 
-    /// The volume a person's slider shows: the value being moved, else the
-    /// core's.
+    /// The value being moved, else the core's.
     pub fn shown_volume(&self, user: &UserId, reported: u16) -> u16 {
         match &self.volume_drag {
             Some((dragged, percent)) if dragged == user => *percent,
@@ -839,7 +711,7 @@ impl CallModel {
         }
     }
 
-    /// The participants panel's rows, oldest membership first.
+    /// Oldest membership first.
     pub fn rows(&self) -> Vec<ParticipantRow> {
         let Some(call) = &self.call else {
             return Vec::new();
@@ -879,15 +751,13 @@ impl CallModel {
             .collect()
     }
 
-    /// Applies a call state change.
     pub fn on_state(&mut self, state: CallState) {
         // Any call state answers the join or leave sent.
         self.pending = None;
         match state {
             CallState::Idle => self.end_call(),
             CallState::Joining { room_id } => {
-                // The room's ring stays until the core says it stopped (a
-                // join that fails keeps it ringing); its card hides meanwhile.
+                // The room's ring stays until the core says it stopped: a join can still fail.
                 self.notice = None;
                 self.volume_drag = None;
                 self.rows_open.clear();
@@ -924,8 +794,7 @@ impl CallModel {
         self.panel_open = false;
     }
 
-    /// A phase for `room`: a call in another room is replaced, as the core
-    /// keeps one call at a time.
+    /// Replaces a call in another room: the core keeps one call at a time.
     fn set_phase(&mut self, room_id: RoomId, phase: CallPhase) {
         match self.call_in_mut(&room_id) {
             Some(call) => call.phase = phase,
@@ -933,8 +802,7 @@ impl CallModel {
         }
     }
 
-    /// Applies an event of the calls and audio part of the core API. Returns
-    /// `false` for any other event.
+    /// `false` for an event that is not about calls and audio.
     pub fn on_event(&mut self, event: CoreEvent) -> bool {
         match event {
             CoreEvent::CallState(state) => self.on_state(state),
@@ -944,7 +812,6 @@ impl CallModel {
                         diff.apply(&mut call.participants);
                     }
                 }
-                // Someone who left takes their open row with them.
                 if let Some(call) = self.call.as_ref().filter(|c| c.room_id == room_id) {
                     self.rows_open
                         .retain(|u| call.participants.iter().any(|p| p.user_id == *u));
@@ -1008,8 +875,7 @@ impl CallModel {
 
     fn on_incoming(&mut self, room_id: RoomId, caller: UserId, ring: bool) {
         if self.call_in(&room_id).is_some() {
-            // Already there; the core only says so when another of our
-            // devices joined before this one.
+            // Already there: another of our devices joined before this one.
             return;
         }
         self.ring_epoch = self.ring_epoch.wrapping_add(1);
@@ -1039,10 +905,8 @@ impl CallModel {
         });
     }
 
-    /// Shows a refused call or audio command.
     pub fn on_error(&mut self, error: &CoreError) {
-        // A refused leave (`NotInCall`) or join is answered, and so is a
-        // refused decline: the card's buttons work again.
+        // A refused leave, join or decline is an answer too.
         self.pending = None;
         self.camera_on_connect = None;
         self.video.on_error(error);
@@ -1053,7 +917,6 @@ impl CallModel {
     }
 }
 
-/// Whether `error` is about calls or audio (`Call`, `Audio`, `NotInCall`).
 pub fn is_call_error(error: &CoreError) -> bool {
     matches!(
         error,
@@ -1064,8 +927,7 @@ pub fn is_call_error(error: &CoreError) -> bool {
     )
 }
 
-/// The line shown for a call or audio error. The core's descriptions are
-/// non-secret.
+/// The core's descriptions are non-secret.
 pub fn error_text(error: &CoreError) -> String {
     match error {
         CoreError::Call(why) => format!("Call: {why}"),
@@ -1078,21 +940,18 @@ pub fn error_text(error: &CoreError) -> String {
     }
 }
 
-/// `text` on one line, capped at [`MAX_NOTICE_CHARS`].
 fn notice_line(text: &str) -> String {
     one_line_capped(text, MAX_NOTICE_CHARS)
 }
 
 impl App {
-    /// Whether `room` is the room of the card now showing, once its wait is
-    /// over: the only ring a button or chord may answer.
+    /// The card now showing, once its wait is over, is the only ring a button or chord may answer.
     fn is_live_card(&self, room: &RoomId) -> bool {
         self.calls
             .live_card()
             .is_some_and(|ring| ring.room_id == *room)
     }
 
-    /// A call control.
     pub(crate) fn on_call(&mut self, message: CallMessage) -> Task<Message> {
         match message {
             CallMessage::JoinWithVideo(room_id) => {
@@ -1106,9 +965,8 @@ impl App {
                 task
             }
             CallMessage::Join(room_id) => {
-                // The room list may be filtered (a search, a tab), so a room
-                // missing from it is still joined; the core answers for an
-                // unknown one. Only an invitation is refused here.
+                // A search or a tab can hide the room from the list, so a missing room is still
+                // joined; the core answers for an unknown one. Only an invitation is refused here.
                 if self.calls.pending.is_some()
                     || self.calls.call_in(&room_id).is_some()
                     || self.rooms.iter().any(|r| r.id == room_id && r.is_invite)
@@ -1176,8 +1034,8 @@ impl App {
                 if self.calls.call.is_none() {
                     return Task::none();
                 }
-                // Another person's slider moving first sends the last one's
-                // value, which has no release when moved by the wheel.
+                // Another person's slider moves first: send the last value, which has no release
+                // when moved by the wheel.
                 let earlier = match &self.calls.volume_drag {
                     Some((other, _)) if *other != user_id => self.send_dragged_volume(),
                     _ => Task::none(),
@@ -1212,10 +1070,8 @@ impl App {
                 self.set_user_volume(user_id, next)
             }
             CallMessage::Accept(room_id) => {
-                // Only the card on screen, once it has armed: a click aimed
-                // at an earlier card must not answer a new call in the same
-                // room (the view hides the buttons' press while arming; this
-                // is the handler's own guard).
+                // Only the card on screen, once armed: a click aimed at an earlier card must not
+                // answer a new call. The view disables the buttons too; this is a second guard.
                 if !self.is_live_card(&room_id)
                     || self.calls.ring(&room_id).is_none_or(|r| r.answered)
                 {
@@ -1248,8 +1104,7 @@ impl App {
                 if self.calls.card().is_none() {
                     return Task::none();
                 }
-                // The core silences every ring sounding now, so every card
-                // hides; a later ring shows its card and sounds again.
+                // The core silences every ring sounding now; a later one shows and sounds again.
                 for ring in self.calls.rings.iter_mut().filter(|r| r.ring) {
                     ring.hidden = true;
                 }
@@ -1265,8 +1120,7 @@ impl App {
                 if self.calls.call.is_none() || now == choice.cleaning() {
                     return Task::none();
                 }
-                // Kept here at once, so an edit made before the core's echo
-                // builds on it (the echo replaces it).
+                // Kept at once, so an edit made before the core's echo builds on it.
                 if let Some(settings) = self.calls.settings.as_mut() {
                     match choice.cleaning() {
                         VoiceCleaning::Automatic => settings.user_cleaning.remove(&user_id),
@@ -1281,7 +1135,6 @@ impl App {
         }
     }
 
-    /// The volume the core reports for `user` in the call, if they are in it.
     fn reported_volume(&self, user: &UserId) -> Option<u16> {
         self.calls
             .call
@@ -1292,7 +1145,6 @@ impl App {
             .map(|p| p.volume_percent)
     }
 
-    /// Sends the moved slider's value, once.
     fn send_dragged_volume(&mut self) -> Task<Message> {
         let Some((user_id, percent)) = self.calls.volume_drag.take() else {
             return Task::none();
@@ -1303,9 +1155,7 @@ impl App {
         self.set_user_volume(user_id, percent)
     }
 
-    /// The volume of `user`, someone else in the call: the settings' (which
-    /// already hold a change sent before its echo), else what the core
-    /// reports.
+    /// The settings already hold a change sent before its echo, so they come first.
     fn current_volume(&self, user: &UserId) -> Option<u16> {
         let reported = self.reported_volume(user)?;
         Some(
@@ -1316,8 +1166,7 @@ impl App {
         )
     }
 
-    /// Sends a volume, and keeps it in the settings at once, so the next
-    /// change (a second **+**, the Voice & audio card) builds on it.
+    /// Also keeps the volume in the settings at once, so the next change builds on it.
     fn set_user_volume(&mut self, user_id: UserId, percent: u16) -> Task<Message> {
         if let Some(settings) = self.calls.settings.as_mut() {
             if percent == 100 {
@@ -1326,8 +1175,7 @@ impl App {
                 settings.user_volumes.insert(user_id.clone(), percent);
             }
         }
-        // The app sets voices only for now; screen-share sound gets its own
-        // control with the call stage (Phase 9 Task 10).
+        // Voices only: screen-share sound has no control of its own yet.
         self.send(Command::SetUserVolume {
             user_id,
             source: SoundSource::Voice,
@@ -1335,7 +1183,6 @@ impl App {
         })
     }
 
-    /// A call or audio event from the core.
     pub(crate) fn on_call_event(&mut self, event: CoreEvent) -> Task<Message> {
         let joining = match &event {
             CoreEvent::CallState(CallState::Joining { room_id }) => Some(room_id.clone()),
@@ -1371,7 +1218,7 @@ impl App {
             return self.update(Message::Video(crate::video::VideoMessage::ToggleCamera));
         }
         if let Some(room) = joining {
-            // A voice room is the call: its people show at once (plan Q4).
+            // A voice room is the call: its people show at once.
             if self.rooms.iter().any(|r| r.id == room && r.is_call_room) {
                 self.calls.panel_open = true;
             }
@@ -1381,8 +1228,7 @@ impl App {
             return self.call_people_changed();
         }
         if active {
-            // The people of a voice room are drawn in the room list: their
-            // pictures are due as for any new row.
+            // The people of a voice room are drawn in the room list.
             return self.request_avatars();
         }
         if let Some(room) = incoming {
@@ -1391,9 +1237,8 @@ impl App {
         Task::none()
     }
 
-    /// A new ring: the window asks for attention (until focused for a DM
-    /// ring), and a desktop notification shows while the window is not
-    /// focused. A ring the model ignored (we are in that call) does nothing.
+    /// The window asks for attention, and a notification shows while it is not focused. A ring the
+    /// model ignored (we are in that call) does nothing.
     fn announce_ring(&mut self, room: &RoomId) -> Task<Message> {
         let Some(ring) = self.calls.ring(room).cloned() else {
             return Task::none();
@@ -1422,8 +1267,6 @@ impl App {
         Task::batch([crate::state::attention_at(level), shown])
     }
 
-    /// Asks again for the member list when someone it lacks joined, and for
-    /// the pictures of the people in the call.
     fn call_people_changed(&mut self) -> Task<Message> {
         let Some(call) = self.calls.call.as_mut() else {
             return Task::none();
@@ -1456,7 +1299,6 @@ impl App {
         }
     }
 
-    /// `RoomMembers` for the call's room: kept for the participants panel.
     pub(crate) fn on_call_members(
         &mut self,
         room: &RoomId,
@@ -1469,8 +1311,7 @@ impl App {
         self.fetch_call_avatars()
     }
 
-    /// After a login: the audio settings, so the call controls show the
-    /// stored choices.
+    /// After a login, so the call controls show the stored choices.
     pub(crate) fn calls_after_login(&mut self) -> Task<Message> {
         self.calls = CallModel::default();
         Task::batch([

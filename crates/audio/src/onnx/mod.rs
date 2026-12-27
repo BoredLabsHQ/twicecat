@@ -1,26 +1,11 @@
-//! ONNX Runtime for the opt-in GPU speech enhancement (plan Task 13b;
-//! feature `onnxruntime`). The library is Microsoft's prebuilt release,
-//! fetched and checked by `scripts/fetch-onnxruntime.sh` (on Windows, the
-//! same release with DirectML is built by
-//! `scripts/build-onnxruntime-directml.sh`: Microsoft no longer publishes
-//! it), and loaded at run time from that directory (or
-//! `TWICECAT_ONNXRUNTIME_DIR`); nothing is downloaded or linked at build
-//! time.
+//! ONNX Runtime for the opt-in GPU speech enhancement (feature `onnxruntime`),
+//! loaded at run time from where `scripts/fetch-onnxruntime.sh` puts it (on
+//! Windows, `scripts/build-onnxruntime-directml.sh` builds the DirectML
+//! flavour, which Microsoft no longer publishes).
 //!
-//! Sessions try the requested accelerators in order (TensorRT, CUDA,
-//! DirectML, WebGPU, CoreML) and fall back to the CPU, reporting what runs:
-//! an accelerator can be compiled in and still fail at run time (missing
-//! CUDA or cuDNN libraries, an unsupported operator).
-//!
-//! WebGPU is a plugin provider ([`webgpu`]), available when it lists a
-//! device (a Vulkan, Direct3D 12 or Metal adapter).
-//!
-//! Stateful models (one frame per call, their state carried from call to
-//! call) run through [`OnnxLoop`]: on CUDA and WebGPU the state never leaves
-//! the GPU and each call replays one captured graph ([`stateful_loop`]).
-//!
-//! On Linux the CUDA build's libraries (CUDA 13, cuDNN 9, TensorRT) are
-//! found as [`nvidia`] says.
+//! An accelerator can be compiled in and still fail at run time (missing CUDA
+//! or cuDNN libraries, an unsupported operator), so sessions try the requested
+//! ones in order, then the CPU, and report what runs.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -40,33 +25,29 @@ pub use stateful_loop::{LoopSpec, OnnxLoop};
 pub(crate) use webgpu::Exclusive as WebGpuExclusive;
 pub use webgpu::{WEBGPU_EP_VERSION, default_webgpu_dir};
 
-/// The ONNX Runtime release `scripts/fetch-onnxruntime.sh` pins.
+/// The release `scripts/fetch-onnxruntime.sh` pins.
 pub const ONNXRUNTIME_VERSION: &str = "1.28.3";
 
-/// A hardware backend of ONNX Runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Accelerator {
-    /// NVIDIA GPUs (CUDA and cuDNN libraries needed).
+    /// Needs the CUDA and cuDNN libraries.
     Cuda,
-    /// NVIDIA GPUs through TensorRT (its libraries needed).
+    /// Needs TensorRT's libraries.
     TensorRt,
     /// Any GPU with Vulkan (Linux), Direct3D 12 (Windows) or Metal (macOS),
-    /// through ONNX Runtime's WebGPU plugin provider (Dawn inside), fetched
-    /// by `scripts/fetch-webgpu-ep.sh`.
+    /// through ONNX Runtime's WebGPU plugin provider.
     WebGpu,
     /// Any DirectX 12 GPU on Windows.
     DirectMl,
-    /// Apple's Neural Engine and GPU on macOS.
+    /// Apple's Neural Engine and GPU.
     CoreMl,
 }
 
 impl Accelerator {
-    /// Every accelerator, preferred first: the fastest for the least CPU
-    /// first, as measured (their outputs are all far closer to the CPU's
-    /// than anything audible). DirectML before WebGPU: on an RTX 5090 it
-    /// ran a frame in 0.30 ms for 0.11 ms of CPU, against 0.93 ms and
-    /// 0.85 ms (Direct3D 12); a 16-row bank costs the same on both. One
-    /// runtime has either CUDA or DirectML, never both.
+    /// Preferred first: the fastest for the least CPU, as measured. DirectML
+    /// before WebGPU: on an RTX 5090 a frame took 0.30 ms (0.11 ms of CPU)
+    /// against 0.93 ms (0.85 ms). One runtime has either CUDA or DirectML,
+    /// never both.
     pub const ALL: [Self; 5] = [
         Self::TensorRt,
         Self::Cuda,
@@ -75,8 +56,8 @@ impl Accelerator {
         Self::CoreMl,
     ];
 
-    /// The provider to append; `None` for a plugin provider, which is
-    /// appended by device instead (`open_session`).
+    /// `None` for a plugin provider, which is appended by device instead
+    /// (`open_session`).
     fn dispatch(
         self,
         config: &SessionConfig<'_>,
@@ -96,12 +77,10 @@ impl Accelerator {
                 }
                 cuda.build().error_on_failure()
             }
-            // Building an engine takes seconds to minutes: it is cached (with
-            // its timing cache) for the next session on this GPU and driver.
-            // The cache file is named after the graph, not the shapes fixed
-            // by `dimensions`: an engine built for one batch size failed to
-            // take another (`setInputShape`), so the fixed dimensions go in
-            // its name.
+            // Building an engine takes seconds to minutes, so it is cached. The
+            // cache file is named after the graph, not the fixed shapes, and an
+            // engine built for one batch size fails with another
+            // (`setInputShape`): the dimensions go in its name.
             Self::TensorRt => {
                 let mut trt = ep::TensorRT::default().with_cuda_graph(config.graph_capture);
                 if let Some(stream) = stream {
@@ -142,7 +121,7 @@ impl Accelerator {
     }
 }
 
-/// The platform part of the cache directory's name.
+/// As in the cache directory's name.
 fn platform() -> Option<&'static str> {
     Some(match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => "linux-x64",
@@ -162,11 +141,8 @@ fn library_name() -> &'static str {
     }
 }
 
-/// Where the runtime's library is: `TWICECAT_ONNXRUNTIME_DIR`, else the
-/// fetched GPU build (CUDA 13, then 12) if present, else the DirectML build
-/// (Windows, `scripts/build-onnxruntime-directml.sh`), else the CPU build;
-/// first in the user cache, then in the package (which bundles the CPU build
-/// on Linux, Phase 7 plan Q3).
+/// `TWICECAT_ONNXRUNTIME_DIR`, else the first build found: in the user cache,
+/// then the package; in each, GPU (CUDA 13, then 12), DirectML, CPU.
 pub fn default_runtime_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("TWICECAT_ONNXRUNTIME_DIR") {
         return Some(PathBuf::from(dir));
@@ -176,7 +152,6 @@ pub fn default_runtime_dir() -> Option<PathBuf> {
         .find(|dir| dir.join(library_name()).exists())
 }
 
-/// The runtime directories looked at, in order: each root, each flavour.
 fn runtime_candidates(roots: &[PathBuf], platform: &str) -> Vec<PathBuf> {
     roots
         .iter()
@@ -188,19 +163,17 @@ fn runtime_candidates(roots: &[PathBuf], platform: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The loaded runtime (once per process).
+/// Loaded once per process.
 pub struct OnnxRuntime {
     accelerators: Vec<Accelerator>,
 }
 
 static RUNTIME: OnceLock<Result<Vec<Accelerator>, String>> = OnceLock::new();
 
-/// The process's ONNX Runtime environment, built by [`OnnxRuntime::load`].
-/// Since ort 2.0.0-rc.15 the caller owns it (ort releases it with the last
-/// handle); kept here for the life of the process, as ort's global was.
+/// Kept for the life of the process: ort releases the environment with its last
+/// handle.
 static ENVIRONMENT: OnceLock<ort::environment::Environment> = OnceLock::new();
 
-/// The environment, once the runtime is loaded.
 pub(crate) fn environment() -> Result<&'static ort::environment::Environment, String> {
     ENVIRONMENT
         .get()
@@ -208,8 +181,8 @@ pub(crate) fn environment() -> Result<&'static ort::environment::Environment, St
 }
 
 impl OnnxRuntime {
-    /// Loads the runtime library from `dir`. Only the first call loads;
-    /// later calls get the same result whatever `dir` they pass.
+    /// Only the first call loads; later calls get the same result whatever
+    /// `dir` they pass.
     pub fn load(dir: &Path) -> Result<Self, AudioError> {
         let loaded = RUNTIME.get_or_init(|| {
             nvidia::preload(dir);
@@ -221,8 +194,8 @@ impl OnnxRuntime {
             if ENVIRONMENT.set(environment).is_err() {
                 tracing::debug!("ONNX Runtime environment was already set up");
             }
-            // Registered to see whether WebGPU finds a GPU, then released
-            // until a session needs it (see `webgpu`).
+            // Registered only to see whether WebGPU finds a GPU; sessions
+            // register it again (see `webgpu`).
             let _webgpu = WebGpuExclusive::take();
             webgpu::set_dir(default_webgpu_dir());
             webgpu::register();
@@ -244,14 +217,12 @@ impl OnnxRuntime {
         }
     }
 
-    /// The accelerators this build of the runtime has (compiled in; each
-    /// can still fail when a session starts).
+    /// Compiled into this runtime; each can still fail when a session starts.
     pub fn accelerators(&self) -> &[Accelerator] {
         &self.accelerators
     }
 
-    /// Opens `model`, trying `prefer` in order, then the CPU. Returns the
-    /// session and the accelerator it runs on (`None`: the CPU).
+    /// Tries `prefer` in order, then the CPU (`None`).
     pub fn session(
         &self,
         model: &Path,
@@ -260,7 +231,6 @@ impl OnnxRuntime {
         self.session_with(model, prefer, &SessionConfig::default())
     }
 
-    /// [`session`](Self::session) with `config`.
     pub fn session_with(
         &self,
         model: &Path,
@@ -287,8 +257,7 @@ impl OnnxRuntime {
     }
 }
 
-/// A CUDA stream for a session's CUDA and TensorRT providers to run on
-/// (`cudaStream_t`).
+/// A `cudaStream_t` for a session's CUDA and TensorRT providers to run on.
 #[derive(Clone, Copy)]
 pub(crate) struct ComputeStream(*mut std::ffi::c_void);
 
@@ -301,26 +270,23 @@ impl ComputeStream {
     }
 }
 
-/// Opens `model` on `accelerator` (`None`: the CPU) as `config` says, on
-/// `stream` for CUDA and TensorRT when given.
+/// On the CPU when `accelerator` is `None`; `stream` is for CUDA and TensorRT.
 pub(crate) fn open_session(
     model: &Path,
     accelerator: Option<Accelerator>,
     config: &SessionConfig<'_>,
     stream: Option<ComputeStream>,
 ) -> Result<Session, String> {
-    // One stream of 10 ms frames: the calling thread runs the graph (no
-    // pool), and nothing spins between calls. The default pool keeps a
-    // thread per core spinning after each run, which burned most of the
-    // process's CPU time while the GPU did the work.
+    // One stream of 10 ms frames: the calling thread runs the graph. The
+    // default pool keeps a thread per core spinning after each run, which
+    // burned most of the process's CPU time.
     let text = |e: ort::Error<_>| e.to_string();
     let mut builder = Session::builder(environment()?).map_err(|e| e.to_string())?;
     builder = builder.with_intra_threads(1).map_err(text)?;
     builder = builder.with_inter_threads(1).map_err(text)?;
     builder = builder.with_intra_op_spinning(false).map_err(text)?;
     builder = builder.with_inter_op_spinning(false).map_err(text)?;
-    // ONNX Runtime's profiler, for profiling a backend: a trace of every run
-    // and node, with the provider each ran on, written to
+    // ONNX Runtime's profiler: a trace of every run and node, written to
     // `<prefix>_<date>.json` when the session ends.
     if let Some(prefix) = std::env::var_os("TWICECAT_ONNX_PROFILE") {
         builder = builder.with_profiling(prefix).map_err(text)?;
@@ -356,30 +322,25 @@ pub(crate) fn open_session(
     builder.commit_from_file(model).map_err(|e| e.to_string())
 }
 
-/// How a session is set up.
 #[derive(Clone, Debug, Default)]
 pub struct SessionConfig<'a> {
-    /// Free dimensions fixed by name (such as `("batch", 1)`): shapes known
-    /// when the session starts let the runtime fold shape computations away
-    /// instead of running them, with their copies, on every call.
+    /// Free dimensions fixed by name (such as `("batch", 1)`), so the runtime
+    /// folds shape computations away instead of running them on every call.
     pub dimensions: &'a [(&'a str, i64)],
     /// CUDA and WebGPU: capture the graph on the first calls and replay it
-    /// after (one launch instead of one per kernel). Needs every input and
-    /// output bound to device memory at fixed addresses ([`OnnxLoop`] does
-    /// it).
+    /// after. Needs every input and output bound to device memory at fixed
+    /// addresses ([`OnnxLoop`] does it).
     pub graph_capture: bool,
 }
 
-/// An open model.
 pub struct OnnxSession {
     session: Session,
 }
 
-/// A tensor in and out: its shape and its values.
+/// A tensor's shape and values.
 pub type TensorData = (Vec<usize>, Vec<f32>);
 
 impl OnnxSession {
-    /// The model's input names, in order.
     pub fn input_names(&self) -> Vec<String> {
         self.session
             .inputs()
@@ -388,8 +349,7 @@ impl OnnxSession {
             .collect()
     }
 
-    /// Each input's name and shape (`-1` for a dimension left free, such as
-    /// a batch axis).
+    /// `-1` for a dimension left free, such as a batch axis.
     pub fn input_shapes(&self) -> Vec<(String, Vec<i64>)> {
         self.session
             .inputs()
@@ -401,8 +361,7 @@ impl OnnxSession {
             .collect()
     }
 
-    /// Runs the model on `inputs` (by name); returns every output, in the
-    /// model's order.
+    /// Inputs by name; outputs in the model's order.
     pub fn run(&mut self, inputs: Vec<(&str, TensorData)>) -> Result<Vec<TensorData>, AudioError> {
         let fail = |e: ort::Error| {
             tracing::warn!("ONNX inference failed: {e}");

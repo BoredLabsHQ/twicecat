@@ -1,36 +1,6 @@
-//! What a drop in a space's sectioned room list does (sidebar plan, Task 10):
-//! the operations of the options cards, in the order that makes the drop.
-//!
-//! Like `rail_drop` for the rail, dragging adds no way to change the layout
-//! that the cards of Task 9 do not have. A drop is worked out as a list of
-//! [`Op`]s, each one a card produces (`Star`, `Unstar`, `Move to section`,
-//! `Back to its default section`, `Move up`/`Move down` of a room inside a
-//! section of the user's own, `Move up`/`Move down` of a section); the list is
-//! done as one change and saved once.
-//!
-//! What each drop means:
-//! - a room onto the Starred header: it is starred;
-//! - a room onto the header of a section of the user's own (or onto its "Drop
-//!   or move rooms here" hint): it goes to the end of that section;
-//! - a room onto the header of a sub-space, Channels or Direct messages: it
-//!   goes back to its default section, and only when that is its own default
-//!   section. Anywhere else the target is refused (drawn as not allowed): the
-//!   app has no way to put a room in a section that is not its default one.
-//!   A room drawn in Favourites or Low priority loses its tag there (the
-//!   card's "Remove from favourites" or "Remove low priority");
-//! - a room onto the Favourites or Low priority header: it gets that tag
-//!   (the card's "Add to favourites" or "Mark as low priority"; the verdict
-//!   is a [`Verdict::Tag`], not layout operations). A room that already has
-//!   the tag does nothing, and a starred room is refused on Low priority
-//!   (Starred wins: the way is Unstar first);
-//! - a room between two rows of a section of the user's own: it goes there,
-//!   from wherever it was;
-//! - a room onto a row of any other section: the same as onto that section's
-//!   header (the sort decides the order, so there is no before or after);
-//! - a section header onto another header: the section goes before or after
-//!   it among the sections drawn.
-//!
-//! Nothing here logs, and no `Debug` shows a room ID.
+//! What a drop in a space's sectioned room list does, as the operations the
+//! options cards produce: dragging can change nothing that the cards cannot.
+//! The rules are in `docs/sidebar.md`.
 
 use std::fmt;
 
@@ -43,24 +13,19 @@ use crate::sidebar_menu::{Entry, tag_change};
 
 #[cfg(test)]
 thread_local! {
-    /// How many times [`plan`] ran on this thread (tests count evaluations).
     static PLANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How many times [`plan`] ran on this thread.
 #[cfg(test)]
 pub(crate) fn plan_runs() -> usize {
     PLANS.with(std::cell::Cell::get)
 }
 
-/// What can be dragged in the sectioned list, and what it can be dropped on.
 /// `Debug` hides the room ID.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum ListKey {
-    /// A room row.
     Room(RoomId),
-    /// The header of a section (also the "Drop or move rooms here" hint of an
-    /// empty section of the user's own).
+    /// Also the "Drop or move rooms here" hint of an empty custom section.
     Header(SectionKey),
 }
 
@@ -73,19 +38,18 @@ impl fmt::Debug for ListKey {
     }
 }
 
-/// What dropping would do. `Debug` hides the room ID of a tag change.
+/// `Debug` hides the room ID.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// Nothing: onto itself, to where it is, or onto something that takes no
-    /// drop. The place is no target.
+    /// Onto itself, to where it already is, or onto something that takes no
+    /// drop.
     Nothing,
-    /// The target is refused: the place is drawn as not allowed.
+    /// Drawn as not allowed.
     Refused,
-    /// The operations to do, in order, as one change.
+    /// In order, as one change.
     Ops(Vec<Op>),
-    /// Set (`Some`) or remove (`None`) the room's Matrix tag. It is the tag
-    /// of the matching menu entry (`tag_change`), kept on the homeserver:
-    /// no sidebar file is saved.
+    /// Sets (`Some`) or removes (`None`) the room's Matrix tag. It is kept on
+    /// the homeserver, so no sidebar file is saved.
     Tag(RoomId, Option<RoomTagView>),
 }
 
@@ -104,8 +68,8 @@ impl fmt::Debug for Verdict {
     }
 }
 
-/// The zone of height `y` inside a slot `height` tall, by halves: rows and
-/// headers have a top half (before) and a bottom half (after), and no middle.
+/// Rows and headers have no middle: the top half is before, the bottom half
+/// after.
 pub fn halves(y: f32, height: f32) -> Zone {
     if height <= 0.0 || y < height / 2.0 {
         Zone::Before
@@ -114,14 +78,10 @@ pub fn halves(y: f32, height: f32) -> Zone {
     }
 }
 
-/// The one place a drop in a gap between two drawn lines is named by. The
-/// pointer in the bottom half of a line and in the top half of the next one
-/// is the same place in the list, so both give the next line, `Before`: a room
-/// row after a room row of the same section of the user's own, and a header
-/// after a header (a section with nothing under its header). Anything else
-/// (the first row, the last row, a row followed by a voice room's people or
-/// by another section) keeps `zone`. `plan` gives the same verdict for both
-/// names of a gap.
+/// Gives the gap between two adjacent rows of a custom section, or two adjacent
+/// headers, one name: the next line, `Before`. The drop line then never jumps
+/// when the pointer crosses the boundary. [`plan`] gives the same verdict for
+/// both names.
 pub fn single_gap(lines: &[Line<'_>], item: &ListKey, key: ListKey, zone: Zone) -> (ListKey, Zone) {
     if zone != Zone::After {
         return (key, zone);
@@ -149,9 +109,8 @@ pub fn single_gap(lines: &[Line<'_>], item: &ListKey, key: ListKey, zone: Zone) 
     }
 }
 
-/// Works out dropping `item` on `target` in `space`'s sectioned list.
-/// `lines` are the lines drawn, and `defaults` the same rooms placed with
-/// no layout (every room in its default section).
+/// `lines` are the lines drawn; `defaults` places the same rooms with no
+/// layout.
 pub fn plan(
     space: &RoomId,
     layout: &SidebarLayout,
@@ -179,7 +138,6 @@ pub fn plan(
     }
 }
 
-/// A room onto a header (any part of it).
 fn room_onto_header(
     space: &RoomId,
     lines: &[Line<'_>],
@@ -205,7 +163,6 @@ fn room_onto_header(
             room,
             section: *section,
         },
-        // The tag sections take the tag, as the card's entries do (plan L6).
         SectionKey::Favourites if is_favourite => return Verdict::Nothing,
         SectionKey::Favourites => return tag_drop(room, Entry::AddFavourite),
         // Starred wins over Low priority: the way there is Unstar first.
@@ -214,7 +171,7 @@ fn room_onto_header(
         }
         SectionKey::LowPriority if is_low_priority => return Verdict::Nothing,
         SectionKey::LowPriority => return tag_drop(room, Entry::MarkLowPriority),
-        // A built-in section takes a room only back: it is the room's default.
+        // A built-in section takes only a room whose default section it is.
         SectionKey::Channels | SectionKey::Direct | SectionKey::SubSpace(_) => {
             let home = spot_of(defaults, &room).map(|spot| spot.section);
             if home.as_ref() != Some(key) {
@@ -223,8 +180,6 @@ fn room_onto_header(
             match now.section {
                 SectionKey::Starred => Op::Unstar { space, room },
                 SectionKey::Custom(_) => Op::RoomToDefault { space, room },
-                // Back to its default section removes the tag that put it
-                // in Favourites or Low priority: the card's "Remove ..." entry.
                 SectionKey::Favourites => return tag_drop(room, Entry::RemoveFavourite),
                 SectionKey::LowPriority => return tag_drop(room, Entry::RemoveLowPriority),
                 SectionKey::Channels | SectionKey::Direct | SectionKey::SubSpace(_) => {
@@ -236,8 +191,7 @@ fn room_onto_header(
     Verdict::Ops(vec![op])
 }
 
-/// The tag change of the menu entry `entry`, as a verdict: the same mapping
-/// the cards use (`tag_change`), so a drop and its entry cannot differ.
+/// Uses the cards' own mapping, so a drop and its menu entry cannot differ.
 fn tag_drop(room: RoomId, entry: Entry) -> Verdict {
     match tag_change(entry) {
         Some(tag) => Verdict::Tag(room, tag),
@@ -245,9 +199,8 @@ fn tag_drop(room: RoomId, entry: Entry) -> Verdict {
     }
 }
 
-/// A room onto a row of a section of the user's own: before or after it. The
-/// card has Move to section, then Move up / Move down for as many steps as
-/// it takes.
+/// Before or after `near` in a custom section. A row of any other section
+/// stands for its header, since the sort decides the order there.
 fn room_beside(
     space: &RoomId,
     layout: &SidebarLayout,
@@ -261,9 +214,6 @@ fn room_beside(
         return Verdict::Nothing;
     };
     let SectionKey::Custom(section) = there.section else {
-        // A row of any other section stands for its header: the room goes
-        // where the header would send it (no before or after, the sort
-        // decides the order).
         return room_onto_header(space, lines, defaults, room, &there.section);
     };
     if zone == Zone::Into {
@@ -282,7 +232,6 @@ fn room_beside(
         }
         ops.push(op);
     }
-    // The rooms of the section the list draws, and the one that is moving.
     let mut shown: Vec<RoomId> = there.rooms;
     if !shown.contains(room) {
         shown.push(room.clone());
@@ -324,7 +273,6 @@ fn room_beside(
     verdict_of(ops)
 }
 
-/// A section header onto another header: before or after it.
 fn header_over_header(
     space: &RoomId,
     layout: &SidebarLayout,
@@ -358,7 +306,7 @@ fn header_over_header(
         match sidebar::simulate(&mut sim, op.clone(), &[]) {
             Ok(true) => {}
             Ok(false) => break,
-            // The order cannot hold this many sections: not allowed.
+            // The order cannot hold this many sections.
             Err(_) => return Verdict::Refused,
         }
         let to = if dir == Dir::Up { i - 1 } else { i + 1 };
@@ -368,8 +316,8 @@ fn header_over_header(
     verdict_of(ops)
 }
 
-/// The step that brings the item at `i` closer to being right before (`Before`)
-/// or right after (`After`) the one at `t`, or `None` when it is there.
+/// The step that brings item `i` right before or after item `t`, or `None` when
+/// it is there.
 fn step_toward(i: usize, t: usize, zone: Zone) -> Option<Dir> {
     match zone {
         Zone::Before if i + 1 == t => None,

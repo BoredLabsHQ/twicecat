@@ -1,15 +1,6 @@
-//! The options cards of the spaces rail, of the section headers and of the
-//! room rows of a space's sectioned list, and the name dialog (sidebar plan,
-//! Tasks 6 and 9). All are a [`kit::dialog`]: a header with a close button, a
-//! body, and a footer.
-//!
-//! The layer is always a stack of two (the base first), like the other
-//! overlays, so opening it keeps the timeline's scroll offset and the
-//! composer's state. The "Move to folder" and "Move to section" lists are
-//! `pick_list`s inside [`kit::menu`], so Ctrl + wheel cannot pick one. Space and folder names
-//! come from other people and from the user's own typing; they pass through
-//! `text_safety` before they are drawn. The views only read the app state;
-//! every change goes through `App::update`.
+//! The options cards of the spaces rail and of a space's room list, and the
+//! name dialog. Space and folder names are other people's text or the user's:
+//! they pass through `text_safety`.
 
 use iced::widget::{Column, column, pick_list, responsive, space, stack, text_input};
 use iced::{Element, Fill};
@@ -33,15 +24,14 @@ use crate::ui::kit::{
 };
 use crate::ui::tokens;
 
-/// Width of the card and of the dialog.
 pub const CARD_WIDTH: f32 = 380.0;
 
 fn msg(message: SidebarMenuMessage) -> Message {
     Message::SidebarMenu(message)
 }
 
-/// The base with the card or the dialog on top, or nothing: always a stack of
-/// two.
+/// Always a stack of two, so opening a card keeps the timeline's scroll offset
+/// and the composer's state.
 pub fn layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
     stack([base, top(app).unwrap_or_else(|| space().into())]).into()
 }
@@ -60,8 +50,7 @@ fn top(app: &App) -> Option<Element<'_, Message>> {
     )
 }
 
-/// The title of the card of `target`: the space's name, or the folder's (or
-/// "Folder").
+/// The space's name, or the folder's (or "Folder").
 fn title_of(app: &App, items: &[RailItem<'_>], target: &Target) -> String {
     match target {
         Target::Space(id) => app
@@ -81,7 +70,7 @@ fn title_of(app: &App, items: &[RailItem<'_>], target: &Target) -> String {
                 || "Folder".to_owned(),
                 |name| name_or_placeholder(name, MAX_NAME_CHARS),
             ),
-        // These cards have their own (`section_card` and `room_card`).
+        // These have their own title: see `section_card` and `room_card`.
         Target::Section { .. } | Target::Room { .. } | Target::FlatRoom(_) | Target::List(_) => {
             String::new()
         }
@@ -103,7 +92,6 @@ fn card<'a>(
     }
 }
 
-/// The card of the empty space of a space's list: "New section" alone.
 fn list_card<'a>(
     app: &'a App,
     space: &RoomId,
@@ -123,8 +111,6 @@ fn list_card<'a>(
     frame(title, body, error, window_height)
 }
 
-/// The frame all cards share: the title with its close button, the body, and
-/// a Close button in the footer.
 fn frame<'a>(
     title: String,
     body: Column<'a, Message>,
@@ -142,7 +128,6 @@ fn frame<'a>(
     )
 }
 
-/// The button of a card entry: it sends the entry, or is disabled.
 fn entry_button<'a>(entry: Entry, enabled: bool) -> Element<'a, Message> {
     secondary_button(
         entry.label(),
@@ -152,8 +137,6 @@ fn entry_button<'a>(entry: Entry, enabled: bool) -> Element<'a, Message> {
     .into()
 }
 
-/// The card of a section header: its moves, Collapse or Expand, New section,
-/// and for the user's own sections Rename and Delete.
 fn section_card<'a>(
     app: &'a App,
     key: &SectionKey,
@@ -184,9 +167,7 @@ fn section_card<'a>(
     frame(title, body, error, window_height)
 }
 
-/// The card of a room row: Star or Unstar, the moves inside a section of the
-/// user's own, Back to its default section, the favourite and low priority
-/// tags, and the "Move to section" list.
+/// The card of a room row of a space's sectioned list.
 fn room_card<'a>(
     app: &'a App,
     space: &RoomId,
@@ -235,8 +216,8 @@ fn room_card<'a>(
     frame(title, body, error, window_height)
 }
 
-/// The two tag buttons of a room's card, worded after the room's flags (they
-/// are kept on the homeserver). Both room cards share them.
+/// Shared by both room cards. The tags are kept on the homeserver, so they are
+/// worded after the room's flags.
 fn tag_buttons<'a>(
     mut body: Column<'a, Message>,
     summary: Option<&RoomSummary>,
@@ -248,8 +229,8 @@ fn tag_buttons<'a>(
     body
 }
 
-/// The card of a room row of the flat list: the tags and nothing else (a
-/// move, a star or a section needs a space's sectioned list).
+/// The card of a room row of the flat list: only the tags, since a move, a star
+/// or a section needs a space's list.
 fn flat_room_card<'a>(
     app: &'a App,
     room: &RoomId,
@@ -287,7 +268,6 @@ fn rail_card<'a>(
         );
     }
     if let Target::Space(id) = target {
-        // A space with sub-spaces: show or hide them under it on the rail.
         let has_subs = !app.spaces.sub_spaces(id).is_empty();
         if let Some(entry) = tree_entry(has_subs, app.rail_expanded.contains(id)) {
             body = body.push(

@@ -1,23 +1,14 @@
-//! The global mouse button source: the bound button pressed over any
-//! application, on Windows (a low-level mouse hook), X11 (XInput 2 raw
-//! events) and macOS (an `NSEvent` global monitor). Wayland lets no
-//! application see buttons outside its own windows, so there the button
-//! only works in Twicecat's window (the app's window source).
+//! The global mouse button source: Windows (a low-level mouse hook), X11
+//! (XInput 2 raw events) and macOS (an `NSEvent` global monitor). Wayland shows an
+//! application buttons only over its own windows. The button is not taken from
+//! other applications.
 //!
-//! Unlike the global keyboard shortcut, the button is not taken from other
-//! applications: a side button still goes back in the browser (#34, human
-//! decision 2026-10-18). X11 raw events and macOS monitors could not take it
-//! anyway.
-//!
-//! The decoders are pure and compiled for the tests on every system, so each
-//! system's numbering is tested everywhere.
+//! The decoders are compiled for the tests on every system.
 
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use crate::binding::MouseButton;
 
-/// The button an X11 raw button event's `detail` names: 2 is the middle
-/// button, 8 and 9 back and forward, 10 and up the others; 1 and 3 are left
-/// and right, 4 to 7 the wheel (as winit reads them).
+/// `detail` as winit reads it: 1 and 3 are left and right, 4 to 7 the wheel.
 #[cfg(any(test, target_os = "linux"))]
 pub(crate) fn x11_button(detail: u32) -> Option<MouseButton> {
     match detail {
@@ -29,9 +20,7 @@ pub(crate) fn x11_button(detail: u32) -> Option<MouseButton> {
     }
 }
 
-/// The button an `NSEvent`'s `buttonNumber` names: 2 is the middle button,
-/// 3 and 4 back and forward, 5 and up the others; 0 and 1 are left and
-/// right (as winit reads them).
+/// `number` as winit reads it: 0 and 1 are left and right.
 #[cfg(any(test, target_os = "macos"))]
 pub(crate) fn macos_button(number: isize) -> Option<MouseButton> {
     match number {
@@ -43,9 +32,8 @@ pub(crate) fn macos_button(number: isize) -> Option<MouseButton> {
     }
 }
 
-/// Win32 message numbers (`WM_MBUTTONDOWN` and the others, as windows-sys
-/// names them) and `XBUTTON1`/`XBUTTON2`; checked against windows-sys in the
-/// tests on Windows.
+/// Copies of the windows-sys constants, so [`windows_button`] compiles
+/// everywhere; a test on Windows checks them.
 #[cfg(any(test, target_os = "windows"))]
 mod win32 {
     pub(super) const WM_MBUTTONDOWN: u32 = 0x0207;
@@ -56,10 +44,8 @@ mod win32 {
     pub(super) const XBUTTON2: u16 = 2;
 }
 
-/// The button and whether it went down, for a low-level mouse hook's
-/// message and its `MSLLHOOKSTRUCT::mouseData` (whose high word names the
-/// side button). Other messages (moves, the wheel, left and right) are
-/// `None`.
+/// The button and whether it went down, for a low-level mouse hook's message. The
+/// high word of `mouse_data` (`MSLLHOOKSTRUCT::mouseData`) names the side button.
 #[cfg(any(test, target_os = "windows"))]
 pub(crate) fn windows_button(
     message: u32,
@@ -102,8 +88,7 @@ mod windows {
     use crate::binding::MouseButton;
     use crate::{PttEvent, Shared, Source};
 
-    /// What the hook procedure compares and reports to, on the hook's
-    /// thread (the procedure runs there, from its message loop).
+    /// Lives on the hook's thread, where the hook procedure runs.
     struct Watch {
         button: MouseButton,
         shared: Arc<Shared>,
@@ -114,15 +99,12 @@ mod windows {
         static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
     }
 
-    /// The hook's thread. Dropping it ends the thread's message loop.
     pub(crate) struct Hook {
         thread_id: u32,
         thread: Option<JoinHandle<()>>,
     }
 
     impl Hook {
-        /// Hooks the mouse on a thread of its own; reports `Ready` or
-        /// `Unavailable`.
         pub(crate) fn start(button: MouseButton, shared: Arc<Shared>) -> Option<Self> {
             let (started, thread_id) = mpsc::channel();
             let events = shared.clone();
@@ -205,8 +187,7 @@ mod windows {
         });
         // SAFETY: a plain call.
         let _ = started.send(Some(unsafe { GetCurrentThreadId() }));
-        // The hook procedure runs from here, until WM_QUIT (0) or an error
-        // (-1).
+        // The hook procedure runs from here, until WM_QUIT (0) or an error (-1).
         // SAFETY: `msg` is a valid MSG to write into.
         while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {}
         // SAFETY: the hook this thread set.
@@ -217,9 +198,8 @@ mod windows {
         }
     }
 
-    /// The low-level mouse hook procedure. Short: Windows drops a hook that
-    /// keeps the mouse waiting. The event always goes on to other
-    /// applications.
+    /// Must stay short: Windows drops a hook that keeps the mouse waiting. The
+    /// event always goes on to other applications.
     unsafe extern "system" fn on_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code == HC_ACTION as i32 && lparam != 0 {
             // SAFETY: for WH_MOUSE_LL with HC_ACTION, `lparam` points to an
@@ -259,7 +239,6 @@ mod x11 {
     use crate::binding::MouseButton;
     use crate::{PttEvent, Shared, Source};
 
-    /// The X11 connection and the thread reading its raw button events.
     /// Dropping it wakes the thread with a message to `window` and joins it.
     pub(crate) struct Hook {
         conn: Arc<RustConnection>,
@@ -268,8 +247,6 @@ mod x11 {
     }
 
     impl Hook {
-        /// Listens to every pointer's raw button events; reports `Ready` or
-        /// `Unavailable`.
         pub(crate) fn start(button: MouseButton, shared: Arc<Shared>) -> Option<Self> {
             let (conn, window) = match listen() {
                 Ok(listening) => listening,
@@ -326,9 +303,8 @@ mod x11 {
         }
     }
 
-    /// Connects, checks for XInput 2.1 (raw events reach every client only
-    /// from 2.1), makes the window `Drop` wakes the thread through, and asks
-    /// for the master pointers' raw button events on the root window.
+    /// Needs XInput 2.1: before it, raw events do not reach every client. The
+    /// window is the one `Drop` wakes the thread through.
     fn listen() -> Result<(RustConnection, xproto::Window), String> {
         let text = |e: &dyn std::fmt::Display| e.to_string();
         let (conn, screen) = x11rb::connect(None).map_err(|e| text(&e))?;
@@ -425,9 +401,8 @@ mod macos {
     use crate::binding::MouseButton;
     use crate::{PttEvent, Shared, Source};
 
-    /// The global monitor. AppKit calls it on the main thread, for events
-    /// sent to other applications; Twicecat's own window is the app's window
-    /// source. Start and drop it on the main thread.
+    /// AppKit calls the monitor on the main thread, only for events sent to other
+    /// applications (the app forwards its own window's). Start and drop it there.
     pub(crate) struct Hook {
         monitor: Retained<AnyObject>,
         held: Arc<AtomicBool>,
@@ -435,7 +410,6 @@ mod macos {
     }
 
     impl Hook {
-        /// Adds the monitor; reports `Ready` or `Unavailable`.
         pub(crate) fn start(button: MouseButton, shared: Arc<Shared>) -> Option<Self> {
             let held = Arc::new(AtomicBool::new(false));
             let (events, down) = (shared.clone(), held.clone());

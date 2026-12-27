@@ -1,12 +1,10 @@
-//! Interactive SAS verification (plan Q8, Q9): incoming and outgoing
-//! requests, driven into [`CoreEvent`]s. Private to the core: SDK types stay
-//! in here.
+//! Interactive verification by emoji or QR code: incoming and outgoing
+//! requests, driven into [`CoreEvent`]s.
 //!
-//! One flow is open at a time ([`Slot`]). Every flow has one driver task that
-//! follows the request's state and then the SAS state, and sends
-//! `Verification` events; commands act on the open flow in short tasks. All
-//! tasks live in one `JoinSet`, ended by [`VerificationTasks::stop`] before
-//! the client is dropped.
+//! One flow is open at a time ([`Slot`]). Each has one driver task that follows
+//! the request and then the SAS or QR state; commands act on the open flow in
+//! short tasks. [`VerificationTasks::stop`] ends them all before the client is
+//! dropped.
 //!
 //! Nothing here logs or prints the short authentication string, a flow's
 //! secrets or a device name.
@@ -48,7 +46,6 @@ const MISMATCH_FAILED: &str = "the mismatch could not be reported";
 const CANCEL_FAILED: &str = "the verification could not be cancelled";
 const QR_FAILED: &str = "the QR code could not be shown";
 
-/// The reason a flow ended, from the cancel code and who cancelled.
 pub(crate) fn map_cancel_code(code: &CancelCode, by_us: bool) -> CancelReason {
     match code {
         CancelCode::User if by_us => CancelReason::ByUs,
@@ -66,8 +63,7 @@ fn cancelled_phase(info: &CancelInfo) -> VerificationPhase {
     }
 }
 
-/// The phase a request state stands for; `None` when the SAS flow it moved
-/// into takes over.
+/// `None` when the SAS or QR flow it moved into takes over.
 pub(crate) fn map_request_state(state: &VerificationRequestState) -> Option<VerificationPhase> {
     match state {
         VerificationRequestState::Created { .. } => {
@@ -83,7 +79,6 @@ pub(crate) fn map_request_state(state: &VerificationRequestState) -> Option<Veri
     }
 }
 
-/// The phase a SAS state stands for.
 pub(crate) fn map_sas_state(state: &SasState) -> Option<VerificationPhase> {
     match state {
         SasState::Created { .. } | SasState::Started { .. } | SasState::Accepted { .. } => {
@@ -108,8 +103,7 @@ pub(crate) fn map_sas_state(state: &SasState) -> Option<VerificationPhase> {
     }
 }
 
-/// The phase a QR state stands for; `None` for `Started`, which `ShowQr`
-/// stands for already.
+/// `None` for `Started`, which `ShowQr` already stands for.
 pub(crate) fn map_qr_state(state: &QrVerificationState) -> Option<VerificationPhase> {
     match state {
         QrVerificationState::Started => None,
@@ -121,9 +115,8 @@ pub(crate) fn map_qr_state(state: &QrVerificationState) -> Option<VerificationPh
     }
 }
 
-/// The module grid of a QR code: `size` modules per side, row by row, `true`
-/// for dark. `None` when `modules` is not `size * size` long, or `size` does
-/// not fit the API type.
+/// `modules` is the grid row by row, `true` for dark. `None` when it is not
+/// `size * size` long, or `size` does not fit the API type.
 pub(crate) fn qr_image(size: usize, modules: &[bool]) -> Option<QrImage> {
     if size == 0 || size.checked_mul(size)? != modules.len() {
         return None;
@@ -134,7 +127,6 @@ pub(crate) fn qr_image(size: usize, modules: &[bool]) -> Option<QrImage> {
     })
 }
 
-/// The image of the code `qr` shows.
 fn qr_image_of(qr: &QrVerification) -> Option<QrImage> {
     let code = qr.to_qr_code().ok()?;
     let modules: Vec<bool> = code
@@ -145,21 +137,21 @@ fn qr_image_of(qr: &QrVerification) -> Option<QrImage> {
     qr_image(code.width(), &modules)
 }
 
-/// Which flow the core has open (at most one).
+/// The flow the core has open, at most one.
 #[derive(Debug)]
 pub(crate) enum Slot<T> {
-    /// No flow.
     Free,
     /// An outgoing request is being created.
     Reserved,
-    /// A flow is open.
-    Active { id: VerificationId, value: T },
+    Active {
+        id: VerificationId,
+        value: T,
+    },
 }
 
 /// How an incoming flow fared against the slot.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Claim<T> {
-    /// The flow now owns the slot.
     Taken,
     /// The same flow is already open (a re-delivered event).
     Same,
@@ -168,7 +160,7 @@ pub(crate) enum Claim<T> {
 }
 
 impl<T> Slot<T> {
-    /// Reserves the slot for an outgoing request; `false` when it is taken.
+    /// `false` when the slot is taken.
     pub(crate) fn reserve(&mut self) -> bool {
         if matches!(self, Self::Free) {
             *self = Self::Reserved;
@@ -178,12 +170,10 @@ impl<T> Slot<T> {
         }
     }
 
-    /// Turns a reservation into the open flow `id`.
     pub(crate) fn activate(&mut self, id: VerificationId, value: T) {
         *self = Self::Active { id, value };
     }
 
-    /// Takes the free slot for an incoming flow.
     pub(crate) fn claim(&mut self, id: &VerificationId, value: T) -> Claim<T> {
         match self {
             Self::Free => {
@@ -198,21 +188,19 @@ impl<T> Slot<T> {
         }
     }
 
-    /// Frees the slot when flow `id` holds it.
     pub(crate) fn release(&mut self, id: &VerificationId) {
         if matches!(self, Self::Active { id: open, .. } if open == id) {
             *self = Self::Free;
         }
     }
 
-    /// Gives back a reservation (the request could not be created).
+    /// For a request that could not be created.
     pub(crate) fn release_reservation(&mut self) {
         if matches!(self, Self::Reserved) {
             *self = Self::Free;
         }
     }
 
-    /// The value of the open flow `id`.
     pub(crate) fn get(&self, id: &VerificationId) -> Option<&T> {
         match self {
             Self::Active { id: open, value } if open == id => Some(value),
@@ -221,7 +209,6 @@ impl<T> Slot<T> {
     }
 }
 
-/// What state the tasks of one session share.
 struct Shared {
     client: Client,
     events: mpsc::Sender<CoreEvent>,
@@ -234,8 +221,9 @@ fn internal(text: &str) -> CoreError {
     CoreError::Internal(text.to_owned())
 }
 
+/// The guarded data stays consistent when a holder panics, so poison is
+/// ignored.
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // The guarded data stays consistent when a holder panics.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -245,12 +233,11 @@ impl Shared {
         let Some(set) = tasks.as_mut() else {
             return;
         };
-        // Forget finished tasks, so the set does not grow with every flow.
         while set.try_join_next().is_some() {}
         set.spawn(task);
     }
 
-    /// Reports a failed action. These actions belong to no room.
+    /// These actions belong to no room.
     async fn fail(&self, error: CoreError) {
         let _ = self
             .events
@@ -267,7 +254,7 @@ impl Shared {
     }
 }
 
-/// Who a verification is with, as far as the request state tells.
+/// The device is known only while the request is `Requested` or `Ready`.
 fn peer_of(request: &VerificationRequest, state: &VerificationRequestState) -> VerificationPeer {
     let device = match state {
         VerificationRequestState::Requested {
@@ -286,7 +273,6 @@ fn peer_of(request: &VerificationRequest, state: &VerificationRequestState) -> V
     }
 }
 
-/// The SAS flow a request has moved into.
 fn sas_of(request: &VerificationRequest) -> Option<SasVerification> {
     match request.state() {
         VerificationRequestState::Transitioned { verification } => verification.sas(),
@@ -294,7 +280,6 @@ fn sas_of(request: &VerificationRequest) -> Option<SasVerification> {
     }
 }
 
-/// The QR flow a request has moved into.
 fn qr_of(request: &VerificationRequest) -> Option<QrVerification> {
     match request.state() {
         VerificationRequestState::Transitioned { verification } => verification.qr(),
@@ -317,9 +302,9 @@ struct Flow {
 }
 
 impl Flow {
-    /// Sends `phase` when it is new. `true` when the flow is over (it ended,
-    /// or nobody listens). The slot is freed before the final event, so a
-    /// front end that reacts to it can start the next flow.
+    /// Sends `phase` when it is new. `true` when the flow is over (it ended, or
+    /// nobody listens). The slot is freed before the final event, so a front
+    /// end that reacts to it can start the next flow.
     async fn emit(&mut self, phase: Option<VerificationPhase>) -> bool {
         let Some(phase) = phase else {
             return false;
@@ -347,14 +332,14 @@ impl Flow {
         over || !sent
     }
 
+    /// `true` when the flow is over. A ready request shows a QR code when the
+    /// other side can scan one, else Twicecat starts SAS for a request it made.
     async fn on_request(&mut self, state: VerificationRequestState) -> bool {
         let over = self.emit(map_request_state(&state)).await;
         if over {
             return true;
         }
         match state {
-            // The request is ready: show a QR code when the other side can
-            // scan one, else Twicecat starts SAS for a request it made.
             VerificationRequestState::Ready { .. } if !self.qr_tried => {
                 self.qr_tried = true;
                 match self.request.generate_qr_code().await {
@@ -376,8 +361,8 @@ impl Flow {
                 if self.sas.is_none()
                     && let Some(sas) = verification.clone().sas()
                 {
-                    // SAS took over (we or the peer started it): the QR
-                    // flow ends with it.
+                    // SAS took over (we or the peer started it), which ends the
+                    // QR flow.
                     self.qr = None;
                     self.qr_changes = None;
                     // Subscribe before reading, so no change is missed.
@@ -398,7 +383,6 @@ impl Flow {
         }
     }
 
-    /// Twicecat starts the SAS flow of a request it made.
     async fn start_own_sas(&mut self) {
         if self.request.we_started() && !self.sas_started {
             self.sas_started = true;
@@ -410,8 +394,7 @@ impl Flow {
         }
     }
 
-    /// Shows the code of `qr` and follows it. A code that cannot be drawn
-    /// falls back to SAS.
+    /// A code that cannot be drawn falls back to SAS.
     async fn follow_qr(&mut self, qr: QrVerification) -> bool {
         let Some(image) = qr_image_of(&qr) else {
             self.shared
@@ -448,7 +431,7 @@ impl Flow {
     }
 
     async fn run(mut self) {
-        // Subscribe before reading the state, so no change is missed.
+        // Subscribe before reading, so no change is missed.
         let mut changes = self.request.changes().boxed();
         let state = self.request.state();
         let requested = CoreEvent::VerificationRequested {
@@ -489,15 +472,13 @@ async fn next_qr(
     }
 }
 
-/// How often and how far apart an incoming request is looked up. The event
-/// handler can run a moment before the crypto machine has registered the
-/// request, so a first miss is not final.
+/// An incoming request is looked up more than once: the event handler can run a
+/// moment before the crypto machine has registered it.
 const LOOKUP_TRIES: usize = 30;
 const LOOKUP_DELAY: Duration = Duration::from_millis(100);
 /// How long a request refused for being the second one waits to be cancelled.
 const BUSY_CANCEL_DELAY: Duration = Duration::from_secs(1);
 
-/// Calls `find` up to `tries` times, `delay` apart, until it finds something.
 async fn retry_lookup<T, F, Fut>(tries: usize, delay: Duration, mut find: F) -> Option<T>
 where
     F: FnMut() -> Fut,
@@ -514,8 +495,8 @@ where
     None
 }
 
-/// An incoming request event: opens a flow, or cancels the request when one
-/// is open already. Runs as a task, so the event handler returns at once.
+/// Opens a flow for an incoming request, or cancels it when one is open
+/// already.
 async fn on_incoming(shared: Arc<Shared>, sender: OwnedUserId, flow_id: String) {
     let client = shared.client.clone();
     let Some(request) = retry_lookup(LOOKUP_TRIES, LOOKUP_DELAY, || {
@@ -544,10 +525,9 @@ async fn on_incoming(shared: Arc<Shared>, sender: OwnedUserId, flow_id: String) 
     match claim {
         Claim::Taken => new_flow(shared, request, id).run().await,
         Claim::Same => {}
-        // One flow at a time: the other side sees a cancel by the user. An
-        // instant cancel can reach the requester before its own send has
-        // returned and registered the request's flow ID; it would then not
-        // know the cancel and wait for nothing, so the cancel waits a moment.
+        // An instant cancel can reach the requester before its own send has
+        // returned and registered the flow ID; it would then not know the
+        // cancel and wait for nothing.
         Claim::Busy(request) => {
             tokio::time::sleep(BUSY_CANCEL_DELAY).await;
             let _ = request.cancel().await;
@@ -570,18 +550,15 @@ fn new_flow(shared: Arc<Shared>, request: VerificationRequest, id: VerificationI
     }
 }
 
-/// Whom an outgoing request is for.
 #[derive(Debug)]
 pub(crate) enum Target {
     /// The account's other devices.
     Own,
     /// One device of the account.
     Device(DeviceId),
-    /// Another user.
     User(UserId),
 }
 
-/// Creates and sends the request for `target`.
 async fn open_request(client: &Client, target: Target) -> Result<VerificationRequest, CoreError> {
     let internal = |text: &str| CoreError::Internal(text.to_owned());
     let encryption = client.encryption();
@@ -605,8 +582,8 @@ async fn open_request(client: &Client, target: Target) -> Result<VerificationReq
                 }
                 _ => me,
             };
-            // Ask the server: the stored identity can be older than a reset
-            // of the other side.
+            // Ask the server: the stored identity can predate a reset of the
+            // other side.
             let identity = match encryption.request_user_identity(&user).await {
                 Ok(identity) => identity,
                 Err(_) => encryption.get_user_identity(&user).await.ok().flatten(),
@@ -620,7 +597,6 @@ async fn open_request(client: &Client, target: Target) -> Result<VerificationReq
     }
 }
 
-/// The verification handlers and tasks of one session.
 pub(crate) struct VerificationTasks {
     shared: Option<Arc<Shared>>,
     /// Keep the event handlers registered; they go when this does.
@@ -635,8 +611,8 @@ impl VerificationTasks {
         }
     }
 
-    /// Registers the handlers for incoming requests (to-device and in-room)
-    /// after login or restore.
+    /// Handles incoming requests, to-device and in-room. Call it after login or
+    /// restore.
     pub(crate) fn start(&mut self, client: &Client, events: &mpsc::Sender<CoreEvent>) {
         self.close_now();
         let shared = Arc::new(Shared {
@@ -674,7 +650,7 @@ impl VerificationTasks {
         self.shared = Some(shared);
     }
 
-    /// Drops the handlers and aborts the tasks without waiting for them.
+    /// Aborts the tasks without waiting for them.
     fn close_now(&mut self) {
         self.guards.clear();
         if let Some(shared) = self.shared.take()
@@ -684,8 +660,7 @@ impl VerificationTasks {
         }
     }
 
-    /// Ends the handlers and every task, so that nothing holds the client
-    /// afterwards.
+    /// Afterwards nothing holds the client.
     pub(crate) async fn stop(&mut self) {
         // No new request can arrive from here on.
         self.guards.clear();
@@ -698,7 +673,7 @@ impl VerificationTasks {
         }
     }
 
-    /// The shared state, or the failure to report when there is none yet.
+    /// Reports the failure when there is no session yet.
     fn shared_or_fail(&self, events: &mpsc::Sender<CoreEvent>) -> Option<Arc<Shared>> {
         if self.shared.is_none() {
             let events = events.clone();
@@ -715,8 +690,7 @@ impl VerificationTasks {
         self.shared.clone()
     }
 
-    /// `Request*`: starts an outgoing flow. A flow already open answers
-    /// `Busy`.
+    /// Starts an outgoing flow. A flow already open answers `Busy`.
     pub(crate) fn request(
         &mut self,
         client: &Client,
@@ -749,7 +723,7 @@ impl VerificationTasks {
         });
     }
 
-    /// Runs `work` on the open flow `id` in a task; an error text becomes
+    /// Runs `work` on the open flow `id` in a task; an error becomes
     /// `ActionFailed`.
     fn act<F, Fut>(&mut self, events: &mpsc::Sender<CoreEvent>, id: &VerificationId, work: F)
     where
@@ -773,14 +747,13 @@ impl VerificationTasks {
         });
     }
 
-    /// `AcceptVerification`: accepts an incoming request.
     pub(crate) fn accept(&mut self, events: &mpsc::Sender<CoreEvent>, id: &VerificationId) {
         self.act(events, id, |request| async move {
             request.accept().await.map_err(|_| internal(ACCEPT_FAILED))
         });
     }
 
-    /// `StartSas`: "compare emoji instead" while a QR code shows.
+    /// "Compare emoji instead", while a QR code shows.
     pub(crate) fn start_sas(&mut self, events: &mpsc::Sender<CoreEvent>, id: &VerificationId) {
         self.act(events, id, |request| async move {
             if qr_of(&request).is_none() {
@@ -793,7 +766,7 @@ impl VerificationTasks {
         });
     }
 
-    /// `ConfirmQrScanned`: the other device shows success after scanning.
+    /// The other device shows success after scanning.
     pub(crate) fn confirm_qr_scanned(
         &mut self,
         events: &mpsc::Sender<CoreEvent>,
@@ -808,7 +781,7 @@ impl VerificationTasks {
         });
     }
 
-    /// `ConfirmSas`: the emoji or numbers match.
+    /// The emoji or numbers match.
     pub(crate) fn confirm_sas(&mut self, events: &mpsc::Sender<CoreEvent>, id: &VerificationId) {
         self.act(events, id, |request| async move {
             let sas = sas_of(&request).ok_or_else(|| internal(NOT_COMPARING))?;
@@ -816,7 +789,7 @@ impl VerificationTasks {
         });
     }
 
-    /// `SasMismatch`: the emoji or numbers differ.
+    /// The emoji or numbers differ.
     pub(crate) fn mismatch(&mut self, events: &mpsc::Sender<CoreEvent>, id: &VerificationId) {
         self.act(events, id, |request| async move {
             let sas = sas_of(&request).ok_or_else(|| internal(NOT_COMPARING))?;
@@ -824,7 +797,7 @@ impl VerificationTasks {
         });
     }
 
-    /// `CancelVerification`: cancels the flow, or declines the request.
+    /// Cancels the flow, or declines the request.
     pub(crate) fn cancel(&mut self, events: &mpsc::Sender<CoreEvent>, id: &VerificationId) {
         self.act(events, id, |request| async move {
             if let Some(sas) = sas_of(&request) {

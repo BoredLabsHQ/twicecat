@@ -1,7 +1,5 @@
-//! Twicecat desktop app: the Iced shell on top of `twicecat-core`.
-//!
-//! The app talks to the core only through its command and event API (see
-//! `twicecat_core::api`); it never depends on the Matrix SDK.
+//! Twicecat desktop app: the Iced shell on top of `twicecat-core`. It talks to the
+//! core only through `twicecat_core::api` and never depends on the Matrix SDK.
 
 pub mod actions;
 pub mod audio_settings;

@@ -1,13 +1,7 @@
-//! Device streams and the processing thread.
-//!
-//! [`AudioIo::start`] opens the capture and playback streams, then runs the
-//! [`Pipeline`] on a dedicated thread. On Linux with a PipeWire daemon the
-//! streams are our own PipeWire client's (`crate::pw`), on their own thread;
-//! on Windows our own WASAPI client's (`crate::wasapi`), each on its own
-//! thread, with cpal's as the fallback; elsewhere cpal's. Both kinds are
-//! opened on the processing thread (cpal streams are not `Send` on every
-//! platform, so they live and die there). The device callbacks only convert
-//! samples and move them through lock-free rings.
+//! Device streams and the processing thread that runs the [`Pipeline`]. Our own
+//! PipeWire and WASAPI clients' streams each have a thread of their own; cpal's
+//! serve elsewhere and as the fallback on Windows. cpal streams are not `Send`
+//! on every platform, so they live and die on the processing thread.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,119 +16,90 @@ use crate::AudioError;
 use crate::frame::{Frame, SAMPLE_RATE, SILENCE};
 use crate::pipeline::{FrameProcessor, IoCounters, IoStats, Pipeline};
 
-/// Which devices to open. A device ID comes from [`crate::DeviceInfo::id`];
-/// `None` follows the system default.
+/// A device ID comes from [`crate::DeviceInfo::id`]; `None` follows the system
+/// default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IoConfig {
-    /// Open a capture stream.
     pub capture: bool,
-    /// Capture device.
     pub input_device: Option<String>,
-    /// Open a playback stream.
     pub playback: bool,
-    /// Playback device.
     pub output_device: Option<String>,
-    /// Also capture what the output device plays (every application's
-    /// sound, a game's included) and hand it to the processor as the echo
-    /// reference ([`FrameProcessor::echo_reference`]). Our PipeWire client
-    /// (the sink's monitor) and Windows (WASAPI loopback); ignored
-    /// elsewhere. Needs `playback`: it is the playback device's sound.
+    /// Also capture everything the output device plays, all applications
+    /// included, for [`FrameProcessor::echo_reference`]. PipeWire and Windows
+    /// only; needs `playback`.
     pub echo_reference: bool,
 }
 
-/// What was opened.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamInfo {
-    /// Device ID.
     pub device_id: String,
-    /// Device name.
     pub device_name: String,
-    /// The stream's rate: the device's (the pipeline resamples to 48 kHz
-    /// when it differs), or 48 kHz where the system converts (our WASAPI
-    /// and PipeWire streams).
+    /// The device's, or 48 kHz where the system converts (our WASAPI and
+    /// PipeWire streams).
     pub sample_rate: u32,
-    /// The stream's channel count (mixed down or copied to mono): the
-    /// device's, or 1 where the system converts.
+    /// The device's, or 1 where the system converts.
     pub channels: u16,
 }
 
-/// Both directions, as opened.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IoInfo {
-    /// Capture stream, if opened.
     pub input: Option<StreamInfo>,
-    /// Playback stream, if opened.
     pub output: Option<StreamInfo>,
-    /// The echo reference stream (what the output device plays), if opened.
     pub echo_reference: Option<StreamInfo>,
-    /// The processing thread's scheduling.
     pub realtime: Realtime,
 }
 
-/// Whether the processing thread runs with real-time priority, which keeps
-/// it on time when the CPU is busy (a game). Asked for through PipeWire on
-/// Linux, through the system's audio scheduling on Windows (MMCSS) and macOS
-/// (the time-constraint policy); `TWICECAT_AUDIO_REALTIME=0` turns the
-/// request off.
+/// Whether the processing thread runs with real-time priority, which keeps it
+/// on time when the CPU is busy. `TWICECAT_AUDIO_REALTIME=0` turns the request
+/// off.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Realtime {
-    /// Not asked for: Linux without PipeWire, a virtual device, or turned
-    /// off.
+    /// Linux without PipeWire, a virtual device, or turned off.
     #[default]
     NotRequested,
-    /// Granted, at this priority.
     Granted {
-        /// The thread's real-time priority (`SCHED_FIFO`/`SCHED_RR`).
+        /// `SCHED_FIFO`/`SCHED_RR`.
         priority: u32,
     },
-    /// Granted by a scheduling class with no single priority number, named
-    /// here (Windows' MMCSS, macOS's time-constraint policy).
+    /// By a scheduling class with no priority number, named here (Windows'
+    /// MMCSS, macOS's time-constraint policy).
     GrantedBy(&'static str),
-    /// Asked for and refused; why. Processing runs at normal priority.
+    /// Why; processing runs at normal priority.
     Refused(String),
 }
 
-/// Something the owner should know about; read with [`AudioIo::try_event`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IoEvent {
     /// The configured device was not found; the system default is used.
     FellBackToDefault {
-        /// Capture (true) or playback.
         input: bool,
     },
-    /// A stream failed, for example its device was unplugged.
     StreamError {
-        /// Capture (true) or playback.
         input: bool,
         /// The backend's description (device names, no user data).
         message: String,
     },
-    /// The device in use went away or the default changed, and the stream
-    /// was reopened on this device; the call goes on.
+    /// The device in use went away or the default changed; the stream was
+    /// reopened on this device.
     Switched {
-        /// Capture (true) or playback.
         input: bool,
-        /// The device now used.
         device: StreamInfo,
     },
-    /// The processing thread stopped on an internal error.
     Stopped(AudioError),
 }
 
-/// A software stand-in for a microphone and speakers (tests, headless use):
-/// called every 10 ms on the processing thread, in real time.
+/// A software microphone and speakers, called every 10 ms on the processing
+/// thread, in real time.
 pub trait VirtualDevice: Send + 'static {
-    /// Fills one microphone frame.
     fn capture(&mut self, frame: &mut Frame);
-    /// Takes one frame that would be played.
     fn playback(&mut self, frame: &Frame);
 }
 
-/// Running audio I/O. Dropping it stops the streams and the thread.
+/// Dropping it stops the streams and the thread.
 pub struct AudioIo {
     stop: Arc<AtomicBool>,
     thread: Option<Worker>,
-    /// Our PipeWire streams (their own thread), stopped after processing.
+    /// Their own thread, stopped after processing.
     #[cfg(target_os = "linux")]
     streams: Option<crate::pw::Streams>,
     counters: Arc<IoCounters>,
@@ -143,8 +108,7 @@ pub struct AudioIo {
 }
 
 impl AudioIo {
-    /// Opens the devices and starts processing; returns once the streams run
-    /// or failed to open.
+    /// Returns once the streams run or failed to open.
     pub fn start(config: IoConfig, processor: impl FrameProcessor) -> Result<Self, AudioError> {
         if !config.capture && !config.playback {
             return Err(AudioError::NothingToOpen);
@@ -187,9 +151,9 @@ impl AudioIo {
         })
     }
 
-    /// PipeWire: the streams first (their context loads PipeWire's
-    /// real-time module), then the processing thread, made through PipeWire
-    /// so that module can raise its priority.
+    /// The streams come first: their context loads PipeWire's real-time module,
+    /// and the processing thread is made through PipeWire so that module can
+    /// raise it.
     #[cfg(target_os = "linux")]
     fn start_pipewire(
         config: &IoConfig,
@@ -232,8 +196,7 @@ impl AudioIo {
         })
     }
 
-    /// Runs `processor` against a [`VirtualDevice`] instead of real
-    /// hardware, paced by a 10 ms timer.
+    /// Paced by a 10 ms timer.
     pub fn start_virtual(
         mut device: impl VirtualDevice,
         mut processor: impl FrameProcessor,
@@ -291,23 +254,20 @@ impl AudioIo {
         })
     }
 
-    /// The devices and formats in use.
     pub fn info(&self) -> &IoInfo {
         &self.info
     }
 
-    /// Frame and xrun counters.
     pub fn stats(&self) -> IoStats {
         self.counters.snapshot()
     }
 
-    /// The longest time from captured audio to processing it since the
-    /// previous call, microseconds (0: no wake since).
+    /// From captured audio to processing it, since the previous call (0: no
+    /// wake since).
     pub fn take_recent_max_wake_us(&self) -> u64 {
         self.counters.take_recent_max_wake_us()
     }
 
-    /// The next pending event, if any.
     pub fn try_event(&self) -> Option<IoEvent> {
         self.events.try_recv().ok()
     }
@@ -320,14 +280,13 @@ impl Drop for AudioIo {
         if let Some(thread) = self.thread.take() {
             thread.join();
         }
-        // The streams stop after the thread that reads them (and, on
-        // PipeWire, after the processing thread the real-time module knows).
+        // After the thread that reads them, which the real-time module also
+        // knows.
         #[cfg(target_os = "linux")]
         drop(self.streams.take());
     }
 }
 
-/// The processing thread.
 enum Worker {
     Std(JoinHandle<()>),
     #[cfg(target_os = "linux")]
@@ -346,15 +305,11 @@ impl Worker {
     }
 }
 
-/// Whether to ask for real-time priority (`TWICECAT_AUDIO_REALTIME=0` says
-/// no).
+/// `TWICECAT_AUDIO_REALTIME=0` says no.
 pub(super) fn realtime_wanted() -> bool {
     std::env::var_os("TWICECAT_AUDIO_REALTIME").is_none_or(|v| v != "0")
 }
 
-/// Runs the pipeline until `stop`: paced by the capture stream (its
-/// callback wakes this thread when audio comes), or by a 10 ms timer
-/// without one.
 #[cfg(target_os = "linux")]
 fn process<P: FrameProcessor>(
     pipeline: Pipeline<P>,
@@ -364,8 +319,8 @@ fn process<P: FrameProcessor>(
     process_with(pipeline, stop, events, |_| {});
 }
 
-/// [`process`], calling `maintain` between frames (it may swap the
-/// pipeline's streams: cpal's reopened devices).
+/// Runs until `stop`, paced by the capture stream, or by a 10 ms timer without
+/// one. `maintain` runs between frames and may swap the pipeline's streams.
 fn process_with<P: FrameProcessor>(
     mut pipeline: Pipeline<P>,
     stop: &AtomicBool,
@@ -377,8 +332,8 @@ fn process_with<P: FrameProcessor>(
     let mut had_capture = pipeline.has_capture();
     while !stop.load(Ordering::Acquire) {
         maintain(&mut pipeline);
-        // The timer starts from now when the microphone goes, rather than
-        // catching up on every tick missed while it ran.
+        // The timer starts from now when the microphone goes, not from the
+        // ticks missed while it ran.
         if had_capture && !pipeline.has_capture() {
             next_tick = Instant::now() + tick;
         }
@@ -392,8 +347,8 @@ fn process_with<P: FrameProcessor>(
             Ok(0)
         };
         match ran {
-            // Asleep until the capture callback wakes us; the timeout only
-            // bounds a missed wake (a stream that stopped delivering).
+            // The capture callback wakes us; the timeout only bounds a missed
+            // wake.
             Ok(0) if pipeline.has_capture() => std::thread::park_timeout(CAPTURE_WAIT),
             Ok(0) => std::thread::sleep(next_tick.saturating_duration_since(Instant::now())),
             Ok(_) => {}

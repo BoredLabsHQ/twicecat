@@ -1,16 +1,14 @@
-//! Design tokens: spacing, radii, type sizes and the two densities.
-//!
-//! Every screen takes its sizes from here instead of writing numbers inline.
+//! Design tokens: every screen takes its sizes from here.
 
-/// Spacing: the smallest gap, inside a tight group.
+/// Spacing inside a tight group.
 pub const XS: f32 = 4.0;
-/// Spacing: between related controls.
+/// Spacing between related controls.
 pub const S: f32 = 8.0;
-/// Spacing: the default padding.
+/// The default padding.
 pub const M: f32 = 12.0;
-/// Spacing: between sections of a card.
+/// Spacing between the sections of a card.
 pub const L: f32 = 16.0;
-/// Spacing: around a page or a dialog.
+/// Spacing around a page or a dialog.
 pub const XL: f32 = 24.0;
 
 /// Corner radius of tags and small fields.
@@ -19,33 +17,28 @@ pub const SMALL: f32 = 4.0;
 pub const MEDIUM: f32 = 8.0;
 /// Corner radius of cards and dialogs.
 pub const LARGE: f32 = 12.0;
-/// A radius that rounds a box into a pill or a circle, whatever its size.
+/// Rounds a box into a pill or a circle, whatever its size.
 pub const ROUND: f32 = 999.0;
 
-/// Type size of captions, timestamps and hints.
+/// Captions, timestamps and hints.
 pub const CAPTION: f32 = 13.0;
-/// Type size of running text.
+/// Running text.
 pub const BODY: f32 = 14.0;
-/// Type size of emphasised running text.
+/// Emphasised running text.
 pub const BODY_LARGE: f32 = 16.0;
-/// Type size of a section title.
+/// Section titles.
 pub const TITLE: f32 = 18.0;
-/// Type size of a page heading.
+/// Page headings.
 pub const HEADLINE: f32 = 24.0;
-/// Type size of the biggest display text.
 pub const DISPLAY: f32 = 32.0;
 
-/// The widest the timeline's rows grow, in logical pixels; a wider room pane
-/// leaves the rest empty on the right (the composer still spans the pane).
+/// The widest the timeline's rows grow; the composer still spans the pane.
 pub const TIMELINE_MAX_WIDTH: f32 = 880.0;
 
-/// How much room the lists and bars take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Density {
-    /// The default: roomy rows.
     #[default]
     Comfortable,
-    /// Tighter rows and gaps, to show more at once.
     Compact,
 }
 
@@ -59,7 +52,7 @@ impl From<twicecat_core::api::DensityChoice> for Density {
 }
 
 impl Density {
-    /// Padding of panels and bars.
+    /// Of panels and bars.
     pub const fn pad(self) -> f32 {
         match self {
             Self::Comfortable => M,
@@ -67,7 +60,7 @@ impl Density {
         }
     }
 
-    /// Gap between the items of a list or a column.
+    /// Between the items of a list or a column.
     pub const fn gap(self) -> f32 {
         match self {
             Self::Comfortable => S,
@@ -75,7 +68,6 @@ impl Density {
         }
     }
 
-    /// Height of a room list row, in pixels.
     pub const fn room_row_height(self) -> f32 {
         match self {
             Self::Comfortable => 64.0,
@@ -83,8 +75,8 @@ impl Density {
         }
     }
 
-    /// Vertical padding of a timeline row. Compact trims this only; the
-    /// row's structure does not change.
+    /// Of a timeline row, vertically. Compact trims this only; the row's
+    /// structure does not change.
     pub const fn timeline_row_pad(self) -> f32 {
         match self {
             Self::Comfortable => 4.0,

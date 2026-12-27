@@ -1,9 +1,5 @@
-//! The component kit: buttons, cards, banners and the other pieces the
-//! screens are built from.
-//!
-//! Every style is a pure `fn(&Theme, Status) -> Style` (or `fn(&Theme) ->
-//! Style`) over the palette and [`crate::theme::Semantic`], so the colours
-//! follow the theme, and the tests check their contrast in both palettes.
+//! The component kit the screens are built from. Every style is a pure function
+//! of the theme, so the tests can check its contrast in both palettes.
 
 use iced::widget::button::{Button, Status};
 use iced::widget::text::{IntoFragment, Wrapping};
@@ -21,26 +17,18 @@ use crate::theme;
 use crate::ui::icons::{self, Icon};
 use crate::ui::tokens;
 
-/// Size of a person's picture in the card and the member list.
 pub const PERSON_SLOT: f32 = 36.0;
-/// Width of the ring around a person who is talking.
 pub const SPEAKING_RING: f32 = 2.0;
 
-/// How serious a [`banner`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Severity {
-    /// Something to know.
     Info,
-    /// Something went well.
     Success,
-    /// Something needs care.
     Warning,
-    /// Something failed.
     Danger,
 }
 
 impl Severity {
-    /// The icon at the start of the banner.
     pub const fn icon(self) -> Icon {
         match self {
             Self::Info => Icon::Dot,
@@ -50,7 +38,6 @@ impl Severity {
         }
     }
 
-    /// The colour that stands for the severity: a banner's outline, a status dot.
     pub fn color(self, theme: &Theme) -> Color {
         let palette = theme.palette();
         match self {
@@ -62,8 +49,6 @@ impl Severity {
     }
 }
 
-// ---- colours -------------------------------------------------------------
-
 fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::from_rgb(
         a.r + (b.r - a.r) * t,
@@ -72,8 +57,7 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     )
 }
 
-/// Black or white, whichever reads better on `background` (at least 4.5:1
-/// for any opaque colour).
+/// At least 4.5:1 for any opaque colour.
 fn on_color(background: Color) -> Color {
     if theme::contrast(Color::BLACK, background) >= theme::contrast(Color::WHITE, background) {
         Color::BLACK
@@ -95,7 +79,7 @@ fn filled(background: Color, text_color: Color, border: Border) -> button::Style
     }
 }
 
-/// A solid button of `base`; the hover and press states mix toward its text.
+/// The hover and press states mix toward the text colour.
 fn solid(base: Color, status: Status, disabled: (Color, Color)) -> button::Style {
     let background = match status {
         Status::Active => base,
@@ -106,9 +90,6 @@ fn solid(base: Color, status: Status, disabled: (Color, Color)) -> button::Style
     filled(background, on_color(background), shape())
 }
 
-// ---- button styles -------------------------------------------------------
-
-/// The main action of a screen.
 pub fn primary_style(theme: &Theme, status: Status) -> button::Style {
     let sem = theme::semantic(theme);
     solid(
@@ -118,7 +99,6 @@ pub fn primary_style(theme: &Theme, status: Status) -> button::Style {
     )
 }
 
-/// A normal action.
 pub fn secondary_style(theme: &Theme, status: Status) -> button::Style {
     let sem = theme::semantic(theme);
     let text_color = theme.palette().text;
@@ -135,7 +115,6 @@ pub fn secondary_style(theme: &Theme, status: Status) -> button::Style {
     }
 }
 
-/// A quiet action with no background until it is pointed at.
 pub fn ghost_style(theme: &Theme, status: Status) -> button::Style {
     let sem = theme::semantic(theme);
     let text_color = theme.palette().text;
@@ -165,14 +144,11 @@ pub fn danger_style(theme: &Theme, status: Status) -> button::Style {
     )
 }
 
-/// A button that holds one icon.
 pub fn icon_style(theme: &Theme, status: Status) -> button::Style {
     ghost_style(theme, status)
 }
 
-/// A button that holds one icon whose action cannot be undone: the glyph is
-/// in the danger colour (nudged until it reads at 7:1 on what is behind it), the
-/// rest is the quiet icon style.
+/// The glyph is nudged until it reads at 7:1 on what is behind it.
 pub fn danger_icon_style(theme: &Theme, status: Status) -> button::Style {
     let mut style = ghost_style(theme, status);
     if status != Status::Disabled {
@@ -185,7 +161,7 @@ pub fn danger_icon_style(theme: &Theme, status: Status) -> button::Style {
     style
 }
 
-/// A toggle that is on: the selection colour and the focus colour outline.
+/// A toggle that is on.
 pub fn active_icon_style(theme: &Theme, status: Status) -> button::Style {
     let sem = theme::semantic(theme);
     let text_color = theme.palette().text;
@@ -202,10 +178,7 @@ pub fn active_icon_style(theme: &Theme, status: Status) -> button::Style {
     }
 }
 
-/// A filter chip of the room list: a pill in the text colour. The active chip
-/// is filled with the selection colour and outlined in the focus colour, the
-/// others sit on the raised surface with the quiet border, so the chosen one
-/// is clear without relying on a text colour alone.
+/// The active chip differs by fill and outline, not by a text colour alone.
 pub fn filter_chip_style(active: bool) -> impl Fn(&Theme, Status) -> button::Style {
     move |theme, status| {
         let sem = theme::semantic(theme);
@@ -232,9 +205,7 @@ pub fn filter_chip_style(active: bool) -> impl Fn(&Theme, Status) -> button::Sty
     }
 }
 
-/// A toggle that is live: no fill, an outline in the success colour (a
-/// microphone that is open). It differs from [`active_icon_style`] (the
-/// selection fill) and from the quiet [`icon_style`].
+/// A toggle that is live, such as an open microphone.
 pub fn open_icon_style(theme: &Theme, status: Status) -> button::Style {
     let sem = theme::semantic(theme);
     let text_color = theme.palette().text;
@@ -262,10 +233,8 @@ pub fn open_icon_style(theme: &Theme, status: Status) -> button::Style {
     }
 }
 
-// ---- buttons -------------------------------------------------------------
-
-/// A button's words stay on one line: a squeezed header clips them instead
-/// of wrapping, which would cut the second line off.
+/// Disabled when `on_press` is `None`. The words stay on one line: a squeezed
+/// header clips them instead of wrapping, which would cut the second line off.
 fn labelled<'a, M: Clone + 'a>(
     label: impl IntoFragment<'a>,
     on_press: Option<M>,
@@ -277,7 +246,6 @@ fn labelled<'a, M: Clone + 'a>(
         .style(style)
 }
 
-/// The main action of a screen; disabled when `on_press` is `None`.
 pub fn primary_button<'a, M: Clone + 'a>(
     label: impl IntoFragment<'a>,
     on_press: Option<M>,
@@ -285,7 +253,6 @@ pub fn primary_button<'a, M: Clone + 'a>(
     labelled(label, on_press, primary_style)
 }
 
-/// A normal action; disabled when `on_press` is `None`.
 pub fn secondary_button<'a, M: Clone + 'a>(
     label: impl IntoFragment<'a>,
     on_press: Option<M>,
@@ -293,7 +260,6 @@ pub fn secondary_button<'a, M: Clone + 'a>(
     labelled(label, on_press, secondary_style)
 }
 
-/// A quiet action; disabled when `on_press` is `None`.
 pub fn ghost_button<'a, M: Clone + 'a>(
     label: impl IntoFragment<'a>,
     on_press: Option<M>,
@@ -301,7 +267,6 @@ pub fn ghost_button<'a, M: Clone + 'a>(
     labelled(label, on_press, ghost_style)
 }
 
-/// An action that cannot be undone; disabled when `on_press` is `None`.
 pub fn danger_button<'a, M: Clone + 'a>(
     label: impl IntoFragment<'a>,
     on_press: Option<M>,
@@ -309,7 +274,6 @@ pub fn danger_button<'a, M: Clone + 'a>(
     labelled(label, on_press, danger_style)
 }
 
-/// `content` with `label` in a card that shows when it is pointed at.
 pub fn tip<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     label: impl IntoFragment<'a>,
@@ -321,14 +285,12 @@ pub fn tip<'a, M: 'a>(
         .into()
 }
 
-/// Like [`icon_button`], but small: a caption-size glyph in a 4 px frame, for
-/// a bar that floats over a line of text and must not be taller than it.
+/// [`icon_button`] in a 4 px frame, for a bar that floats over a line of text
+/// and must not be taller than it.
 pub fn compact_icon_button<'a, M: Clone + 'a>(icon: Icon, on_press: M) -> Element<'a, M> {
     compact(icon, on_press, icon_style)
 }
 
-/// [`compact_icon_button`] for an action that cannot be undone: the glyph is
-/// in the danger colour (the words stay in the tooltip).
 pub fn compact_danger_icon_button<'a, M: Clone + 'a>(icon: Icon, on_press: M) -> Element<'a, M> {
     compact(icon, on_press, danger_icon_style)
 }
@@ -345,14 +307,12 @@ fn compact<'a, M: Clone + 'a>(
     tip(button, icon.label())
 }
 
-/// A button that holds one icon. It always has a tooltip with the icon's
-/// words, so no action is a bare symbol.
+/// Always with a tooltip, so no action is a bare symbol.
 pub fn icon_button<'a, M: Clone + 'a>(icon: Icon, on_press: M) -> Element<'a, M> {
     icon_button_maybe(icon, Some(on_press))
 }
 
-/// [`icon_button`] that is disabled (and takes no press) when `on_press` is
-/// `None`. The widget tree is the same either way.
+/// Disabled when `on_press` is `None`; the widget tree is the same either way.
 pub fn icon_button_maybe<'a, M: Clone + 'a>(icon: Icon, on_press: Option<M>) -> Element<'a, M> {
     let button = button(icons::icon(icon))
         .padding(tokens::S)
@@ -361,8 +321,6 @@ pub fn icon_button_maybe<'a, M: Clone + 'a>(icon: Icon, on_press: Option<M>) -> 
     tip(button, icon.label())
 }
 
-/// The send button: an icon on the accent colour, disabled when `on_press`
-/// is `None`.
 pub fn send_icon_button<'a, M: Clone + 'a>(on_press: Option<M>) -> Element<'a, M> {
     let button = button(icons::icon(Icon::Send))
         .padding(tokens::S)
@@ -371,10 +329,8 @@ pub fn send_icon_button<'a, M: Clone + 'a>(on_press: Option<M>) -> Element<'a, M
     tip(button, Icon::Send.label())
 }
 
-/// An icon button with an on and an off state, such as mute or deafen. On
-/// shows by colour (selection fill and outline) and by glyph (a check after
-/// the icon), so it does not rely on colour alone. Its widget tree is the
-/// same in both states.
+/// On shows by colour and by glyph (a check after the icon), so it does not
+/// rely on colour alone.
 pub fn toggle_icon_button<'a, M: Clone + 'a>(
     icon: Icon,
     active: bool,
@@ -383,11 +339,8 @@ pub fn toggle_icon_button<'a, M: Clone + 'a>(
     toggle_icon_button_labelled(icon, active, icon.label(), on_press)
 }
 
-/// A toggle with an icon and a word, such as **Members**, drawn like
-/// [`toggle_icon_button`] while `active`. With `words_shown` false (a narrow
-/// window) only the icon stays and the words move to the tooltip. The
-/// active state shows by the outline and fill, and the words are the same in
-/// both states.
+/// A toggle with an icon and a word. Without `words_shown` (a narrow window)
+/// the words move to the tooltip.
 pub fn toggle_labelled_button<'a, M: Clone + 'a>(
     icon: Icon,
     words: impl Into<String>,
@@ -412,16 +365,16 @@ pub fn toggle_labelled_button<'a, M: Clone + 'a>(
     tip(button, words)
 }
 
-/// [`toggle_icon_button`] with its own tooltip words, for a toggle whose
-/// action reads differently from its icon ("Unmute" on a muted microphone).
+/// [`toggle_icon_button`] whose action reads differently from its icon
+/// ("Unmute" on a muted microphone).
 pub fn toggle_icon_button_labelled<'a, M: Clone + 'a>(
     icon: Icon,
     active: bool,
     words: impl IntoFragment<'a>,
     on_press: M,
 ) -> Element<'a, M> {
-    // The check is always there, drawn clear while the toggle is off: the
-    // widget tree and the button's width do not change with the state.
+    // Always there, and clear while off, so the widget tree and the button's
+    // width do not change with the state.
     let mark = container(icons::icon(Icon::Check)).style(move |_: &Theme| container::Style {
         text_color: (!active).then_some(Color::TRANSPARENT),
         ..container::Style::default()
@@ -438,17 +391,13 @@ pub fn toggle_icon_button_labelled<'a, M: Clone + 'a>(
     tip(button, words)
 }
 
-/// A drop-down that Ctrl + wheel (the zoom gesture) cannot change. Every
-/// `pick_list` in the app goes through this: iced's closed pick list takes
-/// the wheel as "select the next option", which would swap a device or turn
-/// push-to-talk into an open microphone while the user only zooms. A test
-/// scans the sources for a `pick_list(` that is not wrapped.
+/// Every `pick_list` in the app goes through this (a test scans for it): Ctrl +
+/// wheel, the zoom gesture, would change a closed one. See
+/// [`crate::ui::guard`].
 pub fn menu<'a, M: 'a>(list: impl Into<Element<'a, M>>) -> Element<'a, M> {
     crate::ui::guard::no_wheel(list)
 }
 
-/// A drop-down's closed box: the raised colour with the normal text colour
-/// for the choice and for a placeholder that names the account.
 pub fn menu_style(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     let sem = theme::semantic(theme);
     let text_color = theme.palette().text;
@@ -473,24 +422,16 @@ pub fn menu_style(theme: &Theme, status: pick_list::Status) -> pick_list::Style 
     }
 }
 
-// ---- form controls -------------------------------------------------------
-
-/// Width of a control's outline.
 const OUTLINE: f32 = 1.5;
 
-/// A checkbox that reads as on or off in every state.
-///
-/// iced derives its checkbox from the palette: an unchecked box has an outline
-/// of about 1.3:1 and a disabled checked one looks unchecked. Here the
-/// outline is the theme's `border` colour (3:1 or more on the cards); a
-/// checked box is filled with the accent (the dimmer `badge` colour while it
-/// is disabled, never the card's colour) and carries a check mark that reads
-/// on that fill; a disabled box is greyed and its label muted.
+/// iced's own unchecked outline is about 1.3:1, and its disabled checked box
+/// looks unchecked. Here the outline is 3:1 or more on the cards, and a
+/// disabled checked box keeps a fill and a mark.
 pub fn checkbox_style(theme: &Theme, status: checkbox::Status) -> checkbox::Style {
     let palette = theme.palette();
     let sem = theme::semantic(theme);
-    // A hovered fill moves away from the background, so that it keeps its
-    // distance from the card on a light theme as well as on a dark one.
+    // Away from the background, so a hovered fill keeps its distance from the
+    // card on a light theme and on a dark one.
     let away = if theme.extended_palette().is_dark {
         Color::WHITE
     } else {
@@ -521,8 +462,8 @@ pub fn checkbox_style(theme: &Theme, status: checkbox::Status) -> checkbox::Styl
             } else {
                 sem.highlight_text
             },
-            // A disabled box keeps the outline colour, so that it differs from
-            // an enabled one even in a theme whose two accents are one colour.
+            // Differs from an enabled box even in a theme whose two accents are
+            // one colour.
             border: outline(if disabled { sem.border } else { fill }),
             text_color: disabled.then_some(sem.muted),
         }
@@ -542,10 +483,8 @@ pub fn checkbox_style(theme: &Theme, status: checkbox::Status) -> checkbox::Styl
     }
 }
 
-/// A text field with an outline that is seen (the theme's `border` colour,
-/// 3:1 or more on the cards; iced's own is about 1.3:1), the focus colour
-/// around it while it has the keyboard, and a placeholder that reads (the
-/// muted text colour, 4.5:1 or more).
+/// An outline of 3:1 or more on the cards (iced's own is about 1.3:1) and a
+/// placeholder of 4.5:1 or more.
 pub fn text_input_style(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let palette = theme.palette();
     let sem = theme::semantic(theme);
@@ -573,18 +512,12 @@ pub fn text_input_style(theme: &Theme, status: text_input::Status) -> text_input
     }
 }
 
-// ---- text ----------------------------------------------------------------
-
-/// Secondary text, such as hints and timestamps.
 pub fn muted(theme: &Theme) -> text::Style {
     text::Style {
         color: Some(theme::semantic(theme).muted),
     }
 }
 
-// ---- containers ----------------------------------------------------------
-
-/// A raised card: dialogs, menus and tooltips.
 pub fn card_style(theme: &Theme) -> container::Style {
     let sem = theme::semantic(theme);
     container::Style {
@@ -611,7 +544,6 @@ fn panel_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// The spaces sidebar's background.
 pub fn sidebar_style(theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(theme::semantic(theme).sidebar)),
@@ -619,7 +551,6 @@ pub fn sidebar_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// The background of a side panel, such as the thread panel.
 pub fn surface_style(theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(theme::semantic(theme).surface)),
@@ -643,9 +574,8 @@ fn tag_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// The style of a [`severity_tag`]: the severity's colour for the text (nudged
-/// toward black or white where the palette's colour is under 4.5:1) and a
-/// 1px outline, on the raised surface (the soft red for danger).
+/// The text is nudged toward black or white where the palette's colour is under
+/// 4.5:1.
 pub fn severity_tag_style(severity: Severity) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let sem = theme::semantic(theme);
@@ -677,10 +607,8 @@ fn badge_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// Width of the bar at the start of a quote, a reply and a code block.
 pub const QUOTE_BAR_WIDTH: f32 = 3.0;
 
-/// The accent bar of a quote: a non-text mark in the accent colour.
 pub fn quote_bar_style(theme: &Theme) -> rule::Style {
     rule::Style {
         color: theme.palette().primary,
@@ -690,15 +618,12 @@ pub fn quote_bar_style(theme: &Theme) -> rule::Style {
     }
 }
 
-/// The bar at the start of a quote or a reply, [`QUOTE_BAR_WIDTH`] wide.
 pub fn quote_bar<'a, M: 'a>() -> Element<'a, M> {
     rule::vertical(QUOTE_BAR_WIDTH)
         .style(quote_bar_style)
         .into()
 }
 
-/// The surface of a quote, a reply and a code block: the panel colour, with
-/// small rounded corners.
 pub fn quote_surface_style(theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(theme::semantic(theme).surface)),
@@ -707,9 +632,7 @@ pub fn quote_surface_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// The style of a reaction chip: a pill on the raised surface, outlined in
-/// the accent when `own` (the count includes your reaction). The count is in
-/// the chip's words either way, so the outline is not the only sign.
+/// `own`: the count includes your reaction.
 pub fn chip_style(own: bool) -> impl Fn(&Theme, Status) -> button::Style {
     move |theme, status| {
         let sem = theme::semantic(theme);
@@ -736,7 +659,6 @@ pub fn chip_style(own: bool) -> impl Fn(&Theme, Status) -> button::Style {
     }
 }
 
-/// The style of a [`banner`] of `severity`.
 pub fn banner_style(severity: Severity) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         let sem = theme::semantic(theme);
@@ -757,7 +679,6 @@ pub fn banner_style(severity: Severity) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// A panel on the surface colour.
 pub fn card<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     container(content)
         .padding(tokens::L)
@@ -765,7 +686,7 @@ pub fn card<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
         .into()
 }
 
-/// A card in the middle of a dimmed window; it takes every click.
+/// In the middle of a dimmed window; it takes every click.
 pub fn modal<'a, M: 'a>(content: impl Into<Element<'a, M>>, width: f32) -> Element<'a, M> {
     opaque(
         container(
@@ -779,21 +700,19 @@ pub fn modal<'a, M: 'a>(content: impl Into<Element<'a, M>>, width: f32) -> Eleme
     )
 }
 
-/// What a dialog's header, footer and spacing take from the height of its
-/// card (the card's own padding included), for [`dialog`]: the room left for
-/// the body is the window's height less this.
+/// What a dialog's header, footer, spacing and padding take from the window's
+/// height.
 pub const DIALOG_CHROME: f32 = 260.0;
-/// The least height a dialog's body keeps, in a very small window.
+/// The least height of a dialog's body, in a very small window.
 const DIALOG_MIN_BODY: f32 = 120.0;
 
-/// Text that breaks inside a word when it has no other break, so the end of
-/// a long name or ID is never drawn past its box (and under a button).
+/// Breaks inside a word when there is no other break, so a long name or ID is
+/// never drawn past its box.
 pub fn words<'a>(label: impl IntoFragment<'a>) -> text::Text<'a> {
     text(label).wrapping(BANNER_WRAPPING)
 }
 
-/// The top line of a dialog: its title, then a close button with the words
-/// "Close" in its tooltip. The title wraps rather than runs under the button.
+/// The title wraps rather than runs under the button.
 pub fn dialog_header<'a, M: Clone + 'a>(
     title: impl IntoFragment<'a>,
     on_close: M,
@@ -807,9 +726,8 @@ pub fn dialog_header<'a, M: Clone + 'a>(
     .into()
 }
 
-/// The bottom line of a dialog: free room at the left, then `actions` with
-/// the main one last. The gap between two actions is [`tokens::M`], so a
-/// destructive action is never pressed by a slip at its neighbour.
+/// `actions` at the right, the main one last, far enough apart that a slip does
+/// not press a destructive one.
 pub fn dialog_footer<'a, M: 'a>(actions: Vec<Element<'a, M>>) -> Element<'a, M> {
     row![space().width(Fill)]
         .extend(actions)
@@ -818,11 +736,10 @@ pub fn dialog_footer<'a, M: 'a>(actions: Vec<Element<'a, M>>) -> Element<'a, M> 
         .into()
 }
 
-/// A dialog: `header`, a `body` that scrolls when the window is too short for
-/// it, and a `footer` that stays in view. The scrollbar takes room of its own,
-/// so a button at the body's right edge is never under it. `window_height`
-/// is what the window leaves for the card; the footer slot is always there
-/// (empty without a footer), so the widgets keep their places.
+/// The `body` scrolls when the window is too short, with a scrollbar beside it
+/// and never over a button. The `footer` stays in view, and its slot is always
+/// there so the widgets keep their places. `window_height` is what the window
+/// leaves for the card.
 pub fn dialog<'a, M: 'a>(
     header: Element<'a, M>,
     body: Element<'a, M>,
@@ -836,8 +753,7 @@ pub fn dialog<'a, M: 'a>(
     modal(column![header, body, footer].spacing(tokens::L), width)
 }
 
-/// A card near the top of the window, such as the room switcher; it takes
-/// every click, like [`modal`].
+/// Near the top of the window, such as the room switcher; it takes every click.
 pub fn palette<'a, M: 'a>(content: impl Into<Element<'a, M>>, width: f32) -> Element<'a, M> {
     opaque(
         container(
@@ -856,17 +772,15 @@ pub fn palette<'a, M: 'a>(content: impl Into<Element<'a, M>>, width: f32) -> Ele
     )
 }
 
-/// How far from the top of the window a [`palette`] starts.
+/// From the top of the window.
 pub const PALETTE_TOP: f32 = 72.0;
 
-/// A titled group of controls.
 pub fn section<'a, M: 'a>(title: &'a str, body: impl Into<Element<'a, M>>) -> Element<'a, M> {
     column![text(title).size(tokens::TITLE), body.into()]
         .spacing(tokens::S)
         .into()
 }
 
-/// A short label in a small rounded box, such as the Voice tag.
 pub fn tag<'a, M: 'a>(label: impl IntoFragment<'a>) -> Element<'a, M> {
     container(text(label).size(tokens::CAPTION))
         .padding([1.0, tokens::S])
@@ -874,7 +788,6 @@ pub fn tag<'a, M: 'a>(label: impl IntoFragment<'a>) -> Element<'a, M> {
         .into()
 }
 
-/// The style of an [`icon_tag`]: the tag's, or the highlight colours.
 pub fn icon_tag_style(highlight: bool) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
         if highlight {
@@ -891,7 +804,6 @@ pub fn icon_tag_style(highlight: bool) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// The style of an [`outline_tag`]: no fill, a 1px outline.
 fn outline_tag_style(theme: &Theme) -> container::Style {
     container::Style {
         border: Border {
@@ -903,8 +815,7 @@ fn outline_tag_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// A [`tag`] that is muted: no fill and muted words, for what is there but
-/// not in use (the other graphics backends that were found).
+/// For what is there but not in use, such as the other graphics backends.
 pub fn outline_tag<'a, M: 'a>(label: impl IntoFragment<'a>) -> Element<'a, M> {
     container(
         text(label)
@@ -917,8 +828,6 @@ pub fn outline_tag<'a, M: 'a>(label: impl IntoFragment<'a>) -> Element<'a, M> {
     .into()
 }
 
-/// The style of a [`focus_surface`]: the selection fill with the focus colour
-/// as a 2px outline.
 pub fn focus_surface_style(theme: &Theme) -> container::Style {
     let sem = theme::semantic(theme);
     container::Style {
@@ -933,8 +842,8 @@ pub fn focus_surface_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// The same box as a [`focus_surface`] while nothing waits: same padding and
-/// outline width, so the box does not change size when it starts waiting.
+/// The size of a waiting [`focus_surface`], so the box does not move when it
+/// starts waiting.
 fn idle_surface_style(_theme: &Theme) -> container::Style {
     container::Style {
         border: Border {
@@ -946,9 +855,7 @@ fn idle_surface_style(_theme: &Theme) -> container::Style {
     }
 }
 
-/// A box that says "this is waiting for you", such as the key capture: the
-/// focus surface while `waiting`, else the same box without the fill and the
-/// outline, so that it keeps its size.
+/// A box that says "this is waiting for you", such as the key capture.
 pub fn focus_surface<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     waiting: bool,
@@ -964,7 +871,6 @@ pub fn focus_surface<'a, M: 'a>(
         .into()
 }
 
-/// The style of a [`meter_bar`] in the colour of `zone`.
 pub fn meter_bar_style(zone: Severity) -> impl Fn(&Theme) -> progress_bar::Style {
     move |theme| {
         let sem = theme::semantic(theme);
@@ -980,8 +886,7 @@ pub fn meter_bar_style(zone: Severity) -> impl Fn(&Theme) -> progress_bar::Style
     }
 }
 
-/// A level meter: `fill` from 0 to 1, in the colour of `zone`. The words
-/// beside it say the same.
+/// `fill` is from 0 to 1.
 pub fn meter_bar<'a, M: 'a>(fill: f32, zone: Severity) -> Element<'a, M> {
     progress_bar(0.0..=1.0, fill.clamp(0.0, 1.0))
         .girth(tokens::M)
@@ -989,9 +894,8 @@ pub fn meter_bar<'a, M: 'a>(fill: f32, zone: Severity) -> Element<'a, M> {
         .into()
 }
 
-/// A bar that stands where a control is switched off, such as a slider whose
-/// switch is off: `fill` from 0 to 1, drawn in the quiet border colour. It
-/// takes no input.
+/// Stands where a control, such as a slider, is switched off. `fill` is from 0
+/// to 1.
 pub fn disabled_bar<'a, M: 'a>(fill: f32) -> Element<'a, M> {
     progress_bar(0.0..=1.0, fill.clamp(0.0, 1.0))
         .girth(tokens::M)
@@ -1010,8 +914,6 @@ pub fn disabled_bar<'a, M: 'a>(fill: f32) -> Element<'a, M> {
         .into()
 }
 
-/// A [`tag`] that starts with an icon, such as the call pill. With
-/// `highlight` it is drawn in the highlight colours.
 pub fn icon_tag<'a, M: 'a>(icon: Icon, label: String, highlight: bool) -> Element<'a, M> {
     container(
         row![
@@ -1026,7 +928,6 @@ pub fn icon_tag<'a, M: 'a>(icon: Icon, label: String, highlight: bool) -> Elemen
     .into()
 }
 
-/// A [`tag`] whose colour says how serious it is, for the trust of a person.
 /// The words say the same, so the colour is never the only sign.
 pub fn severity_tag<'a, M: 'a>(severity: Severity, label: &'a str) -> Element<'a, M> {
     container(text(label).size(tokens::CAPTION))
@@ -1035,7 +936,6 @@ pub fn severity_tag<'a, M: 'a>(severity: Severity, label: &'a str) -> Element<'a
         .into()
 }
 
-/// The text of a count badge: the number, or 99+ above 99.
 pub fn badge_text(count: u64) -> String {
     if count > 99 {
         "99+".to_owned()
@@ -1044,7 +944,6 @@ pub fn badge_text(count: u64) -> String {
     }
 }
 
-/// A count in a round badge.
 pub fn count_badge<'a, M: 'a>(count: u64) -> Element<'a, M> {
     container(text(badge_text(count)).size(tokens::CAPTION))
         .padding([1.0, 6.0])
@@ -1052,12 +951,10 @@ pub fn count_badge<'a, M: 'a>(count: u64) -> Element<'a, M> {
         .into()
 }
 
-/// How banner text wraps: a glyph break when a word (a long host) has no
-/// other, so no character is drawn past the bar. Shared with the layout
-/// tests, which measure with it.
+/// A glyph break when a word (a long host) has no other, so nothing is drawn
+/// past the bar. The layout tests measure with it.
 pub(crate) const BANNER_WRAPPING: Wrapping = Wrapping::WordOrGlyph;
 
-/// A message bar: an icon for its severity, then the text.
 pub fn banner<'a, M: 'a>(severity: Severity, message: impl IntoFragment<'a>) -> Element<'a, M> {
     container(
         row![
@@ -1073,19 +970,13 @@ pub fn banner<'a, M: 'a>(severity: Severity, message: impl IntoFragment<'a>) -> 
     .into()
 }
 
-/// A [`banner`] with buttons at its end, for a bar that asks something (open
-/// this link, send this as a message). The words and the severity colour are
-/// the same as a plain banner's.
+/// A [`banner`] with buttons on a row below the words: beside them the buttons
+/// would take their width first, and the end of a long host would be hidden.
 pub fn banner_with<'a, M: 'a>(
     severity: Severity,
     message: impl IntoFragment<'a>,
     actions: Vec<Element<'a, M>>,
 ) -> Element<'a, M> {
-    // The words get the whole width, with the buttons on a row of their own
-    // below: beside the text the buttons would take their width first, and
-    // text drawn past its bounds (a long host has no break point for
-    // `Wrapping::Word`) would run under them, hiding the end of a host. A
-    // glyph break keeps every character inside the bounds.
     let words = row![
         icons::icon(severity.icon()),
         text(message).width(Fill).wrapping(BANNER_WRAPPING)
@@ -1104,7 +995,6 @@ pub fn banner_with<'a, M: 'a>(
     .into()
 }
 
-/// What a list shows when it has nothing to list.
 pub fn empty_state<'a, M: 'a>(title: &'a str, hint: &'a str) -> Element<'a, M> {
     container(
         column![
@@ -1119,14 +1009,12 @@ pub fn empty_state<'a, M: 'a>(title: &'a str, hint: &'a str) -> Element<'a, M> {
     .into()
 }
 
-/// A form field: its label above the input.
 pub fn field<'a, M: 'a>(label: &'a str, input: impl Into<Element<'a, M>>) -> Element<'a, M> {
     column![text(label).size(tokens::CAPTION).style(muted), input.into()]
         .spacing(tokens::XS)
         .into()
 }
 
-/// A thin line across the available width.
 pub fn divider<'a, M: 'a>() -> Element<'a, M> {
     rule::horizontal(1)
         .style(|theme: &Theme| rule::Style {
@@ -1138,7 +1026,6 @@ pub fn divider<'a, M: 'a>() -> Element<'a, M> {
         .into()
 }
 
-/// A thin line down the available height, between two panes.
 pub fn vertical_divider<'a, M: 'a>() -> Element<'a, M> {
     rule::vertical(1)
         .style(|theme: &Theme| rule::Style {
@@ -1150,7 +1037,6 @@ pub fn vertical_divider<'a, M: 'a>() -> Element<'a, M> {
         .into()
 }
 
-/// A round picture or the initials of `name`, [`PERSON_SLOT`] wide.
 pub fn avatar<'a, M: 'a>(
     user: &UserId,
     name: &str,
@@ -1160,7 +1046,6 @@ pub fn avatar<'a, M: 'a>(
     avatar_sized(user, name, avatar, avatars, PERSON_SLOT)
 }
 
-/// [`avatar`] at `size` pixels, such as the large picture of the ring card.
 pub fn avatar_sized<'a, M: 'a>(
     user: &UserId,
     name: &str,
@@ -1202,8 +1087,7 @@ pub fn avatar_sized<'a, M: 'a>(
     .into()
 }
 
-/// A ring around `content` (a round [`avatar`]) while the person talks. The
-/// ring is drawn transparent when they do not, so the layout never moves.
+/// Transparent while they do not talk, so the layout never moves.
 pub fn speaking_ring<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     speaking: bool,
@@ -1211,7 +1095,6 @@ pub fn speaking_ring<'a, M: 'a>(
     speaking_ring_sized(content, PERSON_SLOT, speaking)
 }
 
-/// [`speaking_ring`] around a round picture `size` pixels wide.
 pub fn speaking_ring_sized<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     size: f32,
@@ -1232,7 +1115,6 @@ pub fn speaking_ring_sized<'a, M: 'a>(
         .into()
 }
 
-/// The list at the left of a paged card: the current page is selected.
 pub fn page_nav<'a, M: Clone + 'a>(
     pages: &[&'a str],
     current: usize,
@@ -1242,8 +1124,7 @@ pub fn page_nav<'a, M: Clone + 'a>(
     page_nav_levels(&entries, current, on_select)
 }
 
-/// [`page_nav`] with sub-entries: an entry flagged `true` is indented under
-/// the entry above it.
+/// An entry flagged `true` is indented under the one above it.
 pub fn page_nav_levels<'a, M: Clone + 'a>(
     pages: &[(&'a str, bool)],
     current: usize,

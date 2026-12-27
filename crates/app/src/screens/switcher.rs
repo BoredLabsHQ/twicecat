@@ -1,14 +1,4 @@
-//! The room switcher (Ctrl+K, plan Q18, Task 16; restyled in UI/UX rework
-//! Task 15): a command palette near the top of the window with a large field
-//! and the ranked rooms.
-//!
-//! Like the other overlays it is a layer that is always a stack of two (the
-//! base first), so opening it keeps the timeline's scroll offset and the
-//! composer's state. Room names come from other people and pass through
-//! `elide_middle` (cleaned, and cut in the middle at [`NAME_CHARS`], so the
-//! end stays) before they are shown. Rows are all one height, which
-//! `App::scroll_to_selected` relies on. Views only read the app state; every
-//! change goes through `App::update`.
+//! The room switcher (Ctrl+K): a search field above the ranked rooms.
 
 use iced::widget::{Column, button, column, container, row, scrollable, space, stack, text_input};
 use iced::{Element, Fill, Length};
@@ -22,23 +12,20 @@ use crate::ui::kit::{self, empty_state, muted, palette, words};
 use crate::ui::tokens;
 use crate::verification::elide_middle;
 
-/// Width of the card.
 pub const CARD_WIDTH: f32 = 560.0;
-/// Height of every row.
+/// One height for every row: `App::scroll_to_selected` relies on it.
 pub const ROW_HEIGHT: f32 = 48.0;
-/// Tallest the list grows before it scrolls.
 const LIST_MAX_HEIGHT: f32 = 400.0;
-/// Longest room name a row shows, in characters; a longer one is cut in the
-/// middle, so its end stays.
+/// A longer name is cut in the middle, so its end stays.
 pub const NAME_CHARS: usize = 60;
-/// The hint under the list.
 pub const HINT: &str = "Up and Down to move, Enter to open, Esc to close";
 
 fn msg(message: SwitcherMessage) -> Message {
     Message::Switcher(message)
 }
 
-/// The base with the switcher on top when it is open: always a stack of two.
+/// Always a stack of two, so opening it keeps the timeline's scroll offset and
+/// the composer's focus.
 pub fn layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
     let top = if app.switcher.open {
         view(app)
@@ -48,7 +35,7 @@ pub fn layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Messag
     stack([base, top]).into()
 }
 
-/// A room's name as a row shows it: cleaned, and cut in the middle when long.
+/// Another person's text: cleaned, and cut in the middle when long.
 pub fn row_title(room: &RoomSummary) -> String {
     elide_middle(&room.name, NAME_CHARS)
 }
@@ -64,9 +51,8 @@ fn room_row<'a>(app: &'a App, room: &'a RoomSummary, selected: bool) -> Element<
     );
     let content = row![
         avatar,
-        // Two lines of the body size fit a row; a name has no more room than
-        // that (it is capped), and it breaks inside a word, so it never runs
-        // under the call pill or the badge.
+        // Two lines of the body size fit a row, and a capped name needs no
+        // more.
         words(name).size(tokens::BODY).width(Fill),
         call_pill(app.calls.pill(&room.id)),
         badge_view(badge_for(room), false),

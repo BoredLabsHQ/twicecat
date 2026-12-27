@@ -1,67 +1,52 @@
-//! The quality ladder: from a bitrate to the resolution and framerate of
-//! each layer we send (plan Q12). Pure functions, so that every choice is
-//! tested without hardware.
+//! The quality ladder: from a bitrate to the resolution and framerate of each layer
+//! we send.
 //!
-//! A screen share keeps its resolution and drops framerate first (text must
-//! stay sharp); a camera keeps its framerate and drops resolution first
-//! (motion must stay smooth). The bitrates are the plan's starting values
-//! for H.264 (tuned in Task 14); a size and rate the plan does not list is
-//! estimated from the nearest listed ones. AV1 needs 0.6 × these.
+//! A screen share drops framerate first (text must stay sharp); a camera drops
+//! resolution first (motion must stay smooth).
 
-/// What is sent: decides the degradation order and the bitrates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Content {
-    /// A screen or window: resolution first.
     Screen,
-    /// A camera: framerate first.
     Camera,
 }
 
-/// The codec a layer is sent in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Codec {
-    /// H.264 Constrained Baseline, the default (Q4).
+    /// Constrained Baseline, the default.
     H264,
-    /// AV1, opt-in where every receiver can decode it (Q4).
+    /// Opt-in, where every receiver can decode it.
     Av1,
-    /// VP8, libwebrtc's own encoder on the no-hardware path (Q3).
+    /// libwebrtc's own encoder, without hardware.
     Vp8,
-    /// VP9, libwebrtc's libvpx encoder, a choice in the advanced settings.
+    /// libwebrtc's libvpx encoder, a choice in the advanced settings.
     Vp9,
 }
 
-/// One encoded layer: its picture size, framerate and bitrate.
+/// Both sides are even.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layer {
-    /// Width in pixels (even).
     pub width: u32,
-    /// Height in pixels (even).
     pub height: u32,
-    /// Frames per second.
     pub fps: u32,
-    /// Target bitrate, bits per second.
     pub bitrate_bps: u32,
 }
 
-/// The source's size and rate: no layer goes above it.
+/// No layer goes above it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Source {
-    /// Width in pixels.
     pub width: u32,
-    /// Height in pixels.
     pub height: u32,
-    /// Frames per second.
     pub fps: u32,
 }
 
-/// Heights a layer is made at, largest first.
+/// Largest first.
 const HEIGHTS: [u32; 7] = [2160, 1440, 1080, 720, 540, 360, 180];
-/// Framerates a layer is made at, highest first.
+/// Highest first.
 const RATES: [u32; 3] = [60, 30, 15];
-/// The most layers the SFU forwards (livekit-server's limit).
+/// livekit-server forwards no more.
 pub const MAX_LAYERS: usize = 3;
 
-/// The plan's H.264 starting bitrates (Q12), by content, height and fps.
+/// H.264 starting bitrates, by content, height and fps.
 const LISTED: [(Content, u32, u32, u32); 10] = [
     (Content::Screen, 2160, 60, 20_000_000),
     (Content::Screen, 1440, 60, 12_000_000),
@@ -75,12 +60,9 @@ const LISTED: [(Content, u32, u32, u32); 10] = [
     (Content::Camera, 360, 30, 450_000),
 ];
 
-/// The bitrate a layer of `height` (16:9) at `fps` needs.
-///
-/// A listed value is used as is. Otherwise it scales from the listed value
-/// of the same content nearest in pixel rate, by (pixel rate ratio)^0.75:
-/// bits per pixel fall as the pixel rate grows, which the listed values
-/// follow within 15 %.
+/// The bitrate a layer of `height` (16:9) at `fps` needs. One not in `LISTED`
+/// scales from the same content's nearest in pixel rate, by (pixel rate
+/// ratio)^0.75: bits per pixel fall as the pixel rate grows.
 pub fn bitrate_bps(content: Content, codec: Codec, height: u32, fps: u32) -> u32 {
     let h264 = LISTED
         .iter()
@@ -103,8 +85,7 @@ pub fn bitrate_bps(content: Content, codec: Codec, height: u32, fps: u32) -> u32
         Codec::Av1 => 0.6,
         // libwebrtc's VP8 needs about what H.264 does at these sizes.
         Codec::Vp8 => 1.0,
-        // VP9 needs about 0.7 of that (libvpx's own guidance is 30 to 40 %
-        // under VP8 at the same quality).
+        // libvpx's own guidance is 30 to 40 % under VP8 at the same quality.
         Codec::Vp9 => 0.7,
     };
     // Rounded to 10 kb/s.
@@ -116,7 +97,7 @@ fn pixel_rate(height: u32, fps: u32) -> f64 {
     width * f64::from(height) * f64::from(fps)
 }
 
-/// `source` scaled to `height`, keeping its aspect, both sides even.
+/// Keeps the source's aspect, both sides even.
 fn sized(source: Source, height: u32) -> (u32, u32) {
     let height = height.min(source.height) & !1;
     let width =
@@ -124,10 +105,9 @@ fn sized(source: Source, height: u32) -> (u32, u32) {
     (width.max(2), height.max(2))
 }
 
-/// The candidate (height, fps) pairs for `source`, in the order `content`
-/// gives up quality: a screen walks down the framerates at each height, a
-/// camera walks down the heights at each framerate. Heights above the
-/// source's are skipped; the source's own height is the first.
+/// The (height, fps) pairs to try, in the order `content` gives up quality: a
+/// screen walks down the framerates at each height, a camera down the heights at
+/// each framerate. The source's own height comes first.
 fn candidates(content: Content, source: Source) -> Vec<(u32, u32)> {
     let mut heights: Vec<u32> = HEIGHTS
         .iter()
@@ -161,9 +141,8 @@ fn candidates(content: Content, source: Source) -> Vec<(u32, u32)> {
     out
 }
 
-/// The best single layer that fits `target_bps`: the first candidate in
-/// `content`'s degradation order whose bitrate fits, or the smallest one
-/// when none does.
+/// The first candidate in `content`'s degradation order whose bitrate fits, or the
+/// smallest one when none does.
 pub fn best_layer(content: Content, codec: Codec, source: Source, target_bps: u32) -> Layer {
     let all = candidates(content, source);
     let pick = all
@@ -185,9 +164,8 @@ pub fn best_layer(content: Content, codec: Codec, source: Source, target_bps: u3
     }
 }
 
-/// The simulcast layers under `top`, top first, at most [`MAX_LAYERS`]: a
-/// screen adds 1080p30 and 540p15, a camera 720p30 and 360p30 (Q12), each
-/// only when smaller than the layer above it.
+/// The simulcast layers under `top`, top first, at most [`MAX_LAYERS`], each only
+/// when smaller than the layer above it.
 pub fn layers(content: Content, codec: Codec, source: Source, top: Layer) -> Vec<Layer> {
     let lower: [(u32, u32); 2] = match content {
         Content::Screen => [(1080, 30), (540, 15)],
@@ -211,11 +189,10 @@ pub fn layers(content: Content, codec: Codec, source: Source, top: Layer) -> Vec
     out
 }
 
-/// Shares a total `target_bps` (WebRTC's estimate) among `layers` (top
-/// first): the smallest layers are served first, and a layer that cannot
-/// get its bitrate is turned off (0) with every layer above it, as the SFU
-/// pauses a layer a viewer cannot take. Whatever is left after the layers
-/// that fit goes to the top layer that is on, up to 1.5 × its bitrate.
+/// Shares WebRTC's estimate among `layers` (top first). The smallest are served
+/// first; a layer that cannot get its bitrate is turned off (0) with every layer
+/// above it, as the SFU pauses a layer a viewer cannot take. What is left goes to
+/// the top layer that is on, up to 1.5 × its bitrate.
 pub fn split(target_bps: u32, layers: &[Layer]) -> Vec<u32> {
     let mut out = vec![0; layers.len()];
     let mut left = target_bps;

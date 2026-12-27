@@ -1,23 +1,9 @@
-//! MatrixRTC calls (Phase 6): signalling here, media in `media`.
+//! MatrixRTC calls: signalling here, media in `media`.
 //!
-//! Joining follows Element Call's compatibility mode (see `membership`):
-//! 1. find our homeserver's LiveKit service (MSC4143 transport discovery);
-//! 2. schedule a delayed empty membership (MSC4140), the crash-safe leave;
-//! 3. publish our membership;
-//! 4. get a LiveKit token for that service (`jwt`);
-//! 5. connect to the SFU, publish the microphone and play the others
-//!    (`media`);
-//! 6. keep the delayed leave from firing (restart every 4 s), refresh the
-//!    membership before it expires, and report the participants;
-//! 7. multi-SFU: subscribe on every other member's SFU (their own call
-//!    service, e.g. another homeserver's), opened and closed as members come
-//!    and go;
-//! 8. in an encrypted room, encrypt our media with our own key and send it
-//!    to the other members, Olm-encrypted (`e2ee`);
-//! 9. send our camera and screen share, and hand the front end everyone's
-//!    video (`video`).
-//!
-//! Leaving fires the delayed leave at once (or sends the empty membership).
+//! Joining follows Element Call's compatibility mode (see `membership`). The
+//! delayed leave is scheduled before our membership is published, so a crash at
+//! any later point still removes it; the SFU comes last. Leaving fires the
+//! delayed leave at once, or sends the empty membership.
 
 mod capture;
 mod cleaning;
@@ -82,11 +68,10 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// Per-user playback volumes of voices and of screen-share sound, shared
-/// with the engine so participants carry the current values.
+/// Per-user playback volumes, shared with the engine so participants carry the
+/// current values.
 pub(crate) type UserVolumes = Arc<RwLock<BTreeMap<(SoundSource, UserId), u16>>>;
 
-/// The volumes of `settings`, as [`UserVolumes`] holds them.
 pub(crate) fn volumes_of(settings: &AudioSettings) -> BTreeMap<(SoundSource, UserId), u16> {
     [SoundSource::Voice, SoundSource::ScreenShare]
         .into_iter()
@@ -99,7 +84,7 @@ pub(crate) fn volumes_of(settings: &AudioSettings) -> BTreeMap<(SoundSource, Use
         .collect()
 }
 
-/// `user`'s playback volume for `source`, percent (100 when not set).
+/// Percent (100 when not set).
 pub(crate) fn user_volume(volumes: &UserVolumes, user: &UserId, source: SoundSource) -> u16 {
     volumes
         .read()
@@ -108,7 +93,6 @@ pub(crate) fn user_volume(volumes: &UserVolumes, user: &UserId, source: SoundSou
         .unwrap_or(100)
 }
 
-/// The local user's call.
 pub(crate) struct CallSession {
     pub room_id: RoomId,
     room: Room,
@@ -119,7 +103,6 @@ pub(crate) struct CallSession {
     remotes: Remotes,
     flags: SharedFlags,
     cleaning: Cleaning,
-    /// The call's video tracks, ours and the others'.
     videos: Videos,
     /// What our SFU connection announces about our microphone's cleaning.
     announce: watch::Sender<Option<&'static str>>,
@@ -132,19 +115,15 @@ pub(crate) struct CallSession {
     key_handler: Option<EventHandlerHandle>,
     /// The notification we sent as the first member, to tell its declines.
     pub notification: Option<String>,
-    /// SFU connection notices for the engine.
     pub notices: mpsc::Receiver<MediaNotice>,
     tasks: Vec<JoinHandle<()>>,
 }
 
-/// The audio side handed to a call.
 pub(crate) struct CallAudio {
     pub voice: Option<crate::audio_session::Voice>,
-    /// The call-sound settings when the call starts.
     pub sounds: CallSounds,
     pub outgoing: Option<twicecat_audio::Outgoing>,
     pub bitrate_kbps: u16,
-    /// Cleaning other people's voices, and the per-user choices.
     pub cleaning: (RemoteCleaning, BTreeMap<UserId, VoiceCleaning>),
     /// What we announce about our microphone's cleaning ([`announcement`]).
     pub announce: Option<&'static str>,
@@ -152,13 +131,11 @@ pub(crate) struct CallAudio {
     pub cleaning_backend: Option<crate::audio_session::CleaningBackend>,
 }
 
-/// The longest one network step of joining or leaving a call may take. The
-/// SDK retries server errors and rate limits for minutes, and the core
-/// handles no other command (a message, push-to-talk, leaving) meanwhile.
+/// The longest one network step of joining or leaving a call may take. The SDK
+/// retries server errors and rate limits for minutes, and the core handles no
+/// other command (a message, push-to-talk, leaving) meanwhile.
 pub(super) const CALL_STEP_LIMIT: Duration = Duration::from_secs(20);
 
-/// Runs one step of a join, failing it as `what` "took too long" after
-/// [`CALL_STEP_LIMIT`].
 async fn bounded<T>(
     what: &str,
     step: impl Future<Output = Result<T, CoreError>>,
@@ -168,9 +145,8 @@ async fn bounded<T>(
         .unwrap_or_else(|_| Err(CoreError::Call(format!("{what} took too long"))))
 }
 
-/// Rings the room: `ring` in a DM, a quiet `notification` elsewhere (as
-/// Element Call). Returns the notification's event ID; a failure only
-/// means nobody is rung.
+/// Rings a DM, quietly notifies elsewhere (as Element Call). Returns the
+/// notification's event ID; a failure only means nobody is rung.
 async fn send_notification(
     room: &Room,
     membership_event: &str,
@@ -192,8 +168,8 @@ async fn send_notification(
     }
 }
 
-/// Our LiveKit service URL: `service_override`, or our homeserver's
-/// (MSC4143 discovery, then `.well-known` `rtc_foci`, as the SDK does).
+/// Our LiveKit service URL: `service_override`, or our homeserver's (MSC4143
+/// discovery, then `.well-known` `rtc_foci`, as the SDK does).
 async fn own_livekit_service(
     client: &Client,
     service_override: Option<&str>,
@@ -209,8 +185,8 @@ async fn own_livekit_service(
     transports
         .into_iter()
         .find_map(|t| match t {
-            // The service URL is optional now; a transport without one
-            // (the `url` form) cannot mint a token, so it is skipped.
+            // The service URL is optional; a transport without one (the `url`
+            // form) cannot mint a token, so it is skipped.
             #[allow(deprecated)] // `service_url` is the field we still need.
             RtcTransport::LiveKit(lk) => lk.service_url,
             #[allow(deprecated)] // the pre-MSC4195-final `livekit` type.
@@ -221,8 +197,8 @@ async fn own_livekit_service(
 }
 
 impl CallSession {
-    /// Joins the room's call, publishing on `service_override` or our
-    /// homeserver's call service. On failure nothing stays published.
+    /// Publishes on `service_override`, or our homeserver's call service. On
+    /// failure nothing stays published.
     pub(crate) async fn join(
         client: &Client,
         room_id: RoomId,
@@ -332,8 +308,7 @@ impl CallSession {
             },
             joined_ms,
         )));
-        // In an encrypted room: our first key, used at once, and the others'
-        // keys as they arrive (registered before anyone can see us join).
+        // Registered before anyone can see us join, so no key is missed.
         let keys = encrypted.then(|| KeyProvider::new(e2ee::key_provider_options()));
         let planner = keys.as_ref().map(|provider| {
             let first = e2ee::random_key();
@@ -355,8 +330,7 @@ impl CallSession {
                 },
             ));
         }
-        // Whether anyone else is in the call before we join: the first member
-        // rings the others (js-sdk `sendCallNotify`).
+        // The first member rings the others (js-sdk `sendCallNotify`).
         let first = active_memberships(&room)
             .await
             .iter()
@@ -464,15 +438,13 @@ impl CallSession {
         Ok(session)
     }
 
-    /// Holds (or releases) our camera, screen share and its sound while our
-    /// call membership is gone.
+    /// Held while our call membership is gone.
     pub(crate) fn set_held(&mut self, held: bool) {
         if let Some(own) = self.own.as_mut() {
             own.set_held(held);
         }
     }
 
-    /// Mutes or unmutes our published microphone; others see the change.
     pub(crate) fn set_muted(&self, muted: bool) {
         if let Some(own) = &self.own {
             own.set_muted(muted);
@@ -487,8 +459,6 @@ impl CallSession {
         self.flags.changed.notify_one();
     }
 
-    /// Applies a user's new playback volume for one of their sounds (and
-    /// re-reports participants).
     pub(crate) fn set_user_volume(&self, user: &UserId, source: SoundSource, percent: u16) {
         if let Some(own) = &self.own {
             own.set_user_volume(user, source, percent);
@@ -499,8 +469,6 @@ impl CallSession {
         self.flags.changed.notify_one();
     }
 
-    /// Applies new settings for cleaning: other people's voices, and what
-    /// we announce about ours.
     pub(crate) fn set_cleaning(&self, settings: &AudioSettings) {
         self.cleaning
             .set_settings(settings.remote_cleaning, settings.user_cleaning.clone());
@@ -512,7 +480,6 @@ impl CallSession {
         });
     }
 
-    /// Applies new call-sound settings to the running call, at once.
     pub(crate) fn set_sounds(&self, sounds: &CallSounds) {
         self.sounds.send_if_modified(|current| {
             let changed = current != sounds;
@@ -523,8 +490,7 @@ impl CallSession {
         });
     }
 
-    /// Sends our camera or screen share from `source` (the test pattern or
-    /// a capture), replacing the one of that kind we send.
+    /// Replaces the track of that kind we send.
     pub(crate) async fn start_video(
         &mut self,
         kind: VideoKind,
@@ -543,8 +509,8 @@ impl CallSession {
         }
     }
 
-    /// Sends our track of `kind` again from the same source as `sending`
-    /// says (the encoder in use was lost).
+    /// Sends our track of `kind` again from the same source: the encoder in use
+    /// was lost.
     pub(crate) async fn resend_video(
         &mut self,
         kind: VideoKind,
@@ -557,12 +523,10 @@ impl CallSession {
         }
     }
 
-    /// The serial of the capture our track of `kind` sends, if it sends one.
     pub(crate) fn capture_serial(&self, kind: VideoKind) -> Option<CaptureSerial> {
         self.own.as_ref().and_then(|own| own.capture_serial(kind))
     }
 
-    /// Sends the sound of our screen share too.
     #[cfg(target_os = "linux")]
     pub(crate) async fn start_share_sound(&mut self) -> Result<(), CoreError> {
         match self.own.as_mut() {
@@ -571,19 +535,16 @@ impl CallSession {
         }
     }
 
-    /// The quality and encoder of our track of `kind`, while we send one.
     pub(crate) fn video_sending(&self, kind: VideoKind) -> Option<(VideoQuality, EncoderBackend)> {
         self.own.as_ref().and_then(|own| own.video_sending(kind))
     }
 
-    /// Stops sending our camera or screen share.
     pub(crate) async fn stop_video(&mut self, kind: VideoKind) {
         if let Some(own) = self.own.as_mut() {
             own.stop_video(kind).await;
         }
     }
 
-    /// What we send.
     pub(crate) fn local_video(&self) -> LocalVideo {
         let sent = |kind| self.own.as_ref().and_then(|own| own.video_sent(kind));
         LocalVideo {
@@ -593,8 +554,7 @@ impl CallSession {
         }
     }
 
-    /// How the front end shows a received track; `false` when there is no
-    /// such received track.
+    /// `false` when there is no such received track.
     pub(crate) fn set_video_view(
         &self,
         track: &VideoTrackId,
@@ -605,12 +565,13 @@ impl CallSession {
         self.videos.set_view(track, width, height, visible)
     }
 
-    /// Whether video tracks were reported (leaving reports none).
+    /// Whether video tracks were reported, which leaving must clear.
     pub(crate) fn has_video(&self) -> bool {
         self.videos.any_shown()
     }
 
-    /// Leaves: stops the tasks and removes our membership.
+    /// The tasks stop first, so none of them publishes our membership again
+    /// after it is removed.
     pub(crate) async fn leave(mut self) {
         if let Some(handle) = self.key_handler.take() {
             self.room.client().remove_event_handler(handle);

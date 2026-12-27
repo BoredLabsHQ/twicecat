@@ -1,15 +1,5 @@
-//! Settings → Keyboard: changing the keyboard shortcuts (issue #96, plan
-//! `docs/plans/rebind-shortcuts.md`, Task 4).
-//!
-//! Pressing a row's keys button waits for the next key press, as
-//! push-to-talk's **Set key…** does: while it waits the window listener
-//! sends every key press here and no shortcut acts. A chord another shortcut
-//! has asks to **Swap** or **Cancel**; a refused chord says why and keeps
-//! waiting. Every change goes
-//! through [`crate::keymap::Keymap`], so two shortcuts never share keys, and
-//! is saved at once with the other local settings.
-//!
-//! Nothing here logs a key.
+//! Settings → Keyboard. While a row waits for its new keys the window listener
+//! sends every key press here and no shortcut acts. Nothing here logs a key.
 
 use iced::Task;
 use iced::keyboard::key::Named;
@@ -20,59 +10,46 @@ use crate::keys::Shortcut;
 use crate::settings::SettingsPage;
 use crate::state::{App, Message};
 
-/// The line at the top of the Keyboard page.
 pub const PAGE_HINT: &str = "Press a shortcut's keys to give it new ones. Changes are saved on \
      this device.";
 
-/// What a row shows while it waits for the keys.
 pub const CAPTURING_WORDS: &str = "Press keys\u{2026}";
 
-/// The words under a row while it waits.
 pub const CAPTURING_HINT: &str = "Press the new keys together: a key with Ctrl, Alt or Super \
      (Cmd on macOS), or a function key. Esc cancels.";
 
-/// Why the keys pressed were refused: a widget or the system owns them.
 pub const RESERVED_NOTE: &str = "Those keys are kept for typing, editing and moving around. \
      Try others, or Esc.";
 
-/// Why the keys pressed were refused: no Ctrl, Alt or Super.
 pub const NEEDS_MODIFIER_NOTE: &str = "Hold Ctrl, Alt or Super (Cmd on macOS) with the key, so \
      typing never sets it off. Try again, or Esc.";
 
-/// Why the key pressed was refused: a chord cannot name it.
 pub const UNSUPPORTED_NOTE: &str = "That key cannot be used for a shortcut. Try another, or Esc.";
 
-/// Shown once at the top of the page when saved shortcuts were dropped at
-/// load.
+/// Shown when saved shortcuts were dropped at load.
 pub const DROPPED_NOTE: &str = "Some saved shortcuts could not be used and were reset to their \
      default keys.";
 
-/// What a row shows for a cleared shortcut.
+/// Shown for a cleared shortcut.
 pub const NO_KEYS: &str = "None";
 
-/// A control of the Keyboard page, or a key press it waits for.
 #[derive(Debug, Clone)]
 pub enum ShortcutsMessage {
-    /// A row's keys button: wait for its new keys.
+    /// Wait for this row's new keys.
     Change(Shortcut),
-    /// **Cancel** while a row waits.
     CancelCapture,
     /// A key press while a row waits (from the window listener).
     Captured {
-        /// The key with the modifiers applied (iced's `modified_key`).
+        /// Iced's `modified_key`.
         key: Key,
-        /// The modifiers held.
         modifiers: Modifiers,
     },
-    /// **Reset** on a row: back to its default keys.
     Reset(Shortcut),
-    /// **Clear** on a row: no keys at all.
+    /// Leave the row with no keys at all.
     Clear(Shortcut),
-    /// **Reset all**.
     ResetAll,
-    /// **Swap** in the question about keys another shortcut has.
+    /// Take the keys another shortcut has, which gets this one's old keys.
     Swap,
-    /// **Cancel** in that question.
     CancelSwap,
 }
 
@@ -81,24 +58,21 @@ pub enum ShortcutsMessage {
 pub struct Conflict {
     /// The row being changed.
     pub shortcut: Shortcut,
-    /// The keys picked for it.
     pub chord: Chord,
-    /// The shortcut that has them now.
+    /// The shortcut that has the keys now.
     pub other: Shortcut,
 }
 
-/// The Keyboard page's own state.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ShortcutsUi {
     /// The row waiting for its new keys.
     pub capturing: Option<Shortcut>,
-    /// Why the last keys pressed were refused, under the waiting row.
+    /// Why the last keys pressed were refused.
     pub note: Option<&'static str>,
-    /// The swap question, under its row.
     pub conflict: Option<Conflict>,
 }
 
-/// The capture message for a window event: a key press that is not a repeat.
+/// `None` for anything but a key press that is not a repeat.
 pub fn capture_message(event: &iced::Event) -> Option<Message> {
     let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
         modified_key,
@@ -115,7 +89,6 @@ pub fn capture_message(event: &iced::Event) -> Option<Message> {
     }))
 }
 
-/// The words for a refusal.
 pub const fn refusal_note(refusal: Refusal) -> &'static str {
     match refusal {
         Refusal::Reserved => RESERVED_NOTE,
@@ -124,7 +97,6 @@ pub const fn refusal_note(refusal: Refusal) -> &'static str {
     }
 }
 
-/// The action a shortcut's row of `keys::SHORTCUTS` names.
 pub fn action_of(shortcut: Shortcut) -> &'static str {
     crate::keys::SHORTCUTS
         .iter()
@@ -132,7 +104,7 @@ pub fn action_of(shortcut: Shortcut) -> &'static str {
         .map_or("", |row| row.action)
 }
 
-/// Whether a press is plain Esc: it cancels the wait.
+/// Plain Esc cancels the wait.
 fn is_plain_escape(key: &Key, modifiers: Modifiers) -> bool {
     matches!(key, Key::Named(Named::Escape))
         && !modifiers.control()
@@ -142,24 +114,22 @@ fn is_plain_escape(key: &Key, modifiers: Modifiers) -> bool {
 }
 
 impl App {
-    /// Whether the Keyboard page of Settings is on screen.
     fn keyboard_page_shown(&self) -> bool {
         self.settings_ui.open && self.settings_ui.page == SettingsPage::Keyboard
     }
 
-    /// Stops waiting for keys and drops the page's question and note.
+    /// Also drops the page's question and note.
     pub(crate) fn stop_shortcut_capture(&mut self) {
         self.shortcuts_ui = ShortcutsUi::default();
     }
 
-    /// Makes `keymap` the shortcuts, saves it, and drops the load notice:
-    /// the user has seen and changed the list since.
+    /// Saves `keymap` and drops the load notice: the user has changed the list since.
     fn change_keymap(&mut self, keymap: Keymap) -> Task<Message> {
         self.keymap_dropped = 0;
         self.set_keymap(keymap)
     }
 
-    /// Tries `chord` for `shortcut`: saved, or the swap question, or a note.
+    /// Saves the chord, or asks to swap, or shows why it was refused.
     fn try_chord(&mut self, shortcut: Shortcut, chord: Chord) -> Task<Message> {
         let mut next = self.keymap.clone();
         match next.set(shortcut, chord) {
@@ -194,7 +164,6 @@ impl App {
         }
     }
 
-    /// Handles a control of the Keyboard page.
     pub(crate) fn on_shortcuts(&mut self, message: ShortcutsMessage) -> Task<Message> {
         use ShortcutsMessage as M;
         if !self.keyboard_page_shown() {
@@ -206,8 +175,8 @@ impl App {
                 if !shortcut.rebindable() {
                     return Task::none();
                 }
-                // The page takes the keyboard: a ring chord's release may go
-                // unseen, so its latch must not outlive the wait.
+                // The page takes the keyboard: a ring chord's release may go unseen,
+                // so its latch must not outlive the wait.
                 self.calls.chord_held = false;
                 self.stop_capture();
                 self.shortcuts_ui = ShortcutsUi {

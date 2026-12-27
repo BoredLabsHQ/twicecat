@@ -1,16 +1,9 @@
-//! Draws decoded video frames (Phase 9 Task 10, plan Q8): a `shader` widget
-//! that uploads the planes of the newest frame of a [`VideoFeed`] to the GPU
-//! and converts YUV to RGB there, so a 4K frame is never converted on the
-//! CPU and the app never rebuilds its view for a frame.
+//! Draws decoded video: a `shader` widget that uploads the planes of a
+//! [`VideoFeed`]'s newest frame and converts YUV to RGB on the GPU. It reads
+//! the feed when it is drawn, so a frame never rebuilds the app's view.
 //!
-//! The widget reads the feed's newest frame itself when it is drawn
-//! ([`VideoFeed::latest`] keeps only that one) and asks for the next redraw
-//! while frames keep coming. It also tells the app how big it is on screen
-//! in physical pixels, which the call server needs to pick a layer.
-//!
-//! iced draws shader widgets only with its wgpu renderer. [`GpuSeen`] says
-//! whether one was ever drawn, so the app can tell that video has nowhere to
-//! go (the software renderer) instead of showing black.
+//! iced draws shader widgets only with its wgpu renderer. [`GpuSeen`] tells the
+//! app when video has nowhere to go (the software renderer).
 
 use std::collections::HashMap;
 use std::fmt;
@@ -26,36 +19,31 @@ use twicecat_core::api::{
     VideoFeed, VideoFrame, VideoMatrix, VideoPixelFormat, VideoRange, VideoTrackId,
 };
 
-/// The conversion and the full-screen triangle.
 pub const SHADER: &str = include_str!("video.wgsl");
 
-/// How long the widget waits for the next frame before it looks again. A
-/// frame that is already there is drawn at the next display frame.
+/// How long to wait before looking for the next frame again.
 const POLL: Duration = Duration::from_millis(6);
 /// Frames a picture stays on the GPU after it was last drawn.
 const KEEP_FRAMES: u64 = 120;
-/// A change of size smaller than this many physical pixels is not reported.
+/// A smaller change of size, in physical pixels, is not reported.
 const SIZE_SLACK: f32 = 2.0;
 
-/// Which of the places that can show a track draws it, so two copies of one
-/// track (the stage and the full-screen view) keep their own pictures.
+/// Where a track is drawn, so two copies of one (the stage and the full-screen
+/// view) keep their own pictures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Place {
-    /// A tile of the call stage.
     Tile,
-    /// The full-screen view.
     Fullscreen,
     /// The camera preview of the Video settings.
     Preview,
 }
 
-/// Whether iced ever drew a video widget: set by the first frame the wgpu
-/// renderer prepares, never by the software renderer.
+/// Set by the first frame the wgpu renderer prepares, never by the software
+/// renderer.
 #[derive(Clone, Debug, Default)]
 pub struct GpuSeen(Arc<AtomicBool>);
 
 impl GpuSeen {
-    /// The wgpu renderer drew a video widget.
     pub fn get(&self) -> bool {
         self.0.load(Ordering::Relaxed)
     }
@@ -65,20 +53,17 @@ impl GpuSeen {
     }
 }
 
-/// A feed on screen.
 pub struct Surface<Message> {
     key: u64,
     feed: VideoFeed,
     mirror: bool,
-    /// Physical pixels per logical pixel of the layout.
+    /// Physical pixels per logical pixel.
     scale: f32,
     seen: GpuSeen,
     on_size: Option<Arc<dyn Fn(Size<u32>) -> Message>>,
 }
 
 impl<Message> Surface<Message> {
-    /// A surface for `track` in `place`, drawn at `scale` physical pixels
-    /// per logical one.
     pub fn new(
         track: &VideoTrackId,
         place: Place,
@@ -99,14 +84,14 @@ impl<Message> Surface<Message> {
         }
     }
 
-    /// Flips the picture left to right (our own camera, as in a mirror).
+    /// For our own camera, as in a mirror.
     pub fn mirrored(mut self, mirror: bool) -> Self {
         self.mirror = mirror;
         self
     }
 
-    /// The message that says how big the surface is on screen, in physical
-    /// pixels, whenever that changes.
+    /// Reports the size on screen in physical pixels whenever it changes; the
+    /// call server picks a layer by it.
     pub fn on_size(mut self, message: impl Fn(Size<u32>) -> Message + 'static) -> Self {
         self.on_size = Some(Arc::new(message));
         self
@@ -122,7 +107,6 @@ impl<'a, Message: 'a> From<Surface<Message>> for Element<'a, Message> {
     }
 }
 
-/// What the widget remembers between redraws.
 #[derive(Debug, Default)]
 pub struct Memory {
     reported: Option<Size<u32>>,
@@ -174,7 +158,6 @@ impl<Message> shader::Program<Message> for Surface<Message> {
     }
 }
 
-/// Whether `now` differs from the size last reported by more than the slack.
 fn changed(reported: Option<Size<u32>>, now: Size<u32>) -> bool {
     match reported {
         None => now.width > 0 && now.height > 0,
@@ -185,7 +168,6 @@ fn changed(reported: Option<Size<u32>>, now: Size<u32>) -> bool {
     }
 }
 
-/// One frame to draw.
 pub struct Picture {
     key: u64,
     frame: Option<Arc<VideoFrame>>,
@@ -237,19 +219,15 @@ impl shader::Primitive for Picture {
     }
 }
 
-/// The planes of a frame as the textures that hold them: the width and height
-/// in texels, the bytes per texel and the row length in bytes.
+/// The texture that holds one plane, in texels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlaneShape {
-    /// Width in texels.
     pub width: u32,
-    /// Height in texels.
     pub height: u32,
-    /// Bytes in a texel.
+    /// Bytes per texel.
     pub texel: u32,
 }
 
-/// The planes `frame`'s format has.
 pub fn plane_shapes(frame: &VideoFrame) -> Vec<PlaneShape> {
     let (w, h) = (frame.width, frame.height);
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
@@ -287,7 +265,7 @@ pub fn plane_shapes(frame: &VideoFrame) -> Vec<PlaneShape> {
 }
 
 /// Whether the planes hold what their shapes need, so an upload cannot read
-/// past them. A frame that does not is not drawn.
+/// past them.
 pub fn valid(frame: &VideoFrame) -> bool {
     if frame.width == 0 || frame.height == 0 || frame.width > MAX_SIDE || frame.height > MAX_SIDE {
         return false;
@@ -301,31 +279,25 @@ pub fn valid(frame: &VideoFrame) -> bool {
         })
 }
 
-/// The largest side of a picture drawn (the GPU's own limit is at least this
-/// on every adapter wgpu supports for 2D textures).
+/// The largest side of a picture drawn: wgpu's default 2D texture limit.
 const MAX_SIDE: u32 = 8192;
 
-/// The values the shader turns YUV into RGB with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Conversion {
-    /// Subtracted from Y.
     pub y_offset: f32,
-    /// Y is multiplied by this.
     pub y_scale: f32,
-    /// U and V (centred on 0) are multiplied by this.
+    /// For U and V, centred on 0.
     pub c_scale: f32,
     /// R = y + rv * cr.
     pub rv: f32,
     /// G = y - gu * cb - gv * cr.
     pub gu: f32,
-    /// See `gu`.
     pub gv: f32,
     /// B = y + bu * cb.
     pub bu: f32,
 }
 
 impl Conversion {
-    /// The standard conversion of `matrix` and `range`.
     pub fn of(matrix: VideoMatrix, range: VideoRange) -> Self {
         let (rv, gu, gv, bu) = match matrix {
             VideoMatrix::Bt601 => (1.402, 0.344_136, 0.714_136, 1.772),
@@ -346,8 +318,7 @@ impl Conversion {
         }
     }
 
-    /// RGB (0..=1, gamma-encoded) of one Y, Cb, Cr triple in 0..=255: what the
-    /// shader computes, for the tests.
+    /// What the shader computes, for the tests: RGB in 0..=1, gamma-encoded.
     pub fn rgb(self, y: u8, cb: u8, cr: u8) -> [f32; 3] {
         let y = (f32::from(y) / 255.0 - self.y_offset) * self.y_scale;
         let cb = (f32::from(cb) / 255.0 - 0.5) * self.c_scale;
@@ -361,8 +332,8 @@ impl Conversion {
     }
 }
 
-/// How much of the widget a `width` x `height` picture covers when it keeps
-/// its shape: (1, 1) is all of it.
+/// The part of the widget the picture covers when it keeps its shape; (1, 1) is
+/// all of it.
 pub fn fit(picture: (u32, u32), widget: Size) -> (f32, f32) {
     let picture_aspect = picture.0 as f32 / picture.1.max(1) as f32;
     let widget_aspect = widget.width / widget.height.max(1.0);
@@ -376,7 +347,6 @@ pub fn fit(picture: (u32, u32), widget: Size) -> (f32, f32) {
     }
 }
 
-/// The parameters block of the shader, 48 bytes.
 fn params_bytes(
     frame: &VideoFrame,
     mirror: bool,
@@ -410,7 +380,6 @@ fn params_bytes(
 
 const PARAMS_SIZE: u64 = 48;
 
-/// One picture on the GPU: its textures, the parameters and what binds them.
 struct Tile {
     format: VideoPixelFormat,
     size: (u32, u32),
@@ -422,8 +391,7 @@ struct Tile {
     ready: bool,
 }
 
-/// The shared GPU state of every video widget: the pipeline, and the
-/// pictures of the widgets that were drawn lately.
+/// Shared by every video widget.
 pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -575,8 +543,8 @@ fn make_texture(
 }
 
 impl Gpu {
-    /// Makes the picture of `key` the frame `frame`: uploads its planes when
-    /// it is a new one, and writes the parameters for the widget's shape.
+    /// Uploads the planes of a new frame, and writes the parameters for the
+    /// widget's shape.
     fn show(
         &mut self,
         device: &wgpu::Device,

@@ -1,9 +1,5 @@
-//! The login screen, the "continue in your browser" screen, and the guard in
-//! front of the browser launcher.
-//!
-//! The OAuth URL carries `state` and a code challenge, so it is never logged
-//! or shown. Before it reaches `open`, [`check_browser_url`] re-checks it
-//! (plan Q21): `https`, or `http` only to a loopback host, and no userinfo.
+//! The login screen, the "continue in your browser" screen, and the checks in
+//! front of the browser launcher and the server field.
 
 use std::fmt;
 
@@ -19,20 +15,17 @@ use crate::ui::kit::{self, Severity};
 use crate::ui::{fonts, tokens};
 use crate::verification::elide_middle;
 
-/// The login form's fields.
 pub struct LoginForm {
-    /// Server name or URL; empty means "from the user ID".
+    /// Empty means "from the user ID".
     pub server: String,
     /// Localpart or full MXID.
     pub username: String,
-    /// The password; cleared on submit and on failure (plan Q19).
+    /// Cleared on submit and on failure.
     pub password: Password,
-    /// The user opened **Use another server**.
     pub server_open: bool,
 }
 
 impl LoginForm {
-    /// An empty form.
     pub fn new() -> Self {
         Self {
             server: String::new(),
@@ -59,13 +52,12 @@ impl fmt::Debug for LoginForm {
     }
 }
 
-/// A URL that passed [`check_browser_url`]. It is the only thing
-/// [`open_in_browser`] accepts.
+/// A URL that passed [`check_browser_url`], the only thing [`open_in_browser`]
+/// accepts.
 #[derive(Clone, PartialEq, Eq)]
 pub struct BrowserUrl(String);
 
 impl BrowserUrl {
-    /// The checked URL.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -78,16 +70,15 @@ impl fmt::Debug for BrowserUrl {
     }
 }
 
-/// Why a URL was not allowed to open. Never carries the URL.
+/// Never carries the URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UrlRefused {
     /// Not a plain ASCII `scheme://host[:port]/...` URL.
     Malformed,
-    /// The scheme is neither `https` nor `http`.
+    /// Neither `https` nor `http`.
     Scheme,
     /// The URL has a user name or password part.
     Userinfo,
-    /// `http` to a host that is not loopback.
     InsecureHost,
 }
 
@@ -102,13 +93,9 @@ impl fmt::Display for UrlRefused {
     }
 }
 
-/// Parses `url` and allows it only if it is `https`, or `http` to
-/// `127.0.0.1`, `[::1]` or `localhost`, with no userinfo.
-///
-/// The check is deliberately stricter than a browser's URL parser: the whole
-/// string must be ASCII with no whitespace, control characters or
-/// backslashes, and the host must be a plain DNS name, IPv4 address or
-/// bracketed IPv6 address.
+/// Allows `https`, or `http` to `127.0.0.1`, `[::1]` or `localhost`, with no
+/// userinfo. Stricter than a browser's URL parser on purpose: plain ASCII only,
+/// no backslashes, and a host of a plain, unambiguous form.
 pub fn check_browser_url(url: &str) -> Result<BrowserUrl, UrlRefused> {
     if !url
         .chars()
@@ -181,7 +168,7 @@ pub(crate) fn host_of(authority: &str) -> Result<&str, UrlRefused> {
     Ok(host)
 }
 
-/// A non-empty run of letters, digits and inner hyphens.
+/// Letters, digits and inner hyphens, not empty.
 fn is_dns_label(label: &str) -> bool {
     !label.is_empty()
         && !label.starts_with('-')
@@ -191,54 +178,38 @@ fn is_dns_label(label: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// Opens a checked URL in the default browser.
-///
-/// This is slow (it starts a process) and must only run inside a `Task`, never
-/// in `update`. The error is dropped on purpose: it cannot help the user and
-/// must not leak the URL.
+/// Starts a process, which is slow: run it inside a `Task`, never in `update`.
+/// The error is dropped because it could leak the URL.
 pub fn open_in_browser(url: &BrowserUrl) -> bool {
     open::that_detached(url.as_str()).is_ok()
 }
 
-/// Width of the login card.
 pub const CARD_WIDTH: f32 = 420.0;
 
-/// Widget id of the user field.
 pub const USER_ID: &str = "login-user";
-/// Widget id of the password field.
 pub const PASSWORD_ID: &str = "login-password";
-/// Widget id of the server field.
 pub const SERVER_ID: &str = "login-server";
 
-/// What the Tab key and the eye can stop at on the login card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoginStop {
-    /// The user name field.
     User,
-    /// The password field.
     Password,
-    /// **Log in**.
     LogIn,
-    /// **Sign in with browser**.
     Browser,
-    /// **Use another server**.
     Disclosure,
-    /// The server field (only while the disclosure is open).
     Server,
 }
 
 impl LoginStop {
-    /// Whether this iced's Tab key stops here. Only text inputs take focus;
-    /// buttons do not (`iced_widget-0.14.2/src/button.rs` never calls
-    /// `Operation::focusable`), so in practice Tab visits the inputs in
-    /// [`focus_order`] and the buttons are reached with the mouse.
+    /// Whether Tab stops here. Buttons do not take focus in iced 0.14, only
+    /// text inputs do.
     pub const fn is_input(self) -> bool {
         matches!(self, Self::User | Self::Password | Self::Server)
     }
 }
 
-/// The order of the card, top to bottom: the order the view builds its
-/// widgets in, and so the order Tab walks them.
+/// Top to bottom, the order the view builds its widgets in and so the order Tab
+/// walks them.
 pub fn focus_order(server_open: bool) -> Vec<LoginStop> {
     let mut order = vec![
         LoginStop::User,
@@ -253,8 +224,8 @@ pub fn focus_order(server_open: bool) -> Vec<LoginStop> {
     order
 }
 
-/// Whether a notice is about the server field: the words name the server
-/// or the network, so the field it belongs to must be in view.
+/// Whether the notice names the server or the network, so that the server field
+/// must be in view.
 pub fn notice_is_about_server(notice: &str) -> bool {
     let lower = notice.to_lowercase();
     ["server", "network", "sign-in address"]
@@ -262,81 +233,70 @@ pub fn notice_is_about_server(notice: &str) -> bool {
         .any(|word| lower.contains(word))
 }
 
-/// The server field shows when the user opened it, when it holds something,
-/// or when the notice is about it.
+/// Shown when the user opened it, when it holds something, or when the notice
+/// is about it.
 pub fn server_field_open(opened: bool, server: &str, notice: Option<&str>) -> bool {
     opened || !server.trim().is_empty() || notice.is_some_and(notice_is_about_server)
 }
 
-/// Whether Enter may send the password login: an idle form with both fields
-/// filled. (**Log in** itself stays pressable when idle, so a click on an
-/// empty form still explains what is missing.)
+/// Whether Enter may send the login. **Log in** itself stays pressable on an
+/// empty form, to explain what is missing.
 pub fn can_submit(username: &str, password: &str, busy: bool) -> bool {
     !busy && !username.trim().is_empty() && !password.is_empty()
 }
 
-/// Shown instead of a destination when the address hides its real server,
-/// and as the notice when a sign-in is refused for it.
+/// Shown instead of a destination when the address hides its real server.
 pub const HIDDEN_SERVER: &str = "This address hides its real server. Enter just the server name.";
 
-/// Shown for a server name that is honest but cannot be used as typed: a
-/// character outside letters, digits, dots and hyphens (an underscore, an
-/// accent, a second trailing dot), so it is not mistaken for a trick.
+/// For a server name that is honest but cannot be used as typed (an underscore,
+/// an accent), so it is not mistaken for a trick.
 pub const UNSUPPORTED_SERVER: &str =
     "Use letters, digits, dots and hyphens only; write international names in punycode.";
 
-/// Shown for `http://` to anywhere but this computer: the core refuses it
-/// too, but only after the password has left the form.
+/// For `http://` to anywhere but this computer. The core refuses it too, but
+/// only after the password has left the form.
 pub const INSECURE_SERVER: &str =
     "Plain http:// is only allowed for localhost. Use https:// or just the server name.";
 
-/// How many characters of `scheme://host[:port]` the echo shows before it
-/// cuts the middle out.
+/// Most characters of `scheme://host[:port]` the echo shows before it cuts the
+/// middle out.
 const ECHO_BUDGET: usize = 120;
 
 /// What the Server field holds, judged the way the core reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerInput {
-    /// Nothing (or blanks): the server comes from the user ID.
+    /// The server comes from the user ID.
     Empty,
-    /// An address whose real host could be hidden (a userinfo part, a
-    /// backslash, a percent sign, blanks, an odd scheme form or an odd
-    /// number or port): it is not echoed and no sign-in is sent for it.
+    /// The real host could be hidden (userinfo, a backslash, a percent sign, an
+    /// odd number or port): never echoed, and no sign-in is sent.
     Hidden,
-    /// A name with no trick in it that still is not a plain host name:
-    /// a character other than letters, digits, dots and hyphens (an
-    /// underscore, an accent, an empty label). Refused, with
+    /// No trick, but not a plain host name either: refused with
     /// [`UNSUPPORTED_SERVER`].
     Unsupported,
-    /// `http://` to a host that is not this computer (the core's policy).
-    /// Refused, with [`INSECURE_SERVER`].
+    /// `http://` to a host that is not this computer: refused with
+    /// [`INSECURE_SERVER`].
     Insecure,
-    /// The place that will be contacted: `scheme://host[:port]` for an
-    /// `http(s)` URL, the bare authority for a server name. Not yet cleaned
-    /// for display.
+    /// `scheme://host[:port]` for a URL, the bare authority for a server name.
+    /// Not yet cleaned for display.
     Target(String),
 }
 
-/// How an authority reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Authority {
-    /// An ASCII host of letters, digits, dots and dashes (no empty label), an
-    /// `[ipv6]` literal, or a dotted quad in plain decimal, then an optional
-    /// `:port` of digits: contacted as shown.
+    /// A DNS name, a decimal IPv4 address or an `[ipv6]` literal, with an
+    /// optional port: contacted as shown.
     Plain,
-    /// Something that could hide the real host (a userinfo part, a percent
-    /// sign, a backslash, `0x7f.1`, a bad port or bracket): never echoed.
+    /// Could hide the real host (`user@`, `%`, `\`, `0x7f.1`, a bad port):
+    /// never echoed.
     Hides,
-    /// A host with a character outside letters, digits, dots and hyphens, or
-    /// an empty label, and nothing that looks like a trick.
+    /// A character no host name has, or an empty label, but nothing that looks
+    /// like a trick.
     Unsupported,
 }
 
-/// Reads an authority. The URL parser the SDK falls back to percent-decodes
-/// and IDNA-maps the host, reads `0x7f.1` as an address and treats many
-/// look-alike characters as separators, so only [`Authority::Plain`] is
-/// contacted. A characters-only failure (an underscore, an accent) is
-/// [`Authority::Unsupported`], not a trick.
+/// The SDK's URL parser percent-decodes and IDNA-maps the host, reads `0x7f.1`
+/// as an address and takes look-alike characters as separators, so only
+/// [`Authority::Plain`] is contacted.
 fn read_authority(authority: &str) -> Authority {
     if authority.contains(['@', '\\', '%']) {
         return Authority::Hides;
@@ -381,8 +341,8 @@ fn read_authority(authority: &str) -> Authority {
     {
         return Authority::Unsupported;
     }
-    // A last label starting with a digit makes the parser read an IPv4
-    // address (`127.1`, `0x7f.1`, `2130706433`): only a plain quad is kept.
+    // The parser reads a last label that starts with a digit as an IPv4 address
+    // (`127.1`, `0x7f.1`, `2130706433`): only a plain quad is kept.
     let numeric_last = host
         .rsplit('.')
         .next()
@@ -405,9 +365,8 @@ fn read_authority(authority: &str) -> Authority {
     Authority::Plain
 }
 
-/// Whether a host that [`read_authority`] found plain is this computer, as
-/// the core's transport policy reads it: `localhost`, a loopback IPv4
-/// address or `[::1]`-like loopback IPv6.
+/// Whether a plain authority is this computer, as the core's transport policy
+/// reads it.
 fn is_loopback_host(authority: &str) -> bool {
     if let Some(inner) = authority.strip_prefix('[') {
         let v6 = inner.split_once(']').map_or(inner, |(v6, _)| v6);
@@ -422,8 +381,7 @@ fn is_loopback_host(authority: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Characters that draw nothing or reorder what is drawn (zero-width and
-/// bidirectional marks, variation selectors, tag characters): a trick, not an
+/// Characters that draw nothing or reorder what is drawn: a trick, not an
 /// international name.
 fn is_invisible(c: char) -> bool {
     matches!(
@@ -446,8 +404,8 @@ fn is_invisible(c: char) -> bool {
     )
 }
 
-/// Where the authority of an already trimmed `s` is, and its scheme. `Err`
-/// is the refusal for a form that cannot be read at all.
+/// The authority of an already trimmed `s`, and its scheme. `Err` is the
+/// refusal for a form that cannot be read at all.
 fn locate_authority(
     s: &str,
 ) -> Result<(Option<&'static str>, std::ops::Range<usize>), ServerInput> {
@@ -460,7 +418,7 @@ fn locate_authority(
     let scheme = ["https", "http"]
         .into_iter()
         .find(|name| lower.strip_prefix(name).is_some_and(|r| r.starts_with(':')));
-    // Any other `scheme://` is not a server the core takes.
+    // The core takes no other scheme.
     if scheme.is_none()
         && lower
             .split(['/', '?', '#'])
@@ -485,8 +443,8 @@ fn locate_authority(
     Ok((scheme, start..end))
 }
 
-/// The host of `authority` without exactly one trailing dot (`matrix.org.`
-/// is the same name as `matrix.org`); `matrix.org..` keeps one and fails.
+/// Takes off one trailing dot only: `matrix.org.` is `matrix.org`, but
+/// `matrix.org..` keeps one and fails.
 fn without_one_trailing_dot(authority: &str) -> String {
     match authority.rsplit_once(':') {
         Some((host, port)) if !authority.ends_with(']') && !port.contains(']') => {
@@ -496,17 +454,12 @@ fn without_one_trailing_dot(authority: &str) -> String {
     }
 }
 
-/// Reads the Server field. The core takes a bare server name or an `http(s)`
-/// URL (the URL parser also accepts `https:host` and backslashes, and drops
-/// tabs and newlines). The authority is the text up to the first `/`, `?` or
-/// `#`; a `@` there starts a userinfo part that can be any length and moves
-/// the real host to the end, so any `@` or `\\` in the authority, any
-/// blank or control character, and an `http(s):` not followed by exactly
-/// `//` is [`ServerInput::Hidden`]; so is a percent sign. A host with another
-/// odd character (an underscore, an accent) is [`ServerInput::Unsupported`]
-/// and `http://` to a host that is not this computer is
-/// [`ServerInput::Insecure`]. One trailing dot is taken off the host first.
-/// This is a conservative guard in the app; the core is unchanged.
+/// Reads the Server field: a bare server name or an `http(s)` URL.
+///
+/// The authority ends at the first `/`, `?` or `#`. A `@` in it starts a
+/// userinfo part that moves the real host to the end, and the URL parser also
+/// accepts `https:host` and backslashes and drops tabs, so all of those are
+/// [`ServerInput::Hidden`].
 pub fn classify_server(raw: &str) -> ServerInput {
     let s = raw.trim();
     if s.is_empty() {
@@ -531,10 +484,8 @@ pub fn classify_server(raw: &str) -> ServerInput {
     })
 }
 
-/// The server to send to the core: the trimmed field with exactly one
-/// trailing dot taken off the host, as [`classify_server`] read it. Anything
-/// else of what was typed (a path, a port) is left as it was. `None` for an
-/// empty field.
+/// The trimmed field with one trailing dot taken off the host, the rest as
+/// typed. `None` for an empty field.
 pub fn server_to_send(raw: &str) -> Option<String> {
     let s = raw.trim();
     if s.is_empty() {
@@ -551,8 +502,8 @@ pub fn server_to_send(raw: &str) -> Option<String> {
     ))
 }
 
-/// The notice for an input that [`classify_server`] refused, or `None` when
-/// it can be used.
+/// The notice for an input [`classify_server`] refused, `None` when it can be
+/// used.
 pub fn server_refusal(raw: &str) -> Option<&'static str> {
     match classify_server(raw) {
         ServerInput::Hidden => Some(HIDDEN_SERVER),
@@ -562,16 +513,14 @@ pub fn server_refusal(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// Whether the Server field must stay in view: it holds text, or the notice
-/// is about the server. The disclosure button is then off.
+/// Whether the Server field must stay in view, which switches its disclosure
+/// button off.
 pub fn server_held(server: &str, notice: Option<&str>) -> bool {
     !server.trim().is_empty() || notice.is_some_and(notice_is_about_server)
 }
 
-/// The line under the server field: where the sign-in will go, cleaned and
-/// cut in the middle (never at the end, which holds the real host) when too
-/// long; the [`HIDDEN_SERVER`] words for an address that hides its server; or
-/// what an empty field means.
+/// The line under the server field: where the sign-in will go. A long host is
+/// cut in the middle, since its end names the real server.
 pub fn server_echo(server: &str) -> String {
     match classify_server(server) {
         ServerInput::Empty => "Leave it empty to use the server of your user ID.".to_owned(),
@@ -587,7 +536,6 @@ pub fn server_echo(server: &str) -> String {
     }
 }
 
-/// A full-width button; the label is centred and never wraps.
 fn wide_button<'a>(
     label: &'a str,
     on_press: Option<Message>,
@@ -606,8 +554,8 @@ fn wide_button<'a>(
     .into()
 }
 
-/// `content` in a [`kit::card`] of at most [`CARD_WIDTH`], in the middle of
-/// the window.
+/// `content` in a [`kit::card`] of at most [`CARD_WIDTH`], in the middle of the
+/// window.
 pub fn centered_card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(container(kit::card(content.into())).max_width(CARD_WIDTH))
         .padding(tokens::L)
@@ -616,7 +564,6 @@ pub fn centered_card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a
         .into()
 }
 
-/// The login card.
 pub fn view(app: &App) -> Element<'_, Message> {
     let form = &app.login;
     let busy = app.login_in_flight;
@@ -653,7 +600,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         ))
         .push(kit::field(
             "Password",
-            // Secure: the dots are drawn, the text is never shown or copied.
+            // Never shown and never copied.
             text_input("Password", form.password.expose())
                 .style(kit::text_input_style)
                 .id(PASSWORD_ID)
@@ -699,8 +646,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .on_press_maybe((!busy && !held).then_some(Message::ToggleServerField))
             .style(kit::ghost_style),
         );
-    // One slot at the end, filled or empty, so the widgets above keep their
-    // place in the tree when the field comes and goes.
     body = body.push(if open {
         Element::from(
             column![
@@ -713,10 +658,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
                         .on_submit_maybe(enter)
                         .padding(tokens::S)
                 ),
-                // Where the sign-in will go (the field itself scrolls and
-                // would hide the end). A long host is cut in the middle so
-                // its last label shows; an address with userinfo is not
-                // shown as a destination at all and cannot be sent.
+                // The field scrolls and would hide the end of the address, so
+                // where the sign-in goes is written out here.
                 if let Some(refusal) = refusal {
                     kit::banner(Severity::Danger, refusal)
                 } else {
@@ -737,8 +680,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     centered_card(card.spacing(tokens::L).width(Fill))
 }
 
-/// "Continue in your browser", with **Cancel**, and **Copy link** when the
-/// browser could not be started. The URL itself is never shown.
+/// **Copy link** is there only when the browser could not be started. The URL
+/// itself is never shown.
 pub fn waiting_view(app: &App) -> Element<'_, Message> {
     let status = match app.browser_opened {
         None => "Opening your browser\u{2026}",

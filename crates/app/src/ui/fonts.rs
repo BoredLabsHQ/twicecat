@@ -1,42 +1,30 @@
 //! The bundled typeface: Inter 4.1 (SIL OFL 1.1, see `THIRD-PARTY-NOTICES.md`).
-//!
-//! Four static faces are embedded. Text uses the family through [`BODY`] and
-//! its weight and style variants; monospace stays the system's face. Glyphs
-//! Inter lacks (emoji, CJK) fall back to system fonts.
+//! Glyphs Inter lacks (emoji, CJK) fall back to system fonts.
 
 use iced::Font;
 use iced::font::{Style, Weight};
 
-/// Inter Regular.
 pub const REGULAR: &[u8] = include_bytes!("../../assets/fonts/inter/Inter-Regular.ttf");
-/// Inter Italic.
 pub const ITALIC: &[u8] = include_bytes!("../../assets/fonts/inter/Inter-Italic.ttf");
-/// Inter SemiBold.
 pub const SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/inter/Inter-SemiBold.ttf");
-/// Inter Bold.
 pub const BOLD: &[u8] = include_bytes!("../../assets/fonts/inter/Inter-Bold.ttf");
 
-/// Every bundled face; `main` loads exactly these.
+/// `main` loads exactly these.
 pub const ALL: [&[u8]; 4] = [REGULAR, ITALIC, SEMIBOLD, BOLD];
 
-/// The body font: Inter, regular weight.
 pub const BODY: Font = Font::with_name("Inter");
-/// Inter SemiBold.
 pub const BODY_SEMIBOLD: Font = Font {
     weight: Weight::Semibold,
     ..BODY
 };
-/// Inter Bold.
 pub const BODY_BOLD: Font = Font {
     weight: Weight::Bold,
     ..BODY
 };
-/// Inter Italic.
 pub const BODY_ITALIC: Font = Font {
     style: Style::Italic,
     ..BODY
 };
-/// The system monospace font.
 pub const MONO: Font = Font::MONOSPACE;
 
 #[cfg(test)]

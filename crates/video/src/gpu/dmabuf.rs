@@ -1,18 +1,12 @@
-//! DMA-BUF import (plan Task 4): a PipeWire screen-capture buffer becomes
-//! a Vulkan image the converter samples, without a copy
-//! (`VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier`).
-//! Single-plane BGRA/RGBA layouts for now (what PipeWire screen casts
-//! offer); modifiers with auxiliary planes and YUV DMA-BUFs come back as
-//! [`GpuError::NotSupported`]. Waiting for the producer's implicit fence
-//! is Task 8's (the capture side).
+//! DMA-BUF import: a PipeWire screen-capture buffer becomes a Vulkan image the
+//! converter samples, without a copy (`VK_EXT_external_memory_dma_buf`,
+//! `VK_EXT_image_drm_format_modifier`). Only single-plane BGRA/RGBA layouts, which
+//! screen casts offer; the rest is [`GpuError::NotSupported`]. The capturer waits
+//! for the producer's implicit fence first.
 //!
-//! DRM fourcc and modifier values from `/usr/include/drm/drm_fourcc.h`
-//! (lines 193-199 and 544).
-//!
-//! `unsafe`: Vulkan FFI, as in `device.rs`, plus handing a file
-//! descriptor to the driver: the descriptor is a fresh duplicate, and the
-//! driver owns it only once the import succeeded (it is closed by us
-//! otherwise).
+//! `unsafe`: Vulkan FFI, as in `device.rs`, plus handing the driver a file
+//! descriptor: a fresh duplicate, which the driver owns only once the import
+//! succeeded (we close it otherwise).
 
 use std::{os::fd::IntoRawFd, sync::Arc};
 
@@ -28,7 +22,7 @@ const fn fourcc(a: u8, b: u8, c: u8, d: u8) -> u32 {
     (a as u32) | ((b as u32) << 8) | ((c as u32) << 16) | ((d as u32) << 24)
 }
 
-/// `DRM_FORMAT_XRGB8888`: B, G, R, x in memory.
+/// `DRM_FORMAT_XRGB8888` (`drm_fourcc.h`): B, G, R, x in memory.
 pub const XRGB8888: u32 = fourcc(b'X', b'R', b'2', b'4');
 /// `DRM_FORMAT_ARGB8888`: B, G, R, A in memory.
 pub const ARGB8888: u32 = fourcc(b'A', b'R', b'2', b'4');
@@ -40,7 +34,6 @@ pub const ABGR8888: u32 = fourcc(b'A', b'B', b'2', b'4');
 #[cfg(feature = "hw-video")]
 const MOD_LINEAR: u64 = 0;
 
-/// The Vulkan format for a DRM fourcc we import.
 fn format_of(fourcc: u32) -> Option<vk::Format> {
     match fourcc {
         XRGB8888 | ARGB8888 => Some(vk::Format::B8G8R8A8_UNORM),
@@ -49,9 +42,8 @@ fn format_of(fourcc: u32) -> Option<vk::Format> {
     }
 }
 
-/// Imports `frame` as a sampled image (one view, in the frame's format).
-/// It is left in `GENERAL`, owned by the foreign (or external) queue
-/// family; the converter acquires it.
+/// The image has one view and is left in `GENERAL`, owned by the foreign (or
+/// external) queue family; the converter acquires it.
 pub(super) fn import(shared: &Arc<Shared>, frame: &DmaBufFrame) -> Result<Image, GpuError> {
     let dma = shared
         .dma_buf
@@ -119,10 +111,8 @@ pub(super) fn import(shared: &Arc<Shared>, frame: &DmaBufFrame) -> Result<Image,
     }
 }
 
-/// The DRM format modifiers of `fourcc` this device can import as a
-/// sampled single-plane image, in the driver's order; empty for a fourcc we
-/// do not import or a device without DMA-BUF import. What a PipeWire
-/// stream offers its producer (plan Task 8).
+/// The DRM format modifiers of `fourcc` this device imports as a sampled
+/// single-plane image, in the driver's order; empty when it imports none.
 pub(super) fn importable_modifiers(shared: &Shared, fourcc: u32) -> Vec<u64> {
     if shared.dma_buf.is_none() {
         return Vec::new();
@@ -255,12 +245,8 @@ fn bind_imported(
     Ok(memory)
 }
 
-/// Test helper: a linear BGRA DMA-BUF on `device` holding `frame`, as a
-/// capturer would hand it over (exported from Vulkan memory).
-///
-/// # Errors
-/// [`GpuError::NotSupported`] when the device cannot export linear BGRA
-/// DMA-BUFs.
+/// Test helper: a linear BGRA DMA-BUF holding `frame`, as a capturer would hand it
+/// over.
 #[cfg(feature = "hw-video")]
 pub fn export_for_test(
     device: &super::GpuDevice,

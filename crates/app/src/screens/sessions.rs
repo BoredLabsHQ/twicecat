@@ -1,17 +1,7 @@
-//! The Sessions screen, its password prompt and the logout warning (plan Q13,
-//! Task 13; restyled in UI/UX rework Task 14).
-//!
-//! The screen is a modal above the main view (see
-//! [`crate::screens::main_view::view`]); the prompt and the warning are
-//! modals over it. Views only read the app state: every change goes through
-//! `App::update`.
-//!
-//! Session names and IDs come from the server and are untrusted: they pass
-//! through [`crate::sessions`] (cleaned, capped) and are drawn with a break
-//! inside a word when it has none, so no end of an ID is cut off. Every
-//! sign-out keeps its confirmation: the button that asks is a different
-//! button, in a different place, from the one that confirms, and the
-//! destructive buttons sit apart from the others.
+//! The Sessions screen, its password prompt and the logout warning. Names and
+//! IDs come from the server: they are cleaned and capped by
+//! [`crate::sessions`]. The button that confirms a sign-out is always in
+//! another place than the one that asked.
 
 use chrono::Local;
 use iced::widget::text::Wrapping;
@@ -35,32 +25,26 @@ use crate::ui::kit::{
 };
 use crate::ui::tokens;
 
-/// Width of the Sessions card.
 pub const CARD_WIDTH: f32 = 760.0;
-/// Height of the Sessions card, with its padding.
+/// With the card's padding.
 const CARD_HEIGHT: f32 = 620.0;
-/// The least height of the card's content, in a small window.
 const MIN_CARD_HEIGHT: f32 = 240.0;
 /// The padding `kit::modal` puts around the card's content.
 const CARD_PADDING: f32 = 20.0;
-/// Width of the password prompt and the logout warning.
 const PROMPT_WIDTH: f32 = 520.0;
-/// How text wraps here: a break inside a word when it has none, so the end of
-/// a long name or ID is never cut off.
+/// Breaks inside a word that has no other break, so no end of a name or ID is
+/// cut off.
 const WRAP: Wrapping = Wrapping::WordOrGlyph;
 
-/// What the sign-out prompt says.
 pub const REAUTH_TEXT: &str =
     "Your homeserver needs your account password to sign out these sessions.";
 
-/// What the prompt says after a rejected password.
 pub const WRONG_PASSWORD: &str = "Wrong password";
 
 fn msg(message: SessionsMessage) -> Message {
     Message::Sessions(message)
 }
 
-/// Text that wraps on this screen's rules.
 fn words<'a>(label: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(label).wrapping(WRAP)
 }
@@ -69,8 +53,7 @@ fn caption<'a>(label: impl text::IntoFragment<'a>) -> text::Text<'a> {
     words(label).size(tokens::CAPTION).style(muted)
 }
 
-/// The layer for the Sessions screen, the password prompt and the logout
-/// warning, when any is open.
+/// The prompt and the warning are drawn over the Sessions screen.
 pub fn layer(app: &App) -> Option<Element<'_, Message>> {
     let model = &app.sessions;
     let mut layers: Vec<Element<'_, Message>> = Vec::new();
@@ -90,7 +73,6 @@ pub fn layer(app: &App) -> Option<Element<'_, Message>> {
     }
 }
 
-/// The card, 620 high or as high as the window leaves room for.
 fn page(app: &App, window_height: f32) -> Element<'_, Message> {
     let model = &app.sessions;
     let now = u64::try_from(Local::now().timestamp_millis()).unwrap_or(0);
@@ -104,8 +86,7 @@ fn page(app: &App, window_height: f32) -> Element<'_, Message> {
     ]
     .spacing(tokens::M)
     .align_y(iced::Center);
-    // The bars under the header: a column that is always there and holds
-    // what there is to say (the last failure, an approval, the recovery).
+    // Always there, so the list below keeps its place.
     let mut bars = Column::new().spacing(tokens::S);
     if let Some(notice) = &model.notice {
         bars = bars.push(banner_with(
@@ -136,8 +117,7 @@ fn page(app: &App, window_height: f32) -> Element<'_, Message> {
             for device in devices {
                 rows = rows.push(device_row(model, device, now));
             }
-            // The scrollbar takes room of its own, so a button at the
-            // right edge of a row is never under it.
+            // The scrollbar takes room of its own, so it never covers a button.
             scrollable(rows)
                 .spacing(tokens::S)
                 .width(Fill)
@@ -145,8 +125,8 @@ fn page(app: &App, window_height: f32) -> Element<'_, Message> {
                 .into()
         }
     };
-    // Under the list, apart from the header's buttons: signing out of
-    // everything else. A column that is always there.
+    // Always there; signing out of everything else is kept apart from the
+    // header's buttons.
     let mut footer = Column::new().spacing(tokens::S);
     if model.other_devices().is_some_and(|n| n > 0) {
         footer = footer.push(sign_out_all(model));
@@ -157,9 +137,7 @@ fn page(app: &App, window_height: f32) -> Element<'_, Message> {
     modal(container(content).height(Length::Fixed(height)), CARD_WIDTH)
 }
 
-/// The Recovery line (plan Task 15): its words and colour say where recovery
-/// stands, and its button, on a row of its own, is off while the core is busy
-/// with a security action.
+/// The button is off while the core is busy with a security action.
 fn recovery_bar(security: &SecurityModel) -> Option<Element<'static, Message>> {
     let (label, action) = recovery_line(security.status.recovery)?;
     let severity = match security.status.recovery {
@@ -208,9 +186,8 @@ fn sign_out_all(model: &SessionsModel) -> Element<'_, Message> {
     row![danger_button("Sign out of all other sessions", press)].into()
 }
 
-/// The question as a warning, then Cancel at the left and the sign-out far
-/// from it at the right, on a row below the words: the button that asked was
-/// somewhere else, so a second click on it cannot confirm.
+/// The sign-out is far from Cancel and not where the button that asked was, so
+/// a second click cannot confirm.
 fn confirm(question: &'static str, label: &'static str) -> Element<'static, Message> {
     column![
         banner(Severity::Warning, question),
@@ -226,7 +203,6 @@ fn confirm(question: &'static str, label: &'static str) -> Element<'static, Mess
     .into()
 }
 
-/// The trust of a session, in words and in the colour of its severity.
 pub fn trust_severity(trust: DeviceTrust) -> Severity {
     match trust {
         DeviceTrust::Verified => Severity::Success,
@@ -290,7 +266,6 @@ fn device_row<'a>(
             Some(msg(SessionsMessage::RenameStart(id.clone()))),
         ));
         if !device.current {
-            // At the far end, apart from the others by at least the row's gap.
             actions = actions.push(space().width(Fill)).push(danger_button(
                 "Sign out",
                 model
@@ -314,7 +289,6 @@ fn reauth_card(model: &SessionsModel) -> Element<'_, Message> {
     };
     let submit = (!prompt.waiting && !prompt.password.expose().is_empty())
         .then_some(msg(SessionsMessage::ReauthSubmitted));
-    // The wrong-password line has a slot of its own that is always there.
     let mut failed = Column::new();
     if prompt.failed {
         failed = failed.push(banner(Severity::Danger, WRONG_PASSWORD));
@@ -358,8 +332,7 @@ fn logout_card<'a>() -> Element<'a, Message> {
     let body = column![
         words("Sign out?").size(tokens::HEADLINE),
         banner(Severity::Warning, LOGOUT_WARNING),
-        // The way out of the danger first and alone; the sign-out is at the
-        // far end of the row below, away from it.
+        // The way out of the danger comes first, away from the sign-out.
         primary_button(
             "Set up recovery",
             Some(msg(SessionsMessage::LogoutSetupRecovery))

@@ -1,8 +1,5 @@
-//! Applying the core's room-list diffs to the app state, and the pure
-//! functions behind the room list pane.
-//!
-//! Lists are plain `Vec`s changed in place, diff by diff (plan Q5). They are
-//! rebuilt only on `Reset` or `Clear`.
+//! Applying the core's room-list diffs, and the pure functions behind the room
+//! list pane.
 
 use std::ops::Range;
 
@@ -15,17 +12,13 @@ use crate::state::App;
 use crate::text_safety::{MAX_NAME_CHARS, name_or_placeholder, one_line_capped};
 use crate::ui::tokens::Density;
 
-/// Height of one room row in the expanded list, in logical pixels (plan Q12):
-/// 64 when comfortable, 44 when compact.
 pub const fn row_height(density: Density) -> f32 {
     density.room_row_height()
 }
 
-/// Height of one row of the rail, whatever the density.
+/// The same in both densities.
 pub const RAIL_ROW_HEIGHT: f32 = 56.0;
 
-/// Height of one row of the room list as shown: the density's, or the
-/// rail's fixed one. The windowing helpers take this.
 pub const fn list_row_height(density: Density, list: RoomListChoice) -> f32 {
     match list {
         RoomListChoice::Expanded => row_height(density),
@@ -33,24 +26,18 @@ pub const fn list_row_height(density: Density, list: RoomListChoice) -> f32 {
     }
 }
 
-/// Rows built above and below the visible ones.
 pub const OVERSCAN_ROWS: usize = 10;
 
-/// Rows from the end of the loaded list at which the next page is requested
-/// (plan Q8).
+/// Rows from the end of the loaded list at which the next page is requested.
 pub const LOAD_MORE_MARGIN: usize = 50;
 
-/// Height assumed for the list until the scrollable reports its real one.
+/// Used until the scrollable reports its real height.
 pub const DEFAULT_VIEWPORT_HEIGHT: f32 = 800.0;
 
-/// How many characters of a preview body a row shows.
 pub const PREVIEW_BODY_CHARS: usize = 120;
 
-/// How many characters of a preview sender name a row shows.
 pub const MAX_PREVIEW_NAME_CHARS: usize = 64;
 
-/// Applies `diffs` to `rooms` in order.
-///
 /// A diff whose index is out of range is ignored (see [`ListDiff::apply`]).
 pub fn apply_room_diffs(rooms: &mut Vec<RoomSummary>, diffs: &[ListDiff<RoomSummary>]) {
     for diff in diffs {
@@ -58,17 +45,13 @@ pub fn apply_room_diffs(rooms: &mut Vec<RoomSummary>, diffs: &[ListDiff<RoomSumm
     }
 }
 
-/// Whether `rooms` still holds the room `id`.
 pub fn contains(rooms: &[RoomSummary], id: &RoomId) -> bool {
     rooms.iter().any(|room| room.id == *id)
 }
 
-/// A scroll offset and a viewport height made safe for the windowing
-/// arithmetic of a list `total_h` tall: NaN and negative inputs count as zero,
-/// an infinite viewport as zero, and a stale offset (the list shrank under it)
-/// is clamped to the last page. Shared by the flat list ([`visible_range`])
-/// and the sectioned one (`sections::visible_lines`). Returns
-/// `(offset, viewport)`.
+/// Makes a scroll offset and a viewport height safe for windowing: NaN,
+/// negative values and an infinite viewport count as zero, and a stale offset
+/// (the list shrank under it) is clamped to the last page.
 pub(crate) fn clamp_window(offset_y: f32, viewport_h: f32, total_h: f32) -> (f32, f32) {
     let viewport = if viewport_h.is_finite() {
         viewport_h.max(0.0)
@@ -84,11 +67,7 @@ pub(crate) fn clamp_window(offset_y: f32, viewport_h: f32, total_h: f32) -> (f32
     (offset, viewport)
 }
 
-/// The rows to build for a scrollable showing `viewport_h` pixels at
-/// `offset_y`, with `overscan` extra rows on each side, clamped to `len`.
-///
-/// A stale offset (the list shrank under it) is clamped to the last page, and
-/// NaN or negative inputs are treated as zero, so the result never leaves
+/// The rows in the viewport plus `overscan` on each side, always inside
 /// `0..len`.
 ///
 /// ```
@@ -115,28 +94,22 @@ pub fn visible_range(
     start..end
 }
 
-/// Heights of the spacers above and below the built rows, so the scrollable's
-/// content stays `len * row_h` tall.
+/// Keeps the scrollable's content `len * row_h` tall.
 pub fn spacer_heights(range: &Range<usize>, len: usize, row_h: f32) -> (f32, f32) {
     let top = range.start as f32 * row_h;
     let bottom = len.saturating_sub(range.end) as f32 * row_h;
     (top, bottom)
 }
 
-/// The badge on a room row (plan Q9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Badge {
-    /// Nothing unread.
     None,
-    /// Unread highlights (mentions): the count.
     Highlight(u64),
-    /// Unread notifications: the count.
     Count(u64),
     /// Unread messages that do not notify, or marked as unread.
     Dot,
 }
 
-/// The badge for `room`: highlights, else notifications, else a dot.
 pub fn badge_for(room: &RoomSummary) -> Badge {
     if room.highlights > 0 {
         Badge::Highlight(room.highlights)
@@ -149,29 +122,20 @@ pub fn badge_for(room: &RoomSummary) -> Badge {
     }
 }
 
-/// Whether a channel row draws the small speaker at the corner of its
-/// avatar: a voice (call) room does. Every row has the room's avatar (or its
-/// first letter), a direct message included, and no other mark.
+/// Whether the avatar carries the small speaker mark.
 pub fn voice_badge(room: &RoomSummary) -> bool {
     room.is_call_room
 }
 
-/// How a channel row's name is drawn (plan C2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Emphasis {
-    /// Unread: semibold, in the text colour, with the pill at the edge.
     Unread,
-    /// Read: in the muted colour.
     Read,
-    /// In Mute mode: dimmed, as Discord does, even when unread.
+    /// In Mute mode, even when unread.
     Muted,
 }
 
-/// The emphasis of `room`'s name, given the notification `mode` the app knows.
-///
-/// A room in Mute mode is [`Emphasis::Muted`] whatever is unread (Discord dims
-/// a muted channel). Otherwise unread messages, notifications, highlights or
-/// a mark make it [`Emphasis::Unread`]. This is not the sort's class: the sort
+/// A muted room is [`Emphasis::Muted`] whatever is unread. The sort differs: it
 /// follows [`badge_for`], where a muted room with unread messages is unread.
 ///
 /// ```
@@ -198,13 +162,12 @@ pub fn channel_emphasis(room: &RoomSummary, mode: Option<RoomNotificationModeVie
     }
 }
 
-/// How the rooms are ordered where the user has not ordered them: the
-/// settings' sort and "Unreads first" (plan L2).
+/// For rooms the user has not ordered.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Sorting {
     /// Activity (the SDK's order) or A to Z.
     pub by: RoomSortChoice,
-    /// Highlights, notifications and unread rooms before the rest.
+    /// Highlights, then notifications, then unread rooms, before the rest.
     pub unread_first: bool,
 }
 
@@ -215,14 +178,9 @@ impl Sorting {
     }
 }
 
-/// The order to show `rooms` in, as indices into `rooms` (plan L2, L3).
-///
-/// A stable sort on, in turn: with `low_last`, whether the room is tagged low
-/// priority; with `unread_first`, its [`badge_for`] class (highlight,
-/// notification, unread or marked, none); and with [`RoomSortChoice::Name`],
-/// its cleaned name ([`row_name`]) in lower case, then its ID. Everything else
-/// keeps the order it came in, so [`RoomSortChoice::Activity`] with no flag is
-/// the identity.
+/// The order to show `rooms` in, as indices: a stable sort by low priority
+/// (with `low_last`), then [`badge_for`] class (with `unread_first`), then
+/// lower-case name and ID (with [`RoomSortChoice::Name`]).
 ///
 /// ```
 /// use twicecat_app::room_list::order;
@@ -246,7 +204,6 @@ pub fn order<R: std::borrow::Borrow<RoomSummary>>(
     if sort == RoomSortChoice::Activity && !unread_first && !low_last {
         return out;
     }
-    // The lower-cased names are built once, not on every comparison.
     let names: Vec<String> = if sort == RoomSortChoice::Name {
         rooms
             .iter()
@@ -261,7 +218,6 @@ pub fn order<R: std::borrow::Borrow<RoomSummary>>(
         Badge::Dot => 2,
         Badge::None => 3,
     };
-    // `sort_by` is stable: rooms that tie keep the order they came in.
     out.sort_by(|&a, &b| {
         let (ra, rb) = (rooms[a].borrow(), rooms[b].borrow());
         let mut cmp = Ordering::Equal;
@@ -281,12 +237,10 @@ pub fn order<R: std::borrow::Borrow<RoomSummary>>(
     out
 }
 
-/// A sort as an entry of the Sort card's list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SortOption(pub RoomSortChoice);
 
 impl SortOption {
-    /// Both sorts, in menu order.
     pub const ALL: [Self; 2] = [Self(RoomSortChoice::Activity), Self(RoomSortChoice::Name)];
 }
 
@@ -300,10 +254,8 @@ impl std::fmt::Display for SortOption {
 }
 
 impl App {
-    /// The order the flat list is shown in, as indices into `self.rooms`:
-    /// the settings' sort, "Unreads first", and with the All chip the rooms
-    /// tagged low priority last (plan L2, L3). `None` while that is the
-    /// list's own order.
+    /// Indices into `self.rooms`, or `None` while the list's own order is
+    /// right. The All chip puts low priority last.
     pub fn flat_order(&self) -> Option<Vec<usize>> {
         let sorting = self.sorting();
         let low_last = self.query.tab == RoomListTab::All;
@@ -319,31 +271,24 @@ impl App {
         ))
     }
 
-    /// Whether the flat list needs every room loaded to be in order: with a
-    /// sort other than the default, a room on a later page could belong at
-    /// the top.
+    /// With a sort, a room on a later page could belong at the top.
     pub(crate) fn flat_loads_all(&self) -> bool {
         !self.sorting().is_default()
     }
 }
 
-/// Whether the next page of rooms should be requested: the last built row is
-/// within [`LOAD_MORE_MARGIN`] rows of the end and the server has more rooms
-/// than are loaded (plan Q8).
+/// Within [`LOAD_MORE_MARGIN`] rows of the end, with more rooms on the server.
 pub fn should_load_more(visible_end: usize, len: usize, total: Option<u32>) -> bool {
     let more_on_server =
         total.is_some_and(|total| usize::try_from(total).unwrap_or(usize::MAX) > len);
     more_on_server && visible_end.saturating_add(LOAD_MORE_MARGIN) >= len
 }
 
-/// A room name for a row: one line, capped, with a placeholder when blank.
 pub fn row_name(name: &str) -> String {
     name_or_placeholder(name, MAX_NAME_CHARS)
 }
 
-/// The one-line preview of a room's last message: `sender: body`, with the
-/// sender shown as "You" for own messages. Both parts are sanitised and
-/// capped; `None` when there is no message.
+/// `sender: body`, both sanitised and capped.
 pub fn preview_line(room: &RoomSummary) -> Option<String> {
     let message = room.last_message.as_ref()?;
     let sender = if message.is_own {
@@ -357,7 +302,6 @@ pub fn preview_line(room: &RoomSummary) -> Option<String> {
     Some(format!("{sender}: {body}"))
 }
 
-/// What an empty list says: "No match" with a search, else a line per tab.
 pub fn empty_label(tab: RoomListTab, search: &str) -> &'static str {
     if !search.trim().is_empty() {
         return "No match";

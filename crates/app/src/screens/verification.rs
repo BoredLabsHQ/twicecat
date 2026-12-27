@@ -1,18 +1,6 @@
-//! The verification dialog: a modal in the fixed layer above the main view
-//! and the security screens, with one card per phase of the flow (restyled in
-//! UI/UX rework Task 16).
-//!
-//! The card has a three-step indicator (Request, Compare, Done) that says its
-//! state in words as well as colour, the person (or session) being verified
-//! in a block of its own, and a body for the phase. The comparison is the
-//! point of the whole flow, so it is unmistakable: seven large emoji with
-//! their names under each (or three large numbers), **They match** at the
-//! right in the main colour and **They don't match** at the left in red, a
-//! whole card apart. Buttons that agree wait a moment after the card comes up
-//! (see [`crate::verification::ARMING`]); the ones that refuse never do. Esc
-//! only ever cancels (`App::on_escape`). The peer's name and ID are other
-//! people's text: cleaned and capped by the model, and drawn with a break
-//! inside a word when it has none, so the end of an ID is never cut off.
+//! The verification dialog, one card per phase. The buttons that agree wait a
+//! moment after the card comes up (see [`crate::verification::ARMING`]); the
+//! ones that refuse never do. The peer's name and ID are other people's text.
 
 use iced::widget::image::{self, FilterMethod};
 use iced::widget::{Row, column, container, responsive, row, space, stack, text};
@@ -30,38 +18,33 @@ use crate::ui::kit::{
 use crate::ui::tokens;
 use crate::verification::{Phase, VerificationMessage, VerificationModel};
 
-/// Side of the drawn QR code, in logical pixels (the image is larger and is
-/// scaled with the nearest-neighbour filter).
+/// Side of the drawn QR code, in logical pixels. The image is larger and scaled
+/// with the nearest-neighbour filter.
 pub const QR_SIDE: f32 = 288.0;
 
-/// Width of the verification card: seven emoji across with room for a name
-/// under each.
+/// Seven emoji across, with room for a name under each.
 pub const WIDTH: f32 = 600.0;
 
-/// The three steps of the indicator.
 pub const STEPS: [&str; 3] = ["Request", "Compare", "Done"];
 
-/// The same with their numbers, as the indicator writes them.
 const NUMBERED: [&str; 3] = ["1 Request", "2 Compare", "3 Done"];
 
-/// What the comparison card says under the emoji.
 pub const COMPARE_HINT: &str = "Check that these appear in the same order on the other side. If anything differs, choose They don't match: someone may be sitting between you.";
 
-/// What the comparison card says under the numbers.
 pub const COMPARE_NUMBERS_HINT: &str = "Check that these numbers are the same on the other side. If anything differs, choose They don't match: someone may be sitting between you.";
 
-/// Said under the buttons while the agreeing one waits.
+/// Said while the agreeing button waits.
 pub const WAITING_HINT: &str = "Take a moment to look\u{2026}";
 
-/// Said under the buttons once the agreeing one works.
+/// Said once the agreeing button works.
 pub const READY_HINT: &str = "Esc cancels the verification.";
 
 fn msg(message: VerificationMessage) -> Message {
     Message::Verification(message)
 }
 
-/// The base with the dialog as the layer above it: always a stack of two, so
-/// the dialog opening keeps the widget state under it.
+/// Always a stack of two, so opening the dialog keeps the widget state under
+/// it.
 pub fn layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
     let dialog = app
         .verification
@@ -70,7 +53,6 @@ pub fn layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Messag
     stack([base, dialog.unwrap_or_else(|| space().into())]).into()
 }
 
-/// The headline of the card.
 pub fn title(model: &VerificationModel) -> String {
     let name = &model.name;
     match &model.phase {
@@ -93,7 +75,6 @@ pub fn title(model: &VerificationModel) -> String {
     }
 }
 
-/// The one line that says why a flow ended.
 pub fn cancel_text(reason: CancelReason) -> &'static str {
     match reason {
         CancelReason::ByUs => "You cancelled the verification.",
@@ -105,9 +86,8 @@ pub fn cancel_text(reason: CancelReason) -> &'static str {
     }
 }
 
-/// How serious the end of a flow is: a mismatch may be an attack (Danger),
-/// a failure or a cancel by the other side needs a look (Warning), and your
-/// own cancel is just news (Info). The words say the same.
+/// A mismatch may be an attack; a failure or a cancel by the other side needs a
+/// look; your own cancel is just news.
 pub fn cancel_severity(reason: CancelReason) -> Severity {
     match reason {
         CancelReason::Mismatch => Severity::Danger,
@@ -116,8 +96,7 @@ pub fn cancel_severity(reason: CancelReason) -> Severity {
     }
 }
 
-/// Where the flow is on the three-step indicator: `Some(0)` Request,
-/// `Some(1)` Compare, `Some(2)` Done; `None` when it ended without success.
+/// The index into [`STEPS`]; `None` when the flow ended without success.
 pub fn step(phase: &Phase) -> Option<usize> {
     match phase {
         Phase::Requested { .. } | Phase::Ready | Phase::Waiting => Some(0),
@@ -131,7 +110,6 @@ pub fn step(phase: &Phase) -> Option<usize> {
     }
 }
 
-/// The caption under the indicator, which says it in words.
 pub fn step_caption(phase: &Phase) -> String {
     match (step(phase), phase) {
         (_, Phase::Done) => "All 3 steps done".to_owned(),
@@ -140,9 +118,8 @@ pub fn step_caption(phase: &Phase) -> String {
     }
 }
 
-/// The indicator: a tag per step, joined by arrows. Done steps carry a check,
-/// the current one is highlighted, the ones to come are outlines; the caption
-/// below says the same in words. Always three tags and two arrows.
+/// The caption below says the same in words, so colour is never the only sign.
+/// Always three tags and two arrows.
 fn steps(phase: &Phase) -> Element<'static, Message> {
     let at = step(phase);
     let mut line = Row::new().spacing(tokens::S).align_y(Center);
@@ -154,8 +131,7 @@ fn steps(phase: &Phase) -> Element<'static, Message> {
                     .style(kit::muted),
             );
         }
-        // The current step is the main colour, never the call colours: red
-        // in a security flow means danger.
+        // Never the call colours: red in a security flow means danger.
         let chip: Element<'static, Message> = match at {
             Some(current) if n < current || (n == 2 && current == 2) => {
                 icon_tag(Icon::Check, name.to_owned(), false)
@@ -175,9 +151,8 @@ fn steps(phase: &Phase) -> Element<'static, Message> {
     .into()
 }
 
-/// Who is being verified, prominently: the name, then the whole user ID in the
-/// monospace face where the person is another account (the server name at its
-/// end is what tells two people apart), or which of your sessions it is.
+/// Another person's whole user ID is shown, since the server name at its end is
+/// what tells two people apart.
 fn peer_block(model: &VerificationModel) -> Element<'_, Message> {
     let who: Element<'_, Message> = if model.own_account {
         tag("Your other session")
@@ -188,8 +163,7 @@ fn peer_block(model: &VerificationModel) -> Element<'_, Message> {
         row![who].spacing(tokens::S),
         words(model.name.as_str())
             .size(tokens::TITLE)
-            // Another account's name is its ID: the monospace face keeps
-            // look-alike letters apart.
+            // The monospace face keeps look-alike letters apart.
             .font(if model.own_account {
                 fonts::BODY_SEMIBOLD
             } else {
@@ -198,8 +172,8 @@ fn peer_block(model: &VerificationModel) -> Element<'_, Message> {
             .width(Fill),
     ]
     .spacing(tokens::XS);
-    // The name of another account is its ID (cut in the middle only when it is
-    // very long): the whole ID is a second line only when it says more.
+    // Another account's name is its ID already: the second line is there only
+    // when the name was cut.
     if !model.own_account && model.user_id != model.name {
         lines = lines.push(
             words(model.user_id.as_str())
@@ -226,8 +200,6 @@ fn surface_style_boxed(theme: &iced::Theme) -> container::Style {
     }
 }
 
-/// A cell of the comparison: the large symbol, the name under it, on the
-/// surface colour.
 fn cell<'a>(symbol: &'a str, name: &'a str, symbol_size: f32) -> Element<'a, Message> {
     container(
         column![
@@ -265,8 +237,7 @@ fn decimals(numbers: [u16; 3]) -> Element<'static, Message> {
     Row::from_iter(cells).spacing(tokens::M).width(Fill).into()
 }
 
-/// A line of words and a quiet **Cancel** at the end, below the comparison:
-/// the way out that is neither answer. Text first, so no word runs under it.
+/// The way out of a comparison that is neither answer.
 fn cancel_line<'a>(hint: &'a str) -> Element<'a, Message> {
     row![
         words(hint)
@@ -280,8 +251,7 @@ fn cancel_line<'a>(hint: &'a str) -> Element<'a, Message> {
     .into()
 }
 
-/// The two answers of a comparison: **They don't match** in red at the left,
-/// **They match** in the main colour at the right, a free stretch between.
+/// The two answers of a comparison, a free stretch apart.
 fn answers(armed: bool) -> Element<'static, Message> {
     split_footer(
         Some(danger_button("They don't match", Some(msg(VerificationMessage::NoMatch))).into()),
@@ -291,7 +261,6 @@ fn answers(armed: bool) -> Element<'static, Message> {
 
 type Parts<'a> = (Element<'a, Message>, Element<'a, Message>);
 
-/// The body and footer of the phase.
 fn parts(model: &VerificationModel) -> Parts<'_> {
     let armed = model.armed();
     let cancel = || -> Element<'_, Message> {
@@ -312,8 +281,8 @@ fn parts(model: &VerificationModel) -> Parts<'_> {
             ]
             .spacing(tokens::M)
             .into(),
-            // Decline at the left edge, Accept at the right: no spot is
-            // shared, and Accept waits for the card to settle.
+            // Decline and Accept share no spot, and Accept waits for the card
+            // to settle.
             split_footer(
                 Some(secondary_button("Decline", Some(msg(VerificationMessage::Cancel))).into()),
                 Some(
@@ -412,13 +381,12 @@ fn parts(model: &VerificationModel) -> Parts<'_> {
     }
 }
 
-/// The card in a tall window (what the tests of the phases build).
+/// The card in a tall window, for the tests.
 #[cfg(test)]
 fn content(model: &VerificationModel) -> Element<'_, Message> {
     card(model, 2000.0)
 }
 
-/// The card for a window `height` high.
 fn card(model: &VerificationModel, height: f32) -> Element<'_, Message> {
     let close = if model.is_over() {
         VerificationMessage::Close

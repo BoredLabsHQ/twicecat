@@ -1,33 +1,25 @@
-//! Performance indicators for tests (docs/testing.md, tier 4).
+//! Performance indicators for tests. Speed depends on the machine, so a value
+//! outside its expectation is marked and never fails the test.
 //!
-//! A test that measures a speed (frames per second, a median time per batch)
-//! calls [`record`] with the value and what is expected of it. The call prints
-//! one `perf:` line, appends one JSON object to `$TWICECAT_PERF_FILE` when that
-//! is set (the perf workflow reads it), and under GitHub Actions marks a value
-//! outside its expectation with a `::warning` annotation. It never fails the
-//! test and never panics: speed depends on the machine, so it is an indicator
-//! and not a gate. A behaviour that must hold (order, content, a stream that
-//! stalls) is asserted by the test itself, not recorded here.
+//! [`record`] prints one `perf:` line, appends one JSON object to
+//! `$TWICECAT_PERF_FILE` when set (the perf workflow reads it), and under GitHub
+//! Actions adds a `::warning` annotation for a value outside.
 
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-/// What a value is expected to be. Outside it, a run is marked, not failed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Expect {
-    /// A value of at least this: a rate.
     AtLeast(f64),
-    /// A value of at most this: a time or a count of late events.
     AtMost(f64),
-    /// No expectation yet: the value is only reported.
+    /// No expectation yet.
     Report,
 }
 
 impl Expect {
-    /// Whether `value` meets the expectation. A value that is not a number
-    /// never does, except under [`Expect::Report`].
+    /// NaN never does, except under [`Expect::Report`].
     pub fn holds(self, value: f64) -> bool {
         match self {
             Expect::AtLeast(least) => value >= least,
@@ -53,8 +45,7 @@ impl Expect {
     }
 }
 
-/// Records an indicator. Returns whether it is within its expectation, for a
-/// test that wants to print more; nothing depends on it.
+/// Returns whether the value is within its expectation.
 pub fn record(name: &str, value: f64, unit: &str, expect: Expect) -> bool {
     let file = std::env::var_os("TWICECAT_PERF_FILE");
     let actions = std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
@@ -68,7 +59,6 @@ pub fn record(name: &str, value: f64, unit: &str, expect: Expect) -> bool {
     )
 }
 
-/// A time as milliseconds, expected to be at most `at_most`.
 pub fn record_duration(name: &str, value: Duration, at_most: Duration) -> bool {
     record(
         name,
@@ -78,7 +68,7 @@ pub fn record_duration(name: &str, value: Duration, at_most: Duration) -> bool {
     )
 }
 
-/// The median of the samples (the upper one for an even count); zero for none.
+/// The upper median for an even count; zero for no samples.
 pub fn median(samples: &mut [Duration]) -> Duration {
     samples.sort();
     samples.get(samples.len() / 2).copied().unwrap_or_default()
@@ -123,7 +113,7 @@ fn record_with(
     ok
 }
 
-/// A value for a person: three decimals at most, without trailing zeros.
+/// At most three decimals, without trailing zeros.
 fn short(value: f64) -> String {
     if !value.is_finite() {
         return "n/a".into();
@@ -132,7 +122,7 @@ fn short(value: f64) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// A JSON number; `null` for NaN and infinity, which JSON cannot hold.
+/// `null` for NaN and infinity, which JSON cannot hold.
 fn number(value: f64) -> String {
     if value.is_finite() {
         format!("{value}")

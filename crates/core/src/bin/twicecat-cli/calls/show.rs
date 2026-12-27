@@ -1,5 +1,5 @@
-//! What `twicecat-cli` prints about calls and audio. Every text that comes
-//! from the network or the system goes through `sanitize`.
+//! What `twicecat-cli` prints about calls and audio. Text from the network or
+//! the system goes through `sanitize`.
 
 use twicecat_core::api::{
     AudioDeviceId, AudioDevices, AudioSettings, CallSounds, CleaningStatus, EnhancerBackend,
@@ -9,7 +9,6 @@ use twicecat_core::api::{
 
 use super::super::sanitize;
 
-/// A room's printable name.
 pub(super) fn room_label(rooms: &[RoomSummary], id: &RoomId) -> String {
     let name = rooms
         .iter()
@@ -18,7 +17,6 @@ pub(super) fn room_label(rooms: &[RoomSummary], id: &RoomId) -> String {
     sanitize(name)
 }
 
-/// A participant's printable name.
 pub(super) fn person(p: &Participant) -> String {
     match &p.display_name {
         Some(name) if !name.trim().is_empty() => {
@@ -36,8 +34,8 @@ fn backend_name(backend: GpuBackend) -> String {
     format!("{backend:?}").to_lowercase()
 }
 
-/// Where DeepFilterNet runs, in words: `runs` (such as "DeepFilterNet
-/// runs") is followed by where, `moved` by why it is on the CPU now.
+/// `runs` (such as "DeepFilterNet runs") is followed by where, `moved` by why
+/// it is on the CPU now.
 fn where_cleaned(runs: &str, moved: &str, backend: EnhancerBackend) -> String {
     match backend {
         EnhancerBackend::Cpu => format!("{runs} on the CPU"),
@@ -49,7 +47,6 @@ fn where_cleaned(runs: &str, moved: &str, backend: EnhancerBackend) -> String {
     }
 }
 
-/// One line on GPU speech enhancement.
 pub(super) fn gpu_line(gpu: &GpuEnhancement) -> String {
     let available = if gpu.available.is_empty() {
         "none usable here".to_owned()
@@ -69,13 +66,12 @@ pub(super) fn gpu_line(gpu: &GpuEnhancement) -> String {
     format!("GPU enhancement: {available}{running}.")
 }
 
-/// Where other voices are cleaned, when that changed.
 pub(super) fn remote_cleaning_line(backend: EnhancerBackend) -> String {
     let line = where_cleaned("Other voices are cleaned", "Other voices moved", backend);
     format!("{line}.")
 }
 
-/// The call's participants, numbered for `/vol` and `/clean`.
+/// Numbered for `/vol` and `/clean`.
 pub(super) fn who(participants: &[Participant]) -> Vec<String> {
     if participants.is_empty() {
         return vec!["Nobody else is here yet.".into()];
@@ -126,7 +122,7 @@ pub(super) fn who(participants: &[Participant]) -> Vec<String> {
         .collect()
 }
 
-/// The devices, numbered for `/input` and `/output`.
+/// Numbered for `/input` and `/output`.
 pub(super) fn device_list(devices: &AudioDevices) -> Vec<String> {
     let mut lines = Vec::new();
     for (title, list) in [("Inputs:", &devices.inputs), ("Outputs:", &devices.outputs)] {
@@ -153,7 +149,6 @@ fn device_name(devices: &AudioDevices, id: Option<&AudioDeviceId>, input: bool) 
         .map_or_else(|| sanitize(id.as_str()), |d| sanitize(&d.name))
 }
 
-/// The audio settings, in a few lines.
 pub(super) fn describe(s: &AudioSettings, devices: &AudioDevices) -> Vec<String> {
     let ns = match s.processing.noise_suppression {
         NoiseSuppression::Off => "off".to_owned(),
@@ -244,7 +239,6 @@ pub(super) fn describe(s: &AudioSettings, devices: &AudioDevices) -> Vec<String>
     ]
 }
 
-/// The call sounds, in one sentence.
 fn sounds_line(sounds: &CallSounds) -> String {
     if !sounds.enabled {
         return "Call sounds off.".to_owned();
@@ -258,7 +252,6 @@ fn sounds_line(sounds: &CallSounds) -> String {
     format!("Call sounds on{also}, {} %.", sounds.volume_percent)
 }
 
-/// The mic test's level line.
 pub(super) fn level_line(level: InputLevel) -> String {
     let gate = if level.transmitting {
         "sending"

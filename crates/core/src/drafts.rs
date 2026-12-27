@@ -1,11 +1,9 @@
-//! Composer drafts in the session store (matrix-sdk `Room::save_composer_draft`,
-//! which keeps them in the encrypted state store of the session, removed with
-//! it at logout).
+//! Composer drafts, in the session's encrypted state store (removed with it at
+//! logout).
 //!
-//! The SDK draft holds plain text and an optional HTML copy. The text is the
-//! markdown source as typed; the HTML copy links each picked mention to its
-//! user, so the mentions survive a restart. Nothing here is logged: the SDK
-//! type's derived `Debug` prints the text.
+//! The SDK draft holds the markdown source as typed and an HTML copy that links
+//! each picked mention to its user, so the mentions survive a restart. Never
+//! log one: the SDK type's `Debug` prints the text.
 
 use matrix_sdk::ruma::OwnedEventId;
 use matrix_sdk::{ComposerDraft, ComposerDraftType};
@@ -13,8 +11,7 @@ use matrix_sdk::{ComposerDraft, ComposerDraftType};
 use crate::api::{Block, Draft, EventId, Inline, MentionRef, MentionTarget, MessageText};
 use crate::rich_text;
 
-/// The SDK draft for `draft`. `None` for blank text or a reply target that is
-/// no event ID.
+/// `None` for blank text or a reply target that is no event ID.
 pub(crate) fn to_sdk(draft: &Draft) -> Option<ComposerDraft> {
     let text = draft.text.expose();
     if text.trim().is_empty() {
@@ -35,8 +32,8 @@ pub(crate) fn to_sdk(draft: &Draft) -> Option<ComposerDraft> {
     })
 }
 
-/// The draft stored by [`to_sdk`]. An edit draft (Twicecat never stores one)
-/// and blank text give `None`, so an edit cannot come back as a new message.
+/// `None` for blank text and for an edit draft (Twicecat never stores one), so
+/// an edit cannot come back as a new message.
 pub(crate) fn from_sdk(draft: ComposerDraft) -> Option<Draft> {
     let reply_to = match draft.draft_type {
         ComposerDraftType::NewMessage => None,
@@ -59,8 +56,8 @@ pub(crate) fn from_sdk(draft: ComposerDraft) -> Option<Draft> {
     })
 }
 
-/// `text`, HTML-escaped, with each mention label linked to its user at its
-/// first occurrence not taken by an earlier mention.
+/// Each mention label is linked at its first occurrence not taken by an earlier
+/// mention.
 fn html_with_mentions(text: &str, mentions: &[MentionRef]) -> String {
     let mut found: Vec<(usize, usize, &MentionRef)> = Vec::new();
     for mention in mentions {

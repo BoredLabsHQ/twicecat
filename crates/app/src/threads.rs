@@ -1,18 +1,8 @@
-//! The thread panel (plan Q16, Task 13): a second timeline beside the room's,
-//! its composer, and how it follows the core.
-//!
-//! The panel shows one thread at a time, named by room and root event. The
-//! core's `ThreadDiff` and `ThreadPagination` carry the same pair, and the
-//! app applies them only while the pair is the open one: a late event for a
-//! thread that was closed or replaced is dropped. A new root starts with a
-//! fresh [`TimelineView`], so nothing of the old thread survives.
-//!
-//! Item IDs of the thread timeline are `thread:{opening}:{root}:{n}`, unique
-//! across threads and openings, so the media cache and the action messages
-//! need no thread root.
-//!
-//! Thread text belongs to people: nothing here logs it and `Debug` shows
-//! counts only.
+//! The thread panel: a second timeline beside the room's, and its composer.
+//! Core events apply only while their room and root are the open pair, so a
+//! late event for another thread is dropped. Item IDs are
+//! `thread:{opening}:{root}:{n}`, so the media cache and the action messages
+//! need no thread root. Nothing here logs thread text.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -30,22 +20,18 @@ use crate::state::{App, Message};
 use crate::text_safety::one_line_capped;
 use crate::timeline::{Effects, TimelineView};
 
-/// Width of the panel, in pixels.
+/// In pixels.
 pub const PANEL_WIDTH: f32 = 340.0;
 
-/// Widget ID of the panel's scrollable.
 pub const THREAD_SCROLL_ID: &str = "thread-timeline";
 
-/// Widget ID of the panel's text field.
 pub const THREAD_INPUT_ID: &str = "thread-composer";
 
-/// Characters of the latest sender's name kept in a summary line.
 const MAX_SUMMARY_NAME_CHARS: usize = 24;
-/// Characters of the latest reply's preview kept in a summary line.
 const MAX_SUMMARY_PREVIEW_CHARS: usize = 60;
 
-/// "N replies · name: preview", the line under a thread root. The name and
-/// the preview come from other people: one line each, capped.
+/// "N replies · name: preview". The name and the preview come from other
+/// people: one line each, capped.
 pub fn summary_text(summary: &ThreadSummaryView) -> String {
     let count = match summary.replies {
         1 => "1 reply".to_owned(),
@@ -69,8 +55,7 @@ pub fn summary_text(summary: &ThreadSummaryView) -> String {
     }
 }
 
-/// The message to send from the panel's text field: markdown into the thread
-/// of `root`; `None` for a blank text.
+/// Markdown into the thread of `root`; `None` for a blank text.
 pub fn outgoing(room_id: &RoomId, root: &EventId, draft: &str) -> Option<OutgoingMessage> {
     let text = draft.trim_end();
     if text.trim().is_empty() {
@@ -87,15 +72,10 @@ pub fn outgoing(room_id: &RoomId, root: &EventId, draft: &str) -> Option<Outgoin
     })
 }
 
-/// The open thread: which one, its timeline and the text being typed.
 pub struct ThreadPanel {
-    /// Room of the thread.
     pub room_id: RoomId,
-    /// The thread's root event.
     pub root: EventId,
-    /// The thread's items, kept in step with the core's diffs.
     pub timeline: TimelineView,
-    /// The text field's content, not sent yet.
     pub draft: String,
 }
 
@@ -109,7 +89,6 @@ impl ThreadPanel {
         }
     }
 
-    /// Whether this is the thread `room_id` and `root` name.
     pub fn is(&self, room_id: &RoomId, root: &EventId) -> bool {
         self.room_id == *room_id && self.root == *root
     }
@@ -126,16 +105,12 @@ impl fmt::Debug for ThreadPanel {
     }
 }
 
-/// Thread replies typed and not sent, kept when their panel closes (Esc,
-/// another thread, another room) until it opens again. At most this many;
-/// the session's end forgets them.
+/// Unsent replies kept when their panel closes, until it opens again or the
+/// session ends.
 const MAX_KEPT_DRAFTS: usize = 32;
 
-/// The thread panel's state: the open thread, if any, and the unsent replies
-/// of closed ones.
 #[derive(Default)]
 pub struct ThreadsModel {
-    /// The open thread.
     pub panel: Option<ThreadPanel>,
     /// Unsent replies by room and root. User text: `Debug` shows a count.
     drafts: HashMap<(RoomId, EventId), String>,
@@ -169,7 +144,6 @@ impl ThreadsModel {
         Some(panel)
     }
 
-    /// The unsent reply kept for this thread, if any.
     fn kept_draft(&mut self, room_id: &RoomId, root: &EventId) -> String {
         self.drafts
             .remove(&(room_id.clone(), root.clone()))
@@ -177,32 +151,18 @@ impl ThreadsModel {
     }
 }
 
-/// A message of the thread summary rows and the panel.
 #[derive(Debug, Clone)]
 pub enum ThreadsMessage {
-    /// A thread summary row was clicked.
     Open(EventId),
-    /// The cross, or Esc.
     Close,
-    /// The text field changed; the text is not logged.
     Draft(MessageText),
-    /// Enter, or **Send**, in the text field.
     Submit,
-    /// **Attach...** in the panel.
     Attach,
-    /// The panel's timeline scrolled, or its size changed.
     Scrolled(scrollable::Viewport),
-    /// The panel measured a row.
-    Measured {
-        /// The item's ID.
-        id: String,
-        /// Its height in pixels.
-        height: f32,
-    },
+    Measured { id: String, height: f32 },
 }
 
 impl App {
-    /// A message of the thread summary rows and the panel.
     pub(crate) fn on_threads(&mut self, message: ThreadsMessage) -> Task<Message> {
         match message {
             ThreadsMessage::Open(root) => self.open_thread(root),
@@ -238,8 +198,7 @@ impl App {
         }
     }
 
-    /// Opens the thread rooted at `root` in the selected room: one
-    /// `OpenThread`, and a fresh model unless it is the open one already.
+    /// Sends one `OpenThread`, with a fresh model, unless the thread is open already.
     fn open_thread(&mut self, root: EventId) -> Task<Message> {
         let Some(room_id) = self.selected.clone() else {
             return Task::none();
@@ -272,7 +231,6 @@ impl App {
         ])
     }
 
-    /// Closes the panel and the core's thread, when one is open.
     pub(crate) fn close_thread_panel(&mut self) -> Task<Message> {
         if self.threads.take_panel().is_none() {
             return Task::none();
@@ -282,24 +240,23 @@ impl App {
         self.send(Command::CloseThread)
     }
 
-    /// Uploads started from the room's composer, a drop or a paste go to the
-    /// room, not to a thread: unless a confirmation is open already (its
-    /// target stays), the thread root is cleared.
+    /// For uploads from the room's composer, a drop or a paste: clears the thread
+    /// root, unless a confirmation is open already (its target stays).
     pub(crate) fn uploads_for_room(&mut self) {
         if self.uploads.dialog.is_none() {
             self.uploads.thread_root = None;
         }
     }
 
-    /// Forgets the panel without telling the core: the room was left, or the
-    /// session ended, and the core closes its thread by itself.
+    /// Does not tell the core, which closes its thread by itself when the room is
+    /// left or the session ends.
     pub(crate) fn reset_threads(&mut self) {
         self.threads.take_panel();
         self.drop_thread_uploads();
         self.thread_gone();
     }
 
-    /// Forgets the panel and every kept reply: the session ended.
+    /// Also forgets every kept reply: the session ended.
     pub(crate) fn forget_threads(&mut self) {
         self.threads = ThreadsModel::default();
         self.drop_thread_uploads();
@@ -324,7 +281,6 @@ impl App {
         self.send(Command::Send(message))
     }
 
-    /// **Attach...** in the panel: the files go into the thread.
     fn attach_to_thread(&mut self) -> Task<Message> {
         let Some(root) = self.threads.panel.as_ref().map(|panel| panel.root.clone()) else {
             return Task::none();
@@ -333,7 +289,7 @@ impl App {
         self.attach_requested()
     }
 
-    /// Core events of the open thread; events of any other are dropped.
+    /// Events of any thread but the open one are dropped.
     pub(crate) fn on_thread_diff(
         &mut self,
         room_id: &RoomId,
@@ -347,7 +303,6 @@ impl App {
         self.thread_effects(effects)
     }
 
-    /// Pagination state of the open thread; any other is dropped.
     pub(crate) fn on_thread_pagination(
         &mut self,
         room_id: &RoomId,
@@ -361,8 +316,6 @@ impl App {
         self.thread_effects(effects)
     }
 
-    /// Turns what the panel's timeline asks for into a scroll task and a
-    /// `PaginateThread`.
     fn thread_effects(&mut self, effects: Effects) -> Task<Message> {
         let Some(panel) = &self.threads.panel else {
             return Task::none();
@@ -385,7 +338,6 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// The thread messages among the core's events (called from `on_core`).
     pub(crate) fn thread_event(&mut self, event: CoreEvent) -> Task<Message> {
         match event {
             CoreEvent::ThreadDiff {

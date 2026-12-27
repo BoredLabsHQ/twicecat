@@ -1,60 +1,49 @@
-//! Which panes the main window shows at its width (UI/UX rework, Task 8).
-//!
-//! A pure function of the window width, the user's saved room list choice and
-//! which side panels are open. The saved choice never changes because of the
-//! width: only what is shown does.
+//! Which panes the main window shows at its width. The width never changes the
+//! saved choices, only what is shown. Widths are in logical pixels.
 
 use twicecat_core::api::{RoomListChoice, SpacesRailChoice};
 
 use crate::screens::room_list_pane;
 use crate::screens::spaces_sidebar::RAIL_EXPANDED_WIDTH;
 
-/// From this width (logical pixels) the user's choice applies and the side
-/// panels are side panes.
+/// From this width the user's choice applies and the side panels are side panes.
 pub const WIDE_MIN: f32 = 1100.0;
 
-/// From this width (and under [`WIDE_MIN`]) the list is a rail while a side
-/// panel is open. Under it the sidebar goes and a side panel takes the room
-/// pane's width.
+/// From this width the list is a rail while a side panel is open. Under it the
+/// sidebar goes and a side panel takes the room pane's width.
 pub const MEDIUM_MIN: f32 = 800.0;
 
-/// The width the window opens with, and the width the app assumes until the
-/// first resize event arrives.
+/// Also assumed until the first resize event arrives.
 pub const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
 
-/// The least width (logical pixels) the room pane keeps beside the wide
-/// spaces rail. With less, the rail is shown collapsed, whatever the user
-/// chose.
+/// The least width the room pane keeps beside the wide spaces rail; with less, the
+/// rail is shown collapsed.
 pub const ROOM_PANE_MIN_BESIDE_WIDE_RAIL: f32 = 480.0;
 
 /// A panel beside (or, in a narrow window, instead of) the room pane.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SidePanel {
-    /// The room panel (members, info, thread).
+    /// Members, info, thread.
     #[default]
     Room,
-    /// The participants panel of a call.
+    /// The participants of a call.
     Call,
 }
 
-/// What the main window shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PaneLayout {
     /// Whether the spaces sidebar slot has width (it keeps its place either way).
     pub sidebar: bool,
-    /// The room list as shown (the saved choice, unless the width forces the rail).
+    /// As shown: the saved choice, unless the width forces the rail.
     pub list: RoomListChoice,
-    /// Whether the room panel is shown.
     pub room_panel: bool,
-    /// Whether the participants panel is shown.
     pub call: bool,
-    /// Whether a shown panel takes the room pane's whole width (the room
-    /// pane stays in the tree with no width).
+    /// A shown panel takes the room pane's whole width (the room pane stays in the
+    /// tree with no width).
     pub panel_fills: bool,
 }
 
-/// The layout for `width`. `newest` is the panel opened last: when both are
-/// open and there is no room for both, it is the one shown.
+/// `newest` is the panel opened last: the one shown when there is no room for both.
 pub fn layout_for(
     width: f32,
     choice: RoomListChoice,
@@ -84,14 +73,9 @@ pub fn layout_for(
     }
 }
 
-/// Whether the spaces rail is shown in its wide form (the icon and the name
-/// side by side) rather than the 72 px icon rail.
-///
-/// Only when the user chose it, the window is at least [`WIDE_MIN`] (so
-/// every open side panel is a side pane) and the room pane would keep at
-/// least [`ROOM_PANE_MIN_BESIDE_WIDE_RAIL`] beside the wide rail, the room
-/// list as shown (`list`) and the open panels. Otherwise the narrow rail is
-/// shown and the saved choice does not change: only what is shown does.
+/// Whether the spaces rail shows names beside the icons: only when the user chose
+/// it, the window is wide and the room pane keeps
+/// [`ROOM_PANE_MIN_BESIDE_WIDE_RAIL`]. `list` is the room list as shown.
 pub fn rail_expanded_shown(
     window_width: f32,
     choice: SpacesRailChoice,
@@ -104,7 +88,7 @@ pub fn rail_expanded_shown(
     if choice != SpacesRailChoice::Expanded || !wide {
         return false;
     }
-    // The rule and the list's slot, as `room_pane_width` takes them off.
+    // The same widths as `room_pane_width`, plus a 1 px rule each.
     let mut room_pane = window_width - (RAIL_EXPANDED_WIDTH + 1.0);
     room_pane -= room_list_pane::pane_width(list) + 1.0;
     if room_panel_open {

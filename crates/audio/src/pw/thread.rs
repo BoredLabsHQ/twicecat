@@ -1,14 +1,8 @@
-//! The processing thread, made through PipeWire's thread utilities so that
-//! PipeWire's real-time module (`libpipewire-module-rt`, loaded with our
-//! streams' context, as in PipeWire's own `client.conf`) can give it
-//! real-time priority the way it gives its own data loop: directly when the
+//! The processing thread, made through PipeWire's thread utilities so that its
+//! real-time module (`libpipewire-module-rt`) can raise it: directly when the
 //! session's limits allow it, otherwise through rtkit or, in a Flatpak, the
 //! realtime portal. Through rtkit the module only raises threads it created,
 //! hence this module.
-//!
-//! The module registers its utilities on the context (`pw_context_get_object`
-//! with the thread-utils interface); without it, threads are made by
-//! PipeWire's defaults and real-time priority is not asked for.
 
 use std::ffi::{c_int, c_ulong, c_void};
 use std::ptr::NonNull;
@@ -23,24 +17,22 @@ use crate::AudioError;
 use crate::io::Realtime;
 
 unsafe extern "C" {
-    // PipeWire's default thread utilities, exported by every libpipewire
-    // since 0.3 (the bindings lack it). `pw_thread_utils_create` and `_join`
-    // are only header macros up to PipeWire 1.0, so they are called through
-    // this table instead, which is what both forms do.
+    // PipeWire's default thread utilities, which the bindings lack.
+    // `pw_thread_utils_create` and `_join` are only header macros up to
+    // PipeWire 1.0, so they are called through this table.
     fn pw_thread_utils_get() -> *mut spa_thread_utils;
     /// From the C library (`pthread_t` is an unsigned long on Linux).
     fn pthread_self() -> c_ulong;
 }
 
-/// PipeWire's default priority for the data loops (`rt.prio`): ours stays
-/// just under it, so the device I/O is never held up by our processing.
+/// PipeWire's default for the data loops (`rt.prio`): ours stays just under it,
+/// so our processing never holds up the device I/O.
 const DATA_LOOP_PRIORITY: c_int = 83;
 
-/// How long to watch for the priority to change: through rtkit the request
-/// is handled on the module's own thread, after `acquire_rt` returns.
+/// Through rtkit the request is handled on the module's own thread, after
+/// `acquire_rt` returns.
 const GRANT_WAIT: Duration = Duration::from_millis(500);
 
-/// The real-time module's thread utilities, from a context.
 #[derive(Clone, Copy)]
 pub(crate) struct ThreadUtils(NonNull<spa_thread_utils>);
 
@@ -51,8 +43,7 @@ pub(crate) struct ThreadUtils(NonNull<spa_thread_utils>);
 unsafe impl Send for ThreadUtils {}
 
 impl ThreadUtils {
-    /// The utilities registered on `context`, if the real-time module is
-    /// loaded.
+    /// `None` when the real-time module is not loaded.
     pub(crate) fn of(context: &pw::context::ContextRc) -> Option<Self> {
         let type_ = pw::spa::sys::SPA_TYPE_INTERFACE_ThreadUtils;
         // SAFETY: a live context and a NUL-terminated interface name.
@@ -61,14 +52,14 @@ impl ThreadUtils {
         NonNull::new(object.cast()).map(Self)
     }
 
-    /// PipeWire's default utilities (plain threads, no real-time priority),
-    /// or the ones set with `pw_thread_utils_set`.
+    /// Plain threads without real-time priority, unless replaced with
+    /// `pw_thread_utils_set`.
     fn default_utils() -> Option<Self> {
         // SAFETY: no preconditions; the table is static in libpipewire.
         NonNull::new(unsafe { pw_thread_utils_get() }).map(Self)
     }
 
-    /// The module's methods (a copy of its table) and its object.
+    /// A copy of the methods table, and its object.
     fn methods(self) -> (spa_thread_utils_methods, *mut c_void) {
         // SAFETY: a registered interface: its callbacks point at the
         // module's methods table and object, alive with the context.
@@ -82,7 +73,7 @@ impl ThreadUtils {
     }
 }
 
-/// A thread started with [`spawn`]; joined on drop.
+/// Joined on drop.
 pub(crate) struct PwThread {
     thread: Option<NonNull<spa_thread>>,
     utils: Option<ThreadUtils>,
@@ -92,7 +83,6 @@ pub(crate) struct PwThread {
 unsafe impl Send for PwThread {}
 
 impl PwThread {
-    /// Waits for the thread to end.
     pub(crate) fn join(mut self) {
         self.join_now();
     }
@@ -125,14 +115,13 @@ unsafe extern "C" fn start(arg: *mut c_void) -> *mut c_void {
     // SAFETY: `arg` is the boxed body `spawn` leaked for this thread, taken
     // back exactly once, here.
     let body = unsafe { Box::from_raw(arg.cast::<Body>()) };
-    // A panic must not unwind into C; the owner sees the thread end.
+    // A panic must not unwind into C.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
     std::ptr::null_mut()
 }
 
-/// Starts `body` on a thread named `name`, made by `utils` (PipeWire's
-/// defaults without them). `body` runs once the utilities know the thread,
-/// so it may ask for real-time priority at once.
+/// Without `utils`, PipeWire's defaults make the thread. `body` runs once the
+/// utilities know it, so it may ask for real-time priority at once.
 pub(crate) fn spawn(
     utils: Option<ThreadUtils>,
     name: &str,
@@ -160,8 +149,7 @@ pub(crate) fn spawn(
         None => std::ptr::null_mut(),
     };
     let Some(thread) = NonNull::new(thread) else {
-        // No thread started, so `arg` is still ours.
-        // SAFETY: the box leaked above, not taken by any thread.
+        // SAFETY: no thread started, so the box leaked above is still ours.
         drop(unsafe { Box::from_raw(arg.cast::<Body>()) });
         return Err(AudioError::Internal);
     };
@@ -172,8 +160,8 @@ pub(crate) fn spawn(
     })
 }
 
-/// Asks `utils` for real-time priority for the calling thread (one started
-/// with [`spawn`] with them) and reports what the kernel says it got.
+/// For a thread started with [`spawn`] and the same `utils`; reports what the
+/// kernel says it got.
 pub(crate) fn make_current_realtime(utils: Option<ThreadUtils>) -> Realtime {
     let Some((methods, object)) = utils.map(|u| u.methods()) else {
         return Realtime::Refused("PipeWire's real-time module is not loaded".into());
@@ -213,12 +201,11 @@ pub(crate) fn make_current_realtime(utils: Option<ThreadUtils>) -> Realtime {
     }
 }
 
-/// The calling thread's real-time priority (0: not real-time), from
-/// `/proc/thread-self/stat`.
+/// 0: not real-time.
 fn current_rt_priority() -> Option<u32> {
     let stat = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
-    // Fields after the command name, which may hold spaces and parentheses:
-    // field 3 (state) first, so `rt_priority` (field 40) is at index 37.
+    // The fields after the command name, which may hold spaces and parentheses,
+    // start at field 3: `rt_priority` (field 40) is at index 37.
     let rest = &stat[stat.rfind(')')? + 1..];
     rest.split_whitespace().nth(37)?.parse().ok()
 }

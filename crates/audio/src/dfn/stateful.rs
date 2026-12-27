@@ -1,15 +1,9 @@
-//! DeepFilterNet3 as one stateful graph on ONNX Runtime (feature
-//! `onnxruntime`, plan Task 13b): `scripts/export-deepfilternet.sh` exports
-//! the three networks as one graph that runs one frame, with the GRU states
-//! and the time history of its convolutions packed into one state vector,
-//! carried from call to call by [`OnnxLoop`] (on the GPU itself with CUDA).
-//!
-//! The graph selects the next decoder states as upstream's runtime advances
-//! them (a decoder whose output a frame does not use keeps its state), with
-//! the same local SNR thresholds as the CPU graphs, passed in once.
-//!
-//! Its batch runs several voices at once, each row with its own state (plan
-//! Task 16, [`super::DeepFilterBank`]).
+//! DeepFilterNet3 exported as one stateful graph
+//! (`scripts/export-deepfilternet.sh`) that runs one frame, its GRU states and
+//! convolution history packed into one vector that [`OnnxLoop`] carries from
+//! call to call. A decoder whose output a frame does not use keeps its state,
+//! as with the CPU graphs. The batch runs several voices at once, each row with
+//! its own state.
 
 use std::path::Path;
 
@@ -19,21 +13,18 @@ use super::{MAX_DB_DF, MAX_DB_ERB, MIN_DB};
 use crate::AudioError;
 use crate::onnx::{Accelerator, LoopSpec, OnnxLoop, OnnxRuntime};
 
-/// The stateful graph and where it runs.
 pub(crate) struct StatefulGraph {
     model: OnnxLoop,
-    /// Every row's input: the ERB features, then the complex ones (real
-    /// parts, imaginary ones).
+    /// Every row's: the ERB features, then the complex ones (real parts,
+    /// imaginary ones).
     features: Vec<f32>,
-    /// Per row.
+    /// Values per row, as `outputs`.
     inputs: usize,
     outputs: usize,
 }
 
 impl StatefulGraph {
-    /// Opens `model` for `rows` voices at once, trying `prefer` in order,
-    /// then the CPU. Returns the graph and the accelerator it runs on
-    /// (`None`: the CPU).
+    /// Tries `prefer` in order, then the CPU (`None`).
     pub(crate) fn open(
         runtime: &OnnxRuntime,
         model: &Path,
@@ -71,17 +62,15 @@ impl StatefulGraph {
         ))
     }
 
-    /// Back to the start (silence before the first frame), every row.
+    /// Every row.
     pub(crate) fn reset(&mut self) -> Result<(), AudioError> {
         self.model.reset()
     }
 
-    /// Back to the start for one row.
     pub(crate) fn reset_row(&mut self, row: usize) -> Result<(), AudioError> {
         self.model.reset_row(row)
     }
 
-    /// Sets one row's input from its features in `net`.
     pub(crate) fn set_input(&mut self, row: usize, cfg: &Config, net: &NetIo) {
         let input = &mut self.features[row * self.inputs..(row + 1) * self.inputs];
         let (head, tail) = input.split_at_mut(cfg.nb_erb);
@@ -89,19 +78,17 @@ impl StatefulGraph {
         tail.copy_from_slice(&net.feat_spec);
     }
 
-    /// Zeroes every row's input (rows without a voice run on silence).
+    /// Rows without a voice run on silence.
     pub(crate) fn clear_inputs(&mut self) {
         self.features.fill(0.0);
     }
 
-    /// Runs every row on its input; returns the outputs, one row's after
-    /// the other (see [`read_output`]).
+    /// Every row's output, one after the other (see [`read_output`]).
     pub(crate) fn run(&mut self) -> Result<&[f32], AudioError> {
         self.model.run(&self.features)
     }
 
-    /// Runs one frame of row 0 (a single voice's graph) on `net`'s
-    /// features, and writes the outputs there.
+    /// For a single voice's graph: row 0.
     pub(crate) fn infer(&mut self, cfg: &Config, net: &mut NetIo) -> Result<(), AudioError> {
         self.set_input(0, cfg, net);
         let outputs = self.outputs;
@@ -110,9 +97,8 @@ impl StatefulGraph {
     }
 }
 
-/// Takes one row's output into `net`: the gains, the deep filter's
-/// coefficients and the local SNR (each output only when the stages it
-/// picks need it).
+/// One row's output is the gains, the deep filter's coefficients and the local
+/// SNR; the first two are taken only when the stages need them.
 pub(crate) fn read_output(cfg: &Config, out: &[f32], net: &mut NetIo) -> Result<(), AudioError> {
     if out.len() != cfg.nb_erb + coefficient_len(cfg) + 1 {
         return Err(AudioError::Internal);

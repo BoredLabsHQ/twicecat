@@ -1,13 +1,6 @@
-//! Video in calls (Phase 9 Tasks 10 and 11): the call's video tracks and
-//! their pictures, the stage's tiles and how they are arranged, what we ask
-//! the call server to send, our camera and screen share, and the video
-//! settings the core reports. Pure: the core's events change this state, and
-//! only `App`'s handlers in this file send commands.
-//!
-//! Pictures never pass through `update`: a [`VideoFeed`] is kept here and the
-//! widget that shows it reads its newest frame when it is drawn. What the
-//! widgets tell us is how big they are on screen, so the call server sends
-//! a layer that is big enough and no bigger.
+//! The core's events change this state; only `App`'s handlers here send commands. Pictures never
+//! pass through `update`: a widget reads the newest frame of its [`VideoFeed`] when it is drawn,
+//! and tells us its size, so the call server sends a layer that is just big enough.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -26,24 +19,21 @@ use crate::state::{App, Message};
 use crate::text_safety::{MAX_NAME_CHARS, name_or_placeholder, one_line_capped};
 use crate::ui::video_view::{GpuSeen, Place};
 
-/// Most adjustments kept of one report.
 pub const MAX_ADJUSTMENTS: usize = 32;
-/// Most video tracks kept; the core never sends more than a call can hold.
+/// The core never sends more than a call can hold.
 pub const MAX_TRACKS: usize = 64;
-/// Most screens and windows kept for the picker.
 pub const MAX_SOURCES: usize = 64;
-/// Characters of a window title shown in the picker.
+/// In characters.
 pub const MAX_SOURCE_TITLE: usize = 80;
-/// The size asked of the call server is rounded up to a multiple of this many
-/// physical pixels, so dragging a window's edge is not a stream of commands.
+/// The size asked of the call server is rounded up to a multiple of this many physical pixels, so
+/// dragging a window's edge is not a stream of commands.
 pub const VIEW_BUCKET: u32 = 64;
-/// Space between tiles and around them, logical pixels.
+/// Between tiles and around them, logical pixels.
 pub const GAP: f32 = 8.0;
-/// The shape of a tile.
 pub const TILE_ASPECT: f32 = 16.0 / 9.0;
-/// The frame a thumbnail is shown in (width, height), logical pixels.
+/// Width and height, logical pixels.
 pub const THUMBNAIL_FRAME: (f32, f32) = (160.0, 90.0);
-/// `picture` scaled to the largest size that keeps its shape inside `frame`.
+/// The largest size that keeps `picture`'s shape inside `frame`.
 pub fn fit_in(picture: Size, frame: Size) -> Size {
     let scale = (frame.width / picture.width.max(1.0)).min(frame.height / picture.height.max(1.0));
     Size::new(
@@ -51,63 +41,46 @@ pub fn fit_in(picture: Size, frame: Size) -> Size {
         (picture.height * scale).floor().max(1.0),
     )
 }
-/// The picture a thumbnail may have at most, per side.
+/// Per side.
 pub const MAX_THUMBNAIL_SIDE: u32 = 1024;
 
-/// A control of the call's video.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VideoMessage {
     /// A picture was laid out at this size, in physical pixels.
     TileSized {
-        /// The track.
         track: VideoTrackId,
-        /// Where it is drawn.
         place: Place,
-        /// Its size on screen.
         width: u32,
-        /// Its size on screen.
         height: u32,
     },
     /// Pin a track to the big place, or let go of it when it is pinned.
     Pin(VideoTrackId),
-    /// Open the full-screen view of a track.
     Fullscreen(VideoTrackId),
-    /// Close the full-screen view.
     ExitFullscreen,
-    /// Show or hide the stage (the pictures stop coming while it is hidden).
+    /// The pictures stop coming while the stage is hidden.
     ToggleStage,
-    /// The camera button (Ctrl+Shift+O).
     ToggleCamera,
-    /// The share button (Ctrl+Shift+E): stops the share, or opens the picker.
+    /// Stops the share, or opens the picker.
     ToggleShare,
-    /// A screen or window picked in the picker.
     PickSource(ScreenSourceId),
-    /// The picker's "share the sound" box.
     ShareAudio(bool),
-    /// The picker's quality menu.
     ShareQuality(VideoQuality),
-    /// **Share** in the picker.
     StartShare,
-    /// **Cancel** in the picker (or Esc).
     CancelShare,
-    /// **Stop sharing** (the bar, the button).
     StopShare,
 }
 
-/// A screen or window the picker offers.
 #[derive(Clone)]
 pub struct SourceCard {
-    /// For `StartScreenShare`.
     pub id: ScreenSourceId,
-    /// A monitor or a window.
     pub kind: ScreenSourceKind,
-    /// The monitor's name or the window's title, cleaned and capped.
+    /// Cleaned and capped.
     pub title: String,
-    /// Size in physical pixels.
+    /// In physical pixels.
     pub width: u32,
-    /// Size in physical pixels.
+    /// In physical pixels.
     pub height: u32,
-    /// A picture of it, and the size that fits it in the picker's frame.
+    /// With the size that fits it in the picker's frame.
     pub thumbnail: Option<(image::Handle, Size)>,
 }
 
@@ -121,65 +94,51 @@ impl fmt::Debug for SourceCard {
     }
 }
 
-/// The share picker while it is open.
 #[derive(Clone, Debug, Default)]
 pub struct SharePicker {
-    /// What can be shared; `None` until the core answered.
+    /// `None` until the core answered.
     pub sources: Option<Vec<SourceCard>>,
     /// The system shows its own picker once the share starts.
     pub system_picker: bool,
-    /// The screen or window chosen.
     pub selected: Option<ScreenSourceId>,
-    /// Share the sound too.
     pub audio: bool,
 }
 
 /// What the call server was last asked for one track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Asked {
-    /// Width, physical pixels (a multiple of [`VIEW_BUCKET`]).
+    /// Physical pixels, a multiple of [`VIEW_BUCKET`].
     pub width: u32,
-    /// Height, physical pixels.
+    /// Physical pixels.
     pub height: u32,
-    /// Shown at all.
     pub visible: bool,
 }
 
-/// The call's video and the video settings.
 pub struct VideoModel {
-    /// The video tracks of the call, ours included.
+    /// Ours included.
     pub tracks: Vec<VideoTrackView>,
-    /// The pictures, by track.
     pub feeds: HashMap<VideoTrackId, VideoFeed>,
-    /// Our own camera and share.
     pub local: LocalVideo,
-    /// The video settings as the core last echoed them.
+    /// As the core last echoed them.
     pub settings: Option<VideoSettings>,
-    /// What the core changed in the settings it was last given (a value out
-    /// of bounds): said on the Video card until the next change.
+    /// What the core changed in the settings it was last given (a value out of bounds): said until
+    /// the next change.
     pub adjusted: Vec<VideoAdjustment>,
-    /// What our camera and share are really sent as when that differs from
-    /// the settings, by kind: the encoder cannot do what was asked.
+    /// What our camera and share are really sent as, when the encoder cannot do what the settings
+    /// ask.
     pub sending: HashMap<VideoKind, Vec<VideoAdjustment>>,
-    /// The cameras.
     pub devices: Option<VideoDevices>,
-    /// The encoders this machine has, and the one in use.
     pub encoders: Option<VideoEncoders>,
-    /// The latest numbers of the call's video.
     pub stats: Option<VideoStats>,
-    /// The picture of the camera preview, while one is open.
     pub preview: Option<VideoFeed>,
-    /// The track pinned to the big place by the user.
     pub pinned: Option<VideoTrackId>,
-    /// The track shown full screen.
     pub fullscreen: Option<VideoTrackId>,
-    /// The stage is shown (it is only when the call's room is open).
+    /// It is drawn only when the call's room is open.
     pub stage_open: bool,
     /// How big each picture is on screen, physical pixels.
     pub sizes: HashMap<(VideoTrackId, Place), (u32, u32)>,
     /// What the call server was last asked, by track.
     pub asked: HashMap<VideoTrackId, Asked>,
-    /// The share picker, while it is open.
     pub picker: Option<SharePicker>,
     /// `StartCamera` or `StopCamera` was sent and not answered.
     pub camera_busy: bool,
@@ -187,7 +146,6 @@ pub struct VideoModel {
     pub share_busy: bool,
     /// The window itself is in full-screen mode for the full-screen view.
     pub window_fullscreen: bool,
-    /// The Video page of Settings.
     pub ui: crate::video_settings::VideoSettingsUi,
     /// Whether a video widget was ever drawn by the wgpu renderer.
     pub gpu: GpuSeen,
@@ -235,43 +193,33 @@ impl fmt::Debug for VideoModel {
     }
 }
 
-/// One tile of the stage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tile {
-    /// The video track, or `None` for a person without a picture (their
-    /// avatar is drawn).
+    /// `None` for a person without a picture: their avatar is drawn.
     pub track: Option<VideoTrackId>,
-    /// A camera, a screen share, or neither.
+    /// `None` for an avatar.
     pub kind: Option<VideoKind>,
-    /// The device that sends it.
     pub participant: ParticipantId,
-    /// Their account.
     pub user_id: UserId,
-    /// Their name as shown, cleaned and capped.
+    /// Cleaned and capped.
     pub name: String,
-    /// Their picture.
     pub avatar: Option<AvatarId>,
     /// This device's own camera.
     pub is_local: bool,
-    /// They are speaking.
     pub speaking: bool,
-    /// Their microphone is off.
     pub mic_off: bool,
-    /// Their camera is switched off for now (the avatar shows instead).
+    /// The sender switched the camera off for now; the avatar shows instead.
     pub camera_off: bool,
-    /// Width of the picture now, pixels; 0 before the first frame.
+    /// In pixels; 0 before the first frame.
     pub width: u32,
-    /// Height of the picture now, pixels.
+    /// In pixels.
     pub height: u32,
-    /// Frames per second now, when known.
     pub fps: Option<u32>,
-    /// The codec, when known.
     pub codec: Option<VideoCodec>,
 }
 
 impl Tile {
-    /// A picture can be drawn here: the track has a feed and its sender has
-    /// not switched it off.
+    /// The track has a feed and its sender has not switched it off.
     pub fn draws_video(&self, model: &VideoModel) -> bool {
         self.track
             .as_ref()
@@ -280,16 +228,14 @@ impl Tile {
     }
 }
 
-/// What the picture sizes asked of the core should be: the on-screen size
-/// rounded up to [`VIEW_BUCKET`] physical pixels on each side.
+/// Rounded up to [`VIEW_BUCKET`] on each side.
 pub fn bucket(width: u32, height: u32) -> (u32, u32) {
     let up = |v: u32| v.max(1).div_ceil(VIEW_BUCKET).saturating_mul(VIEW_BUCKET);
     (up(width), up(height))
 }
 
-/// The tiles of the stage, in order: every remote screen share first, then
-/// each person, with their camera when they send one and their avatar when
-/// they do not. Our own screen share is not a tile: the sharing bar says it.
+/// Every remote screen share first, then each person with their camera or avatar. Our own screen
+/// share is not a tile: the sharing bar says it.
 pub fn tiles(model: &VideoModel, call: &CurrentCall) -> Vec<Tile> {
     let mut shares = Vec::new();
     let mut people = Vec::new();
@@ -336,8 +282,8 @@ pub fn tiles(model: &VideoModel, call: &CurrentCall) -> Vec<Tile> {
     shares
 }
 
-/// The tile in the big place: the pinned track when it is there, else the
-/// first remote screen share, else none (everyone is the same size).
+/// The pinned track when it is there, else the first remote screen share, else none (everyone is
+/// the same size).
 pub fn focus(model: &VideoModel, tiles: &[Tile]) -> Option<usize> {
     if let Some(pinned) = &model.pinned
         && let Some(i) = tiles.iter().position(|t| t.track.as_ref() == Some(pinned))
@@ -349,9 +295,8 @@ pub fn focus(model: &VideoModel, tiles: &[Tile]) -> Option<usize> {
         .position(|t| t.kind == Some(VideoKind::Screen) && !t.is_local)
 }
 
-/// Where each of `count` tiles goes in an area of `area`: a grid of equal
-/// 16:9 tiles that fills the area best, or, with a `focus`, the focused tile
-/// as large as fits above a strip of the others.
+/// Where each of `count` tiles goes: a grid of equal 16:9 tiles that fills the area best, or, with
+/// a `focus`, that tile as large as fits above a strip of the others.
 pub fn arrange(area: Size, count: usize, focus: Option<usize>) -> Vec<Rectangle> {
     if count == 0 || area.width < 1.0 || area.height < 1.0 {
         return Vec::new();
@@ -408,9 +353,9 @@ fn grid(area: Size, count: usize) -> Vec<Rectangle> {
         .collect()
 }
 
-/// The share of the area's height the strip of the other tiles takes.
+/// Of the area's height, for the strip of the other tiles.
 const STRIP_SHARE: f32 = 0.22;
-/// The strip is at least this high, and never taller than a third of the area.
+/// Logical pixels; a strip is also never taller than a third of the area.
 const STRIP_MIN: f32 = 72.0;
 
 fn arrange_focus(area: Size, count: usize, main: usize) -> Vec<Rectangle> {
@@ -427,8 +372,6 @@ fn arrange_focus(area: Size, count: usize, main: usize) -> Vec<Rectangle> {
         ),
         big,
     );
-    // The others share one row, as many as fit at the strip's height and the
-    // rest shrinking to fit.
     let tile_h = strip_h;
     let tile_w =
         ((area.width - GAP * (others as f32 - 1.0)) / others as f32).min(tile_h * TILE_ASPECT);
@@ -462,13 +405,11 @@ fn fit_aspect(area: Size) -> Size {
     }
 }
 
-/// The padding that puts a child of `rect`'s size at `rect`'s place inside an
-/// area that fills the stage.
+/// Puts a child of `rect`'s size at `rect`'s place inside an area that fills the stage.
 pub fn place(rect: Rectangle) -> Padding {
     Padding::new(0.0).top(rect.y).left(rect.x)
 }
 
-/// The quality menu's entries, with the words for each.
 pub const QUALITIES: [VideoQuality; 6] = [
     VideoQuality::Auto,
     VideoQuality::Hd720p30,
@@ -478,7 +419,6 @@ pub const QUALITIES: [VideoQuality; 6] = [
     VideoQuality::Uhd2160p60,
 ];
 
-/// A quality in words.
 pub const fn quality_words(quality: VideoQuality) -> &'static str {
     match quality {
         VideoQuality::Auto => "Automatic",
@@ -490,12 +430,10 @@ pub const fn quality_words(quality: VideoQuality) -> &'static str {
     }
 }
 
-/// A quality as a menu entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QualityOption(pub VideoQuality);
 
 impl QualityOption {
-    /// Every quality.
     pub const ALL: [Self; 6] = [
         Self(QUALITIES[0]),
         Self(QUALITIES[1]),
@@ -513,32 +451,29 @@ impl fmt::Display for QualityOption {
 }
 
 impl VideoModel {
-    /// What the video settings say, or the defaults before the core answered.
+    /// The defaults before the core answered.
     pub fn settings_or_default(&self) -> VideoSettings {
         self.settings.clone().unwrap_or_default()
     }
 
-    /// The track view of `id`.
     pub fn track(&self, id: &VideoTrackId) -> Option<&VideoTrackView> {
         self.tracks.iter().find(|t| t.id == *id)
     }
 
-    /// The stage has something to show: a picture other than our own share.
+    /// There is a picture other than our own share.
     pub fn has_pictures(&self, call: &CurrentCall) -> bool {
         tiles(self, call).iter().any(|t| t.track.is_some())
     }
 
-    /// Our own camera is on.
     pub fn camera_on(&self) -> bool {
         self.local.camera.is_some()
     }
 
-    /// We are sharing a screen or window.
     pub fn sharing(&self) -> bool {
         self.local.screen.is_some()
     }
 
-    /// Applies a video event of the core API. Returns `false` for any other.
+    /// `false` for an event that is not about video.
     pub fn on_event(&mut self, event: CoreEvent) -> bool {
         match event {
             CoreEvent::VideoDevices(devices) => self.devices = Some(devices),
@@ -636,7 +571,7 @@ impl VideoModel {
         picker.sources = Some(cards);
     }
 
-    /// A refused command: what waited for an answer stops waiting.
+    /// What waited for an answer stops waiting.
     pub fn on_error(&mut self, _error: &CoreError) {
         self.camera_busy = false;
         self.share_busy = false;
@@ -644,12 +579,11 @@ impl VideoModel {
         if self.preview.is_none() {
             self.ui.preview = false;
         }
-        // Nor one whose camera was unplugged.
         self.drop_ended_preview();
     }
 
-    /// A preview whose feed ended (its camera unplugged, or taken by the
-    /// call) is off: its last picture is not left frozen on the page.
+    /// A feed ends when its camera is unplugged or taken by the call: its last picture must not
+    /// stay frozen on the page.
     fn drop_ended_preview(&mut self) {
         if self.preview.as_ref().is_some_and(VideoFeed::is_ended) {
             self.preview = None;
@@ -657,8 +591,7 @@ impl VideoModel {
         }
     }
 
-    /// The call ended: its pictures and what was asked go. The settings, the
-    /// cameras and the encoders stay.
+    /// The settings, the cameras and the encoders stay.
     pub fn end_call(&mut self) {
         self.tracks.clear();
         self.feeds.clear();
@@ -674,8 +607,8 @@ impl VideoModel {
         self.share_busy = false;
     }
 
-    /// The size the call server should send `track` at: the biggest place it
-    /// is shown in, rounded up; `None` while it is not shown at all.
+    /// The size to ask for: the biggest place `track` is shown in, rounded up; `None` while it is
+    /// not shown at all.
     pub fn wanted(&self, track: &VideoTrackId, shown: &HashSet<VideoTrackId>) -> Option<Asked> {
         if !shown.contains(track) {
             return None;
@@ -696,8 +629,7 @@ impl VideoModel {
 }
 
 impl CurrentCall {
-    /// `p` as a name: the name the call reports, else the member's, else the
-    /// account; cleaned and capped.
+    /// The name the call reports, else the member's, else the account; cleaned and capped.
     pub fn name_of(&self, p: &twicecat_core::api::Participant) -> String {
         let member = self.member(&p.user_id);
         let name = p
@@ -711,9 +643,8 @@ impl CurrentCall {
 }
 
 impl App {
-    /// The tracks shown right now, so the others are asked to stop: those of
-    /// the stage while the call's room is open and the stage is, and the one
-    /// in the full-screen view.
+    /// The tracks shown right now, so the others are asked to stop: those of the stage while it is
+    /// on screen, and the one in the full-screen view.
     fn shown_tracks(&self) -> HashSet<VideoTrackId> {
         let mut shown = HashSet::new();
         let Some(call) = self.calls.call.as_ref() else {
@@ -722,8 +653,7 @@ impl App {
         let video = &self.calls.video;
         if self.stage_visible() {
             for tile in tiles(video, call) {
-                // Its feed follows the track list by a moment: the track is
-                // already wanted.
+                // Its feed follows the track list by a moment: the track is already wanted.
                 if let Some(track) = tile.track
                     && !tile.camera_off
                 {
@@ -737,8 +667,7 @@ impl App {
         shown
     }
 
-    /// The stage is on screen: a call with pictures, its room open, the stage
-    /// not folded, and a pane that has room for it.
+    /// A call with pictures, its room open, the stage not folded, and a pane that has room for it.
     pub fn stage_visible(&self) -> bool {
         let Some(call) = self.calls.call.as_ref() else {
             return false;
@@ -750,8 +679,8 @@ impl App {
             && video.has_pictures(call)
     }
 
-    /// Tells the core which pictures are on screen and how big, once per
-    /// change: after every message.
+    /// Tells the core which pictures are on screen and how big, once per change. Runs after every
+    /// message.
     pub(crate) fn video_sync_views(&mut self) -> Task<Message> {
         let shown = self.shown_tracks();
         let remote: Vec<VideoTrackId> = self
@@ -798,8 +727,8 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// The window is full screen exactly while the full-screen view is open:
-    /// also when the track ends under it.
+    /// The window is full screen exactly while the full-screen view is open, also when the track
+    /// ends under it.
     fn sync_window_mode(&mut self) -> Task<Message> {
         let video = &mut self.calls.video;
         let wanted = video.fullscreen.is_some();
@@ -815,14 +744,12 @@ impl App {
         iced::window::oldest().and_then(move |id| iced::window::set_mode(id, mode))
     }
 
-    /// A video event of the core.
     pub(crate) fn on_video_event(&mut self, event: CoreEvent) -> Task<Message> {
         let handled = self.calls.video.on_event(event);
         debug_assert!(handled, "on_video_event got another kind of event");
         Task::none()
     }
 
-    /// A control of the call's video.
     pub(crate) fn on_video(&mut self, message: VideoMessage) -> Task<Message> {
         match message {
             VideoMessage::TileSized {
@@ -933,8 +860,7 @@ impl App {
         let Some(picker) = video.picker.as_ref() else {
             return Task::none();
         };
-        // Where we pick, a screen has to be picked; where the system picks,
-        // it asks after this.
+        // Where the system picks, it asks after this.
         let ready = picker.system_picker || picker.selected.is_some();
         if !ready || video.share_busy || self.calls.call.is_none() {
             return Task::none();
@@ -962,7 +888,7 @@ impl App {
         self.send(Command::UpdateVideoSettings(settings))
     }
 
-    /// After a login: the video settings, so the controls show the choices.
+    /// After a login, so the controls show the stored choices.
     pub(crate) fn video_after_login(&mut self) -> Task<Message> {
         self.send(Command::GetVideoSettings)
     }

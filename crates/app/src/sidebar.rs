@@ -1,12 +1,7 @@
-//! The app's model of the sidebar layout: the logged-in account's arrangement
-//! of the spaces rail and of the sections in each space.
-//!
-//! The model owns no storage. It calls a [`SidebarStore`] that the app hands
-//! to each method, and it saves the layout of its own account after every
-//! successful [`Op`]. A file the app may not touch (`Newer`, `OtherAccount`)
-//! turns customizing off: every operation is then refused and nothing is
-//! saved. `Debug` of the model, of an [`Op`] and of the store's types shows
-//! counts and kinds only: no room ID, account, folder name or path.
+//! The logged-in account's sidebar layout: the spaces rail and the sections in
+//! each space. Every successful [`Op`] is saved. A file the app may not touch
+//! (`Newer`, `OtherAccount`) turns customizing off. `Debug` here shows counts
+//! and kinds only.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -20,41 +15,32 @@ use twicecat_core::api::{
 
 use crate::sidebar_store::{SidebarLoad, SidebarStore};
 
-/// Where the model stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarState {
-    /// No layout: logged out, or the load has not answered yet (or could not
-    /// run). Customizing is off.
+    /// Logged out, or the load has not answered (or could not run). Customizing
+    /// is off.
     NotLoaded,
-    /// A layout is loaded and can be changed.
     Loaded,
-    /// The file was saved by a newer Twicecat. Customizing is off; the file is
-    /// never changed.
-    Newer,
-    /// The file names another account. Customizing is off; the file is never
+    /// Saved by a newer Twicecat: customizing is off and the file is never
     /// changed.
+    Newer,
+    /// The file names another account: as [`Self::Newer`].
     OtherAccount,
-    /// The last change was refused because the layout would pass a limit
-    /// ("The sidebar layout is full"). Other changes are still tried.
+    /// The last change would have passed a limit. Other changes are still
+    /// tried.
     Full,
 }
 
-/// Which way a move goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dir {
-    /// Towards the start of the rail (the top).
     Up,
-    /// Towards the end of the rail (the bottom).
     Down,
 }
 
-/// The folder a space is moved into.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FolderTarget {
-    /// A folder of the rail, by its ID.
     Existing(u16),
-    /// A new folder, with the name the user gave it (if any), made at the
-    /// place of the space. The lowest free ID is used.
+    /// Made at the place of the space, with the lowest free ID.
     New(Option<SidebarLabel>),
 }
 
@@ -62,7 +48,7 @@ impl fmt::Debug for FolderTarget {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Existing(id) => f.debug_tuple("Existing").field(id).finish(),
-            // The name is the user's own text: only whether there is one.
+            // The name is the user's own text.
             Self::New(name) => f
                 .debug_struct("New")
                 .field("named", &name.is_some())
@@ -71,145 +57,90 @@ impl fmt::Debug for FolderTarget {
     }
 }
 
-/// A change of the layout.
-///
-/// `Debug` shows what kind of change it is and a folder's number, never a room
-/// ID or a name.
+/// `Debug` never shows a room ID or a name.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Op {
-    /// Opens or closes the folder with this ID.
     ToggleFolder(u16),
-    /// Collapses or expands a section of a space.
     ToggleSection {
-        /// The space.
         space: RoomId,
-        /// The section.
         key: SectionKey,
     },
-    /// Moves a space one item up or down the rail as drawn. Inside a folder it
-    /// moves within the folder and never leaves it. At the end it does
-    /// nothing.
+    /// One drawn item up or down. A space in a folder never leaves it this way.
     MoveSpace {
-        /// The space.
         id: RoomId,
-        /// Which way.
         dir: Dir,
     },
-    /// Takes a space out of where it is and puts it in a folder: at the end of
-    /// an existing one, or alone in a new one made at its place. A folder it
-    /// leaves with fewer than 2 spaces dissolves.
+    /// To the end of an existing folder, or alone in a new one. A folder left
+    /// with fewer than 2 spaces dissolves.
     MoveToFolder {
-        /// The space.
         id: RoomId,
-        /// The folder.
         folder: FolderTarget,
     },
-    /// Takes a space out of its folder and puts it on the rail right after the
-    /// folder. A folder left with fewer than 2 spaces dissolves.
+    /// Puts the space right after its folder, which dissolves when fewer than 2
+    /// spaces are left.
     RemoveFromFolder(RoomId),
-    /// Gives a folder a name, or clears it (`None`).
+    /// `None` clears the name.
     RenameFolder {
-        /// The folder.
         id: u16,
-        /// The new name.
         name: Option<SidebarLabel>,
     },
-    /// Dissolves a folder: its spaces go back on the rail, in order, at its
-    /// place.
+    /// The spaces go back on the rail, in order, at the folder's place.
     UngroupFolder(u16),
-    /// Moves a folder one item up or down the rail as drawn.
     MoveFolder {
-        /// The folder.
         id: u16,
-        /// Which way.
         dir: Dir,
     },
-    /// Stars a room in a space: it goes to the end of Starred and leaves any
-    /// section of the user's (a room has one place per space). Starred is
-    /// local and per space; the Matrix `m.favourite` tag is not used.
+    /// To the end of Starred, out of any custom section: a room has one place
+    /// per space. Starred is local; it is not the `m.favourite` tag.
     Star {
-        /// The space.
         space: RoomId,
-        /// The room.
         room: RoomId,
     },
-    /// Takes a room out of Starred: it goes back to its default section.
     Unstar {
-        /// The space.
         space: RoomId,
-        /// The room.
         room: RoomId,
     },
-    /// Makes a section of the user's own, last among theirs, under the lowest
-    /// free ID, and puts `room` in it when there is one. The section takes its
-    /// default place in the order.
+    /// Last among the user's own, under the lowest free ID.
     NewSection {
-        /// The space.
         space: RoomId,
-        /// The name.
         name: SidebarLabel,
-        /// A room to put in it, taken out of its other place.
+        /// Put in the new section, out of its other place.
         room: Option<RoomId>,
     },
-    /// Gives a section of the user's own a new name. Its rooms stay.
     RenameSection {
-        /// The space.
         space: RoomId,
-        /// The section.
         id: u16,
-        /// The new name.
         name: SidebarLabel,
     },
-    /// Deletes a section of the user's own. Its rooms are in no list any
-    /// more, so each goes back to its default section; its keys leave `order`
-    /// and `collapsed`.
+    /// Its rooms go back to their default sections.
     DeleteSection {
-        /// The space.
         space: RoomId,
-        /// The section.
         id: u16,
     },
-    /// Swaps a section with its neighbour among the sections drawn now.
+    /// Swaps a section with its drawn neighbour.
     MoveSection {
-        /// The space.
         space: RoomId,
-        /// The section.
         key: SectionKey,
-        /// Which way.
         dir: Dir,
-        /// The sections the list draws, in order (hidden ones are not in it,
-        /// and are stepped over).
+        /// The sections drawn, in order. Hidden ones are stepped over.
         drawn: Vec<SectionKey>,
     },
-    /// Puts a room at the end of a section of the user's own, taking it out
-    /// of Starred and of any other section of theirs.
+    /// To the end of the section, out of Starred and any other custom section.
     MoveRoomToSection {
-        /// The space.
         space: RoomId,
-        /// The room.
         room: RoomId,
-        /// The section.
         section: u16,
     },
-    /// Moves a room one place up or down inside the section of the user's own
-    /// that holds it, over the rooms drawn now; other sections are not
-    /// touched.
+    /// One place up or down, over the rooms drawn.
     MoveRoomInSection {
-        /// The space.
         space: RoomId,
-        /// The room.
         room: RoomId,
-        /// Which way.
         dir: Dir,
-        /// The rooms of that section as drawn, in order.
         drawn: Vec<RoomId>,
     },
-    /// Takes a room out of Starred and of every section of the user's own, so
-    /// it goes back to its default section.
+    /// Out of Starred and of every custom section.
     RoomToDefault {
-        /// The space.
         space: RoomId,
-        /// The room.
         room: RoomId,
     },
 }
@@ -266,21 +197,18 @@ impl fmt::Debug for Op {
     }
 }
 
-/// Why an [`Op`] (or a reset) was not done. Nothing was saved.
+/// Why an [`Op`] or a reset was not done. Nothing was saved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
-    /// No layout is loaded.
     NotLoaded,
-    /// The stored file is `Newer` or names `OtherAccount`: it is not touched.
+    /// The stored file is `Newer` or `OtherAccount`.
     Protected,
-    /// The layout would pass a limit.
     Full,
-    /// The folder, section or space the change names does not exist.
+    /// The folder, section or space named does not exist.
     Unknown,
 }
 
 impl Refused {
-    /// The line to show for it.
     pub fn message(self) -> &'static str {
         match self {
             Self::NotLoaded => "The sidebar layout is not loaded yet",
@@ -291,7 +219,6 @@ impl Refused {
     }
 }
 
-/// The logged-in account's sidebar layout.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SidebarModel {
     account: Option<UserId>,
@@ -321,18 +248,15 @@ impl fmt::Debug for SidebarModel {
 }
 
 impl SidebarModel {
-    /// Where the model stands.
     pub fn state(&self) -> SidebarState {
         self.state
     }
 
-    /// The loaded layout, if any.
     pub fn layout(&self) -> Option<&SidebarLayout> {
         self.layout.as_ref()
     }
 
-    /// Starts loading `account`'s layout. Until the answer comes back
-    /// ([`Self::loaded`]) the model has no layout and refuses every change.
+    /// Until [`Self::loaded`] the model has no layout and refuses every change.
     pub fn load_for(&mut self, account: UserId, store: &dyn SidebarStore) -> Task<SidebarLoad> {
         let task = store.load(&account);
         self.account = Some(account);
@@ -341,9 +265,8 @@ impl SidebarModel {
         task
     }
 
-    /// Takes the answer of a load. An answer for any other account than the
-    /// one the model is loading for (a late one) is ignored, and so is a
-    /// second answer for an account that is already loaded.
+    /// Ignores a late answer for another account, and a second one for this
+    /// account.
     pub fn loaded(&mut self, account: &UserId, load: SidebarLoad) {
         if self.account.as_ref() != Some(account) || self.state != SidebarState::NotLoaded {
             return;
@@ -353,8 +276,8 @@ impl SidebarModel {
                 self.layout = Some(layout);
                 self.state = SidebarState::Loaded;
             }
-            // A layout of another account must not get here; treat it as no
-            // answer rather than showing it.
+            // Another account's layout must not get here: treat it as no
+            // answer.
             SidebarLoad::Layout(_) | SidebarLoad::Unavailable => {}
             SidebarLoad::Default => {
                 self.layout = Some(SidebarLayout::new(account.clone()));
@@ -365,13 +288,11 @@ impl SidebarModel {
         }
     }
 
-    /// Forgets the layout and the account. Calls no store: nothing on disk
-    /// changes at logout.
+    /// Calls no store: nothing on disk changes at logout.
     pub fn unload(&mut self) {
         *self = Self::default();
     }
 
-    /// Whether changes are allowed, and if not, why.
     fn check_open(&self) -> Result<(), Refused> {
         match self.state {
             SidebarState::Loaded | SidebarState::Full => Ok(()),
@@ -380,21 +301,16 @@ impl SidebarModel {
         }
     }
 
-    /// Does `op` and saves the new layout for the model's own account. The
-    /// task yields whether the save worked. A change that changes nothing
-    /// (a move past the end, a name set to itself) succeeds without a save.
-    ///
-    /// Rail moves need to know which spaces the rail draws: use
+    /// Saves the new layout; the task yields whether that worked. A change that
+    /// changes nothing succeeds without a save. Rail moves need
     /// [`Self::apply_known`].
     pub fn apply(&mut self, op: Op, store: &dyn SidebarStore) -> Result<Task<bool>, Refused> {
         self.apply_known(op, &[], store)
     }
 
-    /// [`Self::apply`], where `known` are the top-level spaces the core
-    /// reports, in its order. The rail draws those, in the layout's order,
-    /// with the ones the layout does not name after them, so a move is
-    /// relative to the neighbours that are drawn: stored spaces the core does
-    /// not report are stepped over and kept.
+    /// `known` are the top-level spaces the core reports, in its order. A move
+    /// is relative to the neighbours drawn: stored spaces the core does not
+    /// report are stepped over and kept.
     pub fn apply_known(
         &mut self,
         op: Op,
@@ -404,10 +320,8 @@ impl SidebarModel {
         self.apply_all_known(vec![op], known, store)
     }
 
-    /// [`Self::apply_known`] for several operations that make one change: the
-    /// steps of a drop. They are done in order on a copy; if any is refused
-    /// nothing changes, and the result is saved once, or not at all when no
-    /// step changed anything.
+    /// Several operations as one change, done on a copy: if any is refused
+    /// nothing changes. Saved once, or not at all when nothing changed.
     pub fn apply_all_known(
         &mut self,
         ops: Vec<Op>,
@@ -436,8 +350,7 @@ impl SidebarModel {
         Ok(task)
     }
 
-    /// Removes the account's file and goes back to the default layout (the
-    /// Reset button, Task 13). Refused for a protected file.
+    /// Removes the account's file and goes back to the default layout.
     pub fn reset(
         &mut self,
         store: &dyn SidebarStore,
@@ -453,14 +366,13 @@ impl SidebarModel {
     }
 }
 
-/// Whether an operation changed the layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Change {
     Done,
     Nothing,
 }
 
-/// Does `op` on `layout`. The caller checks the limits afterwards.
+/// The caller checks the limits afterwards.
 fn change(layout: &mut SidebarLayout, op: Op, known: &[RoomId]) -> Result<Change, Refused> {
     match op {
         Op::ToggleFolder(id) => {
@@ -581,10 +493,8 @@ fn change(layout: &mut SidebarLayout, op: Op, known: &[RoomId]) -> Result<Change
             let mut swapped = drawn;
             swapped.swap(at, to);
             let order = merge_order(swapped, &record.order);
-            // `order` holds every drawn key. More than it can hold is a
-            // key-count limit, not a placement limit: refuse the move here,
-            // before the layout is checked, so the state does not become
-            // `Full` and other changes stay possible.
+            // Refused here, before `fits` is checked, so the state does not
+            // become `Full` and other changes stay possible.
             if order.len() > MAX_SECTION_KEYS {
                 return Err(Refused::Full);
             }
@@ -653,8 +563,7 @@ fn change(layout: &mut SidebarLayout, op: Op, known: &[RoomId]) -> Result<Change
     Ok(Change::Done)
 }
 
-/// Does `op` on `layout` and says whether it changed anything: how a drop is
-/// worked out step by step on a copy (see `rail_drop`).
+/// Works a drop out step by step on a copy; says whether `op` changed anything.
 pub(crate) fn simulate(
     layout: &mut SidebarLayout,
     op: Op,
@@ -663,21 +572,18 @@ pub(crate) fn simulate(
     Ok(change(layout, op, known)? == Change::Done)
 }
 
-/// A copy of `layout` with the rail written down as it is drawn (see
-/// `materialize`).
+/// A copy with the rail written down as it is drawn.
 pub(crate) fn materialized(layout: &SidebarLayout, known: &[RoomId]) -> SidebarLayout {
     let mut copy = layout.clone();
     materialize(&mut copy, known);
     copy
 }
 
-/// Whether the rail draws `entry`: a space the core reports, or a folder with
-/// at least one.
 pub(crate) fn is_drawn(entry: &RailEntry, known: &[RoomId]) -> bool {
     drawn(entry, known)
 }
 
-/// The record of `space`, made empty and added when the layout has none.
+/// Added empty when the layout has none.
 fn record_mut(layout: &mut SidebarLayout, space: RoomId) -> &mut SpaceLayout {
     let at = match layout.spaces.iter().position(|s| s.space == space) {
         Some(at) => at,
@@ -707,8 +613,7 @@ fn section_mut<'a>(
         .find(|c| c.id == id)
 }
 
-/// Takes `room` out of Starred and out of every section of the user's own, so
-/// a room has one place per space. Says whether it was in any.
+/// A room has one place per space. Says whether it was in any.
 fn take_room_out(record: &mut SpaceLayout, room: &RoomId) -> bool {
     let before = record.starred.len() + record.custom.iter().map(|c| c.rooms.len()).sum::<usize>();
     record.starred.retain(|r| r != room);
@@ -718,10 +623,8 @@ fn take_room_out(record: &mut SpaceLayout, room: &RoomId) -> bool {
     before != record.starred.len() + record.custom.iter().map(|c| c.rooms.len()).sum::<usize>()
 }
 
-/// The stored order after the drawn sections were rearranged to `drawn`: the
-/// drawn ones in that order, and each stored key that is not drawn (hidden,
-/// or unknown to this device) right after the key that preceded it, so it is
-/// kept where it was.
+/// Keeps each stored key that is not drawn (hidden, or unknown to this device)
+/// right after the key that preceded it.
 fn merge_order(drawn: Vec<SectionKey>, stored: &[SectionKey]) -> Vec<SectionKey> {
     let mut out = drawn;
     for (n, key) in stored.iter().enumerate() {
@@ -758,8 +661,8 @@ fn in_a_folder(layout: &SidebarLayout, id: &RoomId) -> bool {
         .any(|entry| matches!(entry, RailEntry::Folder(f) if f.spaces.contains(id)))
 }
 
-/// Adds the spaces the core reports and the layout does not name to the end of
-/// the rail, in the core's order: the rail as it is drawn, written down.
+/// Writes the rail down as it is drawn: the spaces the layout does not name go
+/// at the end, in the core's order.
 fn materialize(layout: &mut SidebarLayout, known: &[RoomId]) {
     let mut placed: HashSet<RoomId> = HashSet::new();
     for entry in &layout.rail {
@@ -777,8 +680,7 @@ fn materialize(layout: &mut SidebarLayout, known: &[RoomId]) {
     }
 }
 
-/// Whether the rail draws `entry`: a space the core reports, or a folder with
-/// at least one.
+/// A space the core reports, or a folder with at least one.
 fn drawn(entry: &RailEntry, known: &[RoomId]) -> bool {
     match entry {
         RailEntry::Space(id) => known.contains(id),
@@ -786,8 +688,7 @@ fn drawn(entry: &RailEntry, known: &[RoomId]) -> bool {
     }
 }
 
-/// The index of the nearest item to `from` in direction `dir` that
-/// `visible` accepts.
+/// The nearest item to `from` in direction `dir` that `visible` accepts.
 fn step<T>(items: &[T], from: usize, dir: Dir, visible: impl Fn(&T) -> bool) -> Option<usize> {
     match dir {
         Dir::Up => (0..from).rev().find(|&n| visible(&items[n])),
@@ -830,9 +731,8 @@ fn move_space(
     Err(Refused::Unknown)
 }
 
-/// Takes `id` out of the rail, from the top level or from a folder, and says
-/// where on the rail something that replaces it goes. A folder that is left
-/// with fewer than 2 spaces dissolves into the rail.
+/// Returns where on the rail a replacement goes. A folder left with fewer than
+/// 2 spaces dissolves.
 fn take_out(layout: &mut SidebarLayout, id: &RoomId) -> Option<usize> {
     if let Some(at) = layout
         .rail
@@ -853,7 +753,6 @@ fn take_out(layout: &mut SidebarLayout, id: &RoomId) -> Option<usize> {
     if folder.spaces.len() >= 2 {
         return Some(at + 1);
     }
-    // The folder dissolves: what is left of it takes its place.
     let RailEntry::Folder(folder) = layout.rail.remove(at) else {
         return None;
     };

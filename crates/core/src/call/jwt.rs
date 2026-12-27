@@ -1,10 +1,9 @@
 //! The LiveKit access token, from a homeserver's MatrixRTC authorization
 //! service (lk-jwt-service), in exchange for a Matrix OpenID token.
 //!
-//! Element Call's compatibility mode uses the legacy `/sfu/get` endpoint for
-//! the SFU it publishes to; the LiveKit identity is then `user:device`
-//! (the membership's `membershipID`). For other members' SFUs, where it only
-//! subscribes, it tries the Matrix 2.0 `/get_token` first.
+//! As Element Call's compatibility mode: the legacy `/sfu/get` for the SFU we
+//! publish to (the LiveKit identity is then `user:device`), and `/get_token`
+//! first for the SFUs we only subscribe on.
 
 use std::fmt;
 
@@ -16,9 +15,9 @@ use zeroize::Zeroizing;
 
 use crate::api::CoreError;
 
-/// Where and how to connect to the SFU. `Debug` hides the token.
+/// `Debug` hides the token.
 pub(crate) struct SfuAccess {
-    /// LiveKit signalling URL (`wss://`, or `ws://` on loopback).
+    /// `wss://`, or `ws://` on loopback.
     pub url: String,
     pub jwt: Zeroizing<String>,
 }
@@ -32,7 +31,7 @@ impl fmt::Debug for SfuAccess {
     }
 }
 
-/// `https`, or `http`/`ws` only towards loopback, as for homeservers.
+/// `secure`, or `plain` only towards loopback, as for homeservers.
 fn allowed(url: &str, secure: &str, plain: &str) -> bool {
     let Ok(parsed) = url::Url::parse(url) else {
         return false;
@@ -63,8 +62,7 @@ struct SfuReply {
     jwt: String,
 }
 
-/// A fresh OpenID token for us, in the shape the services expect. The
-/// value holds a secret: callers keep it inside `Zeroizing` request bodies.
+/// The value holds a secret: callers keep it inside `Zeroizing` request bodies.
 async fn openid_token(client: &Client) -> Result<Value, CoreError> {
     let user_id = client.user_id().ok_or(CoreError::NotLoggedIn)?.to_owned();
     let openid = client
@@ -79,14 +77,11 @@ async fn openid_token(client: &Client) -> Result<Value, CoreError> {
     }))
 }
 
-/// Body of the legacy `/sfu/get` request (the LiveKit identity becomes
-/// `user:device`).
 fn legacy_body(room_id: &str, openid: Value, device_id: &str) -> Value {
     json!({ "room": room_id, "openid_token": openid, "device_id": device_id })
 }
 
-/// Body of the Matrix 2.0 `/get_token` request, as Element Call sends it
-/// (`getLiveKitJWT`, slot `m.call#ROOM`).
+/// As Element Call's `getLiveKitJWT` sends it.
 fn get_token_body(
     room_id: &str,
     openid: Value,
@@ -102,15 +97,14 @@ fn get_token_body(
     })
 }
 
-/// POSTs `body` to `service_url` + `path` and checks the reply.
+/// Bounded like the other steps of a join: a service that accepts the
+/// connection and never answers must not hold the core.
 async fn request(service_url: &str, path: &str, body: Value) -> Result<SfuAccess, CoreError> {
     if !service_url_allowed(service_url) {
         return Err(CoreError::Call("the call service must use https".into()));
     }
     let body = Zeroizing::new(body.to_string());
     let endpoint = format!("{}{path}", service_url.trim_end_matches('/'));
-    // Bounded like the other steps of a join (`CALL_STEP_LIMIT`): a service
-    // that accepts the connection and never answers must not hold the core.
     let client = matrix_sdk::reqwest::Client::builder()
         .timeout(super::CALL_STEP_LIMIT)
         .build()
@@ -147,8 +141,7 @@ async fn request(service_url: &str, path: &str, body: Value) -> Result<SfuAccess
     })
 }
 
-/// A token to publish on our own service, through the legacy `/sfu/get`
-/// (Element Call's compatibility mode does the same for its own SFU).
+/// A token to publish on our own service.
 pub(crate) async fn sfu_access(
     client: &Client,
     service_url: &str,
@@ -164,9 +157,9 @@ pub(crate) async fn sfu_access(
     .await
 }
 
-/// A token to subscribe on another member's service. As Element Call for
-/// SFUs it does not publish to: `/get_token` first, then `/sfu/get`. A
-/// service for another homeserver grants subscribe-only access.
+/// A token to subscribe on another member's service: `/get_token` first, then
+/// the legacy `/sfu/get`. A service for another homeserver grants
+/// subscribe-only access.
 pub(crate) async fn subscribe_access(
     client: &Client,
     service_url: &str,

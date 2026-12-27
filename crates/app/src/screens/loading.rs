@@ -9,7 +9,6 @@ use crate::state::{App, Message};
 use crate::ui::kit::{self, Severity};
 use crate::ui::tokens;
 
-/// A short, non-secret line for the sync state.
 pub fn sync_label(state: &SyncState) -> String {
     match state {
         SyncState::Idle => "Starting sync".to_owned(),
@@ -21,7 +20,6 @@ pub fn sync_label(state: &SyncState) -> String {
     }
 }
 
-/// How many rooms are loaded so far.
 pub fn room_count_label(count: usize) -> String {
     match count {
         1 => "1 room loaded".to_owned(),
@@ -29,10 +27,9 @@ pub fn room_count_label(count: usize) -> String {
     }
 }
 
-/// How far the first load is, from 0 to 1. The only events that arrive
-/// before the first room does are the sync states, so those are the steps:
-/// starting, then running (waiting for the room list). A sync that is
-/// offline, retrying or stopped does not advance, and its bar stays short.
+/// How far the first load is, from 0 to 1. Only sync states arrive before the
+/// first room, so those are the steps. A sync that is offline, retrying or
+/// stopped keeps the bar short.
 pub fn progress(state: &SyncState) -> f32 {
     match state {
         SyncState::Idle => 0.1,
@@ -44,7 +41,6 @@ pub fn progress(state: &SyncState) -> f32 {
     }
 }
 
-/// The loading screen: the sync state, a bar and the rooms loaded so far.
 pub fn view(app: &App) -> Element<'_, Message> {
     let fill = progress(&app.sync_state);
     login::centered_card(

@@ -1,10 +1,6 @@
-//! Where the sidebar layout is kept.
-//!
-//! The rest of the app reaches the layout only through [`SidebarStore`]; only
-//! this module names the core's `DataPaths` for it. A later implementation
-//! that syncs through the account's data would be another `SidebarStore`.
-//! `screens/` must never name [`DiskSidebar`] or the path functions (a test in
-//! this module scans for it).
+//! Where the sidebar layout is kept. The rest of the app uses [`SidebarStore`]
+//! only: a test in this module keeps [`DiskSidebar`] and the path functions out
+//! of `screens/`.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -17,20 +13,16 @@ use twicecat_core::paths::DataPaths;
 
 use crate::blocking;
 
-/// What loading an account's layout found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarLoad {
-    /// The stored layout.
     Layout(SidebarLayout),
-    /// No usable file (none, or a corrupt one set aside): start from the
-    /// default arrangement.
+    /// No file, or a corrupt one that was set aside.
     Default,
     /// Saved by a newer Twicecat: never overwritten.
     Newer,
     /// The file names another account: never overwritten.
     OtherAccount,
-    /// The read could not run (its thread failed). Nothing is known about the
-    /// file.
+    /// The read could not run, so nothing is known about the file.
     Unavailable,
 }
 
@@ -45,18 +37,15 @@ impl From<SidebarRead> for SidebarLoad {
     }
 }
 
-/// The answer to a load, with the account it was asked for (a late answer
-/// for another account is ignored). `Debug` hides the account.
+/// Names the account it was asked for, so a late answer for another one can be
+/// ignored. `Debug` hides it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SidebarAnswer {
-    /// The account the load was for.
     pub account: UserId,
-    /// What it found.
     pub load: SidebarLoad,
 }
 
 impl SidebarAnswer {
-    /// The answer `load` for `account`.
     pub fn new(account: UserId, load: SidebarLoad) -> Self {
         Self { account, load }
     }
@@ -72,30 +61,24 @@ impl fmt::Debug for SidebarAnswer {
     }
 }
 
-/// What a reset did to an account's file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResetOutcome {
-    /// The file was removed (or was not there).
+    /// The file was removed, or was not there.
     Removed,
-    /// The file could not be removed (or the request could not run).
+    /// It could not be removed, or the request could not run.
     Failed,
-    /// A later change of the layout ran first, so the file holds that
-    /// layout: nothing failed, and nothing was removed.
+    /// A later save ran first, so the file holds that layout.
     Overtaken,
 }
 
-/// The outcome of a reset, with the account it was for (a late answer after
-/// another account logged in is ignored). `Debug` hides the account.
+/// As [`SidebarAnswer`], for a reset.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ResetAnswer {
-    /// The account the reset was for.
     pub account: UserId,
-    /// What happened.
     pub outcome: ResetOutcome,
 }
 
 impl ResetAnswer {
-    /// The answer `outcome` for `account`.
     pub fn new(account: UserId, outcome: ResetOutcome) -> Self {
         Self { account, outcome }
     }
@@ -110,20 +93,16 @@ impl fmt::Debug for ResetAnswer {
     }
 }
 
-/// Where the sidebar layout is kept, one layout per account.
 pub trait SidebarStore: Send {
-    /// The stored layout for `account`.
     fn load(&self, account: &UserId) -> Task<SidebarLoad>;
-    /// Writes `layout` to `account`'s file. Writes are coalesced: the newest
-    /// layout handed over wins. Yields whether it worked (`false` when the
-    /// file is protected, `Newer` or `OtherAccount`).
+    /// Writes are coalesced: the newest layout wins. Yields `false` when it
+    /// failed or the file is protected.
     fn save(&self, account: &UserId, layout: SidebarLayout) -> Task<bool>;
-    /// Removes `account`'s file (Reset only; never called at logout).
+    /// Reset only: never called at logout.
     fn reset(&self, account: &UserId) -> Task<ResetOutcome>;
 }
 
-/// A store that does nothing; `App::new` installs it so tests never touch the
-/// disk. It finds no layout.
+/// Keeps nothing. `App::new` installs it, so tests never touch the disk.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoSidebarStore;
 
@@ -145,48 +124,32 @@ fn unpoisoned<T>(result: std::sync::LockResult<T>) -> T {
     result.unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// What an account's file is to become, as the newest request asked.
 #[derive(Clone)]
 enum Pending {
-    /// Write this layout.
     Write(SidebarLayout),
-    /// Remove the file (Reset).
     Remove,
 }
 
-/// What the last request that ran did to an account's file.
 #[derive(Clone, Copy)]
 struct Applied {
-    /// The file was removed (else a layout was written).
+    /// Else a layout was written.
     removed: bool,
-    /// The disk work worked.
     ok: bool,
 }
 
-/// What the store knows about one account's file.
 #[derive(Default)]
 struct Account {
-    /// The newest request that has not run yet. Requests are coalesced: the
-    /// newest one decides how the file ends, because a write replaces the
-    /// whole file and a removal deletes it.
+    /// The newest request that has not run yet.
     pending: Option<Pending>,
-    /// The last request that ran.
     applied: Option<Applied>,
 }
 
-/// The sidebar files in the data root, one per account.
+/// One file per account in the data root.
 ///
-/// Reads and writes run on [`blocking`] threads, which can overtake one
-/// another. So a request does not carry its own work: it records what the
-/// account's file is to become (`Write(layout)` or `Remove`, the newest
-/// request wins) and each job, under one lock, applies whatever is recorded
-/// when its turn comes. The file therefore always ends the way the last
-/// request asked, whichever job runs first. A load that finds a request
-/// waiting answers from it (the file on disk is older); otherwise it reads
-/// the file under the same lock, after any write in progress.
-///
-/// `Debug` shows how many accounts have something waiting and no path, ID or
-/// name.
+/// Blocking jobs can overtake one another, so a request only records what the
+/// file is to become, and each job applies the newest record under one lock:
+/// the file always ends as the last request asked. A load answers from a
+/// waiting request, else it reads the file under the same lock.
 #[derive(Clone)]
 pub struct DiskSidebar {
     paths: DataPaths,
@@ -208,7 +171,6 @@ impl fmt::Debug for DiskSidebar {
 }
 
 impl DiskSidebar {
-    /// A store for the sidebar files under `paths`.
     pub fn new(paths: DataPaths) -> Self {
         Self {
             paths,
@@ -217,7 +179,6 @@ impl DiskSidebar {
         }
     }
 
-    /// Records what the account's file is to become.
     fn request(&self, account: &UserId, pending: Pending) {
         unpoisoned(self.accounts.lock())
             .entry(account.clone())
@@ -225,9 +186,8 @@ impl DiskSidebar {
             .pending = Some(pending);
     }
 
-    /// Runs what is recorded for `account`, under the write lock, and says
-    /// what happened. When nothing is recorded, a job that ran later already
-    /// covered this request: `None`.
+    /// Call it with the `writing` lock held. `None` when another job already
+    /// covered this request.
     fn run_pending(
         paths: &DataPaths,
         accounts: &Mutex<HashMap<UserId, Account>>,
@@ -236,8 +196,8 @@ impl DiskSidebar {
         let pending = unpoisoned(accounts.lock())
             .get_mut(account)
             .and_then(|a| a.pending.take())?;
-        // The disk work runs with only the write lock held, so a request from
-        // the UI never waits for the disk.
+        // Only the write lock is held here, so a request from the UI never
+        // waits for the disk.
         let applied = match pending {
             Pending::Write(layout) => Applied {
                 removed: false,
@@ -259,7 +219,6 @@ impl DiskSidebar {
         &self,
         account: &UserId,
     ) -> impl Future<Output = SidebarLoad> + Send + 'static {
-        // A request still waiting is newer than the file.
         let waiting = unpoisoned(self.accounts.lock())
             .get(account)
             .and_then(|a| a.pending.clone());
@@ -269,7 +228,6 @@ impl DiskSidebar {
                 Some(Pending::Write(layout)) => SidebarLoad::Layout(layout),
                 Some(Pending::Remove) => SidebarLoad::Default,
                 None => blocking::run(move || {
-                    // After any write in progress, so the file is current.
                     let _guard = unpoisoned(writing.lock());
                     SidebarLoad::from(paths.read_sidebar(&account))
                 })
@@ -303,9 +261,8 @@ impl DiskSidebar {
                 let _guard = unpoisoned(writing.lock());
                 match Self::run_pending(&paths, &accounts, &account) {
                     Some(applied) => !applied.removed && applied.ok,
-                    // A later request ran first and covered this one. A later
-                    // write holds this layout or a newer one; a later reset
-                    // cancelled it.
+                    // Another job covered this request: a later write holds
+                    // this layout or a newer one, a later reset cancelled it.
                     None => unpoisoned(accounts.lock())
                         .get(&account)
                         .and_then(|a| a.applied)
@@ -331,10 +288,8 @@ impl DiskSidebar {
         async move {
             blocking::run(move || {
                 let _guard = unpoisoned(writing.lock());
-                // Reset worked only if the file was removed. When a later
-                // save ran first and covered this request, the file holds
-                // that layout: that save's success is not the reset's, and
-                // it is not a failure either.
+                // A later save that covered this request wrote its own layout:
+                // the reset neither worked nor failed.
                 let outcome = |applied: Applied| match (applied.removed, applied.ok) {
                     (true, true) => ResetOutcome::Removed,
                     (true, false) => ResetOutcome::Failed,
@@ -370,7 +325,6 @@ impl SidebarStore for DiskSidebar {
     }
 }
 
-/// A fake store that records every call and touches no disk.
 #[cfg(test)]
 pub use fake::{Call, MemorySidebar};
 

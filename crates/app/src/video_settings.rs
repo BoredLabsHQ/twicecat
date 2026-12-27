@@ -1,14 +1,6 @@
-//! The Video page of Settings (Phase 9 Task 11, and the two levels of
-//! Settings): the camera and the picture quality for people who want it to
-//! work, and, with **Show advanced settings** on, every knob the core and
-//! LiveKit allow for the camera and for screen sharing: size, frame rate,
-//! bitrate, codec, encoder, layers, SVC, what gives way under pressure, the
-//! camera's own capture mode, and the upload limit.
-//!
-//! Edits are made on a copy of the settings the core last echoed and sent
-//! whole ([`App::edit_video`]), as the audio settings are. The core clamps
-//! them and says what it changed (`VideoSettingsAdjusted`), which the page
-//! shows in words.
+//! Edits are made on a copy of the settings the core last echoed and sent whole
+//! ([`App::edit_video`]). The core clamps them and says what it changed
+//! (`VideoSettingsAdjusted`), which the page shows in words.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -24,7 +16,6 @@ use crate::state::{App, Message};
 use crate::text_safety::{MAX_NAME_CHARS, name_or_placeholder};
 use crate::video::QualityOption;
 
-/// Which number of a layer a control sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Dim {
     /// Width and height.
@@ -35,23 +26,19 @@ pub enum Dim {
     Bitrate,
 }
 
-/// One number of one layer: layer 0 is the top one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Field {
     /// 0 for the top layer, 1 and 2 for the layers under it.
     pub layer: u8,
-    /// Which number.
     pub dim: Dim,
 }
 
 impl Field {
-    /// The top layer's.
     pub const fn top(dim: Dim) -> Self {
         Self { layer: 0, dim }
     }
 }
 
-/// What a field holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Value {
     /// Left to the core.
@@ -62,7 +49,6 @@ pub enum Value {
     Size(u32, u32),
 }
 
-/// What `field` of `tuning` holds now.
 pub fn get(tuning: &VideoTuning, field: Field) -> Value {
     let (w, h, fps, kbps) = if field.layer == 0 {
         (tuning.width, tuning.height, tuning.fps, tuning.bitrate_kbps)
@@ -81,8 +67,7 @@ pub fn get(tuning: &VideoTuning, field: Field) -> Value {
     }
 }
 
-/// Sets `field` of `tuning`. Layers under the top that end up all automatic
-/// are dropped, so the file stays as short as what was chosen.
+/// Lower layers that end up all automatic are dropped, so the file stays short.
 pub fn set(tuning: &mut VideoTuning, field: Field, value: Value) {
     if field.layer > 0 {
         let at = usize::from(field.layer) - 1;
@@ -135,7 +120,6 @@ pub fn set(tuning: &mut VideoTuning, field: Field, value: Value) {
     }
 }
 
-/// Sizes a menu offers.
 pub const SIZES: [(u32, u32); 8] = [
     (426, 240),
     (640, 360),
@@ -146,23 +130,19 @@ pub const SIZES: [(u32, u32); 8] = [
     (2560, 1440),
     (3840, 2160),
 ];
-/// Frame rates a menu offers.
 pub const RATES: [u32; 9] = [5, 10, 15, 24, 30, 48, 60, 90, 120];
-/// Bitrates a menu offers, kb/s.
+/// In kb/s.
 pub const BITRATES: [u32; 10] = [
     250, 500, 1_000, 2_000, 4_000, 6_000, 8_000, 12_000, 20_000, 40_000,
 ];
-/// Upload limits a menu offers, kb/s.
+/// In kb/s.
 pub const CAPS: [u32; 7] = [500, 1_000, 2_000, 4_000, 8_000, 16_000, 32_000];
 
-/// An entry of a numbers menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pick {
     /// Left to the core.
     Auto,
-    /// A listed number.
     Number(u32),
-    /// A listed size.
     Size(u32, u32),
     /// Type it.
     Custom,
@@ -171,14 +151,11 @@ pub enum Pick {
 /// A [`Pick`] with the unit it is in, for the menu's words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PickOption {
-    /// What the menu is about.
     pub dim: Dim,
-    /// The entry.
     pub pick: Pick,
 }
 
 impl PickOption {
-    /// The entries of the menu for `dim`: automatic, the list, custom.
     pub fn menu(dim: Dim) -> Vec<Self> {
         let mut out = vec![Self {
             dim,
@@ -205,8 +182,7 @@ impl PickOption {
         out
     }
 
-    /// The entry that shows `value`: a listed one, else custom. `typing`
-    /// keeps custom shown while its field is being filled in.
+    /// `typing` keeps the custom entry shown while its field is being filled in.
     pub fn showing(dim: Dim, value: Value, typing: bool) -> Self {
         let pick = match value {
             _ if typing => Pick::Custom,
@@ -246,8 +222,7 @@ impl fmt::Display for PickOption {
     }
 }
 
-/// What typed text says for `dim`: a size such as `1600x900`, or a whole
-/// number. `None` when it says nothing usable.
+/// A size such as `1600x900`, or a whole number. `None` when the text says nothing usable.
 pub fn parse(dim: Dim, text: &str) -> Option<Value> {
     let text = text.trim();
     match dim {
@@ -273,12 +248,10 @@ pub fn text_of(value: Value) -> String {
     }
 }
 
-/// The camera menu's entries.
 #[derive(Clone, Debug)]
 pub struct CameraChoice {
-    /// What the setting stores; `None` follows the system's default.
+    /// `None` follows the system's default.
     pub id: Option<VideoDeviceId>,
-    /// What the menu shows.
     pub label: String,
 }
 
@@ -294,9 +267,7 @@ impl fmt::Display for CameraChoice {
     }
 }
 
-/// The camera menu and the entry that is chosen: "System default", the
-/// cameras, and the saved camera when it is not plugged in now (it stays
-/// chosen and comes back).
+/// The entries and the chosen one. A saved camera that is not plugged in now stays in the menu.
 pub fn camera_menu(
     cameras: &[VideoDevice],
     chosen: Option<&VideoDeviceId>,
@@ -326,7 +297,6 @@ pub fn camera_menu(
     (menu, selected)
 }
 
-/// An encoder menu entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncoderOption(pub EncoderChoice);
 
@@ -344,12 +314,11 @@ impl fmt::Display for EncoderOption {
     }
 }
 
-/// A codec menu entry: automatic, or one codec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CodecOption(pub Option<VideoCodec>);
 
 impl CodecOption {
-    /// The codecs that can be sent (H.265 is received only).
+    /// H.265 is missing because it is received only.
     pub const ALL: [Self; 5] = [
         Self(None),
         Self(Some(VideoCodec::H264)),
@@ -372,12 +341,10 @@ impl fmt::Display for CodecOption {
     }
 }
 
-/// How many simulcast layers: automatic, or 1 to 3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayersOption(pub Option<u8>);
 
 impl LayersOption {
-    /// The menu.
     pub const ALL: [Self; 4] = [Self(None), Self(Some(1)), Self(Some(2)), Self(Some(3))];
 }
 
@@ -391,12 +358,11 @@ impl fmt::Display for LayersOption {
     }
 }
 
-/// The scalability mode menu: none (simulcast), or one of the modes.
+/// None means simulcast.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SvcOption(pub Option<String>);
 
 impl SvcOption {
-    /// The menu.
     pub fn all() -> Vec<Self> {
         std::iter::once(Self(None))
             .chain(
@@ -417,12 +383,11 @@ impl fmt::Display for SvcOption {
     }
 }
 
-/// What gives way under pressure: the menu.
+/// What gives way under pressure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DegradationOption(pub Option<DegradationChoice>);
 
 impl DegradationOption {
-    /// The menu.
     pub const ALL: [Self; 4] = [
         Self(None),
         Self(Some(DegradationChoice::KeepFrameRate)),
@@ -442,12 +407,10 @@ impl fmt::Display for DegradationOption {
     }
 }
 
-/// The general codec menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GeneralCodecOption(pub VideoCodecChoice);
 
 impl GeneralCodecOption {
-    /// The menu.
     pub const ALL: [Self; 2] = [
         Self(VideoCodecChoice::H264),
         Self(VideoCodecChoice::Av1WhenPossible),
@@ -463,12 +426,10 @@ impl fmt::Display for GeneralCodecOption {
     }
 }
 
-/// The camera's pixel format menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FormatOption(pub CameraFormat);
 
 impl FormatOption {
-    /// The menu.
     pub const ALL: [Self; 4] = [
         Self(CameraFormat::Auto),
         Self(CameraFormat::Nv12),
@@ -488,7 +449,6 @@ impl fmt::Display for FormatOption {
     }
 }
 
-/// The camera's capture mode menu: automatic, or a mode the camera lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModeOption(pub Option<VideoMode>);
 
@@ -501,19 +461,16 @@ impl fmt::Display for ModeOption {
     }
 }
 
-/// An upload limit menu entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapOption {
-    /// No limit.
     None,
-    /// A listed limit, kb/s.
+    /// In kb/s.
     Limit(u32),
     /// Type it.
     Custom,
 }
 
 impl CapOption {
-    /// The menu.
     pub fn all() -> Vec<Self> {
         let mut out = vec![Self::None];
         out.extend(CAPS.map(Self::Limit));
@@ -521,7 +478,6 @@ impl CapOption {
         out
     }
 
-    /// The entry that shows `cap`.
     pub fn showing(cap: Option<u32>, typing: bool) -> Self {
         match cap {
             _ if typing => Self::Custom,
@@ -542,78 +498,54 @@ impl fmt::Display for CapOption {
     }
 }
 
-/// A control of the Video page.
 #[derive(Clone, Debug, PartialEq)]
 pub enum VideoSettingsMessage {
-    /// The camera menu.
     Camera(Option<VideoDeviceId>),
-    /// The camera's quality.
     CameraQuality(QualityOption),
-    /// The screen share's quality.
     ScreenQuality(QualityOption),
-    /// "Use the graphics card to encode video".
     Hardware(bool),
-    /// "Remember the screen I pick".
     RememberScreen(bool),
-    /// "Use the integrated GPU on battery".
     PreferIntegrated(bool),
-    /// The general codec menu.
     GeneralCodec(GeneralCodecOption),
-    /// The upload limit menu.
     Cap(CapOption),
-    /// The upload limit's field was typed in.
     CapText(String),
-    /// **Show my camera** / **Hide my camera**.
     Preview(bool),
     /// A numbers menu of a kind's tuning.
     Number(VideoKind, Field, Pick),
-    /// A custom field was typed in.
     Text(VideoKind, Field, String),
-    /// Enter in a custom field: it is applied.
+    /// Enter in a custom field.
     Apply(VideoKind, Field),
-    /// The codec menu of a kind.
     Codec(VideoKind, CodecOption),
-    /// The encoder menu of a kind.
     Encoder(VideoKind, EncoderOption),
-    /// The layers menu of a kind.
     Layers(VideoKind, LayersOption),
-    /// The SVC menu of a kind.
     Svc(VideoKind, SvcOption),
-    /// The degradation menu of a kind.
     Degradation(VideoKind, DegradationOption),
     /// **Reset to automatic** for a kind.
     Reset(VideoKind),
-    /// The camera's capture mode menu.
     CaptureMode(ModeOption),
-    /// The camera's pixel format menu.
     CaptureFormat(FormatOption),
 }
 
-/// The state of the Video page.
 #[derive(Debug, Default)]
 pub struct VideoSettingsUi {
-    /// The Video page of Settings is on screen.
     pub inline: bool,
-    /// The camera preview was asked for and not stopped.
+    /// Asked for and not stopped.
     pub preview: bool,
     /// The custom fields shown (their menu says Custom).
     pub typing: HashSet<(VideoKind, Field)>,
-    /// What is typed in a custom field.
     pub text: HashMap<(VideoKind, Field), String>,
     /// Fields whose typed text said nothing usable.
     pub bad: HashSet<(VideoKind, Field)>,
     /// The upload limit's custom field is shown.
     pub cap_typing: bool,
-    /// What is typed in it.
     pub cap_text: String,
 }
 
-/// Most characters of a number typed in a custom field.
+/// Of a number typed in a custom field.
 pub const MAX_TYPED: usize = 16;
 
 impl App {
-    /// The Video page of Settings comes on screen or goes: it asks the core
-    /// for what it shows, and a camera preview it started stops with it.
+    /// A camera preview started on the page stops with it.
     pub(crate) fn video_inline(&mut self, shown: bool) -> Task<Message> {
         if self.calls.video.ui.inline == shown {
             return Task::none();
@@ -639,9 +571,8 @@ impl App {
         }
     }
 
-    /// Copies the echoed settings, changes them and sends the whole value
-    /// when it changed. Before the first echo there is nothing to change: the
-    /// settings are asked for again.
+    /// Sends the settings whole when `change` changed them. Before the first echo there is nothing
+    /// to change, so they are asked for again.
     pub(crate) fn edit_video(&mut self, change: impl FnOnce(&mut VideoSettings)) -> Task<Message> {
         let Some(now) = &self.calls.video.settings else {
             return self.send(Command::GetVideoSettings);
@@ -669,7 +600,6 @@ impl App {
         })
     }
 
-    /// A control of the Video page.
     pub(crate) fn on_video_settings(&mut self, message: VideoSettingsMessage) -> Task<Message> {
         use VideoSettingsMessage as M;
         if !self.calls.video.ui.inline {
@@ -677,8 +607,6 @@ impl App {
         }
         match message {
             M::Camera(id) => {
-                // A preview of the old camera ends; the person starts the
-                // next one.
                 let stop = self.stop_preview();
                 Task::batch([stop, self.edit_video(|s| s.camera = id)])
             }

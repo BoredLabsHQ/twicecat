@@ -1,11 +1,6 @@
 //! Media in the timeline: box sizes, bounded decoding of untrusted images, the
-//! thumbnail cache, and the file-name rules for cards and saving (plan Q7,
-//! Q8, Task 9).
-//!
-//! Everything here is pure, so `update` and the views can be tested without a
-//! window. Image bytes come from other users through the homeserver, so they
-//! are decoded here, with an explicit format allow-list and `image` limits,
-//! into plain pixels. They never go to the renderer as they are.
+//! thumbnail cache, and the file-name rules. Image bytes come from other users, so
+//! only decoded pixels ever go to the renderer.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -16,32 +11,30 @@ use iced::Size;
 use iced::widget::image::Handle;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, Limits, RgbaImage};
+use twicecat_core::api::input::is_bidi_control;
 use twicecat_core::api::{MediaContent, MediaKind, RoomId};
 
 use crate::text_safety;
 
-/// A cached item: the room and the timeline item ID.
+/// The room and the timeline item ID.
 pub type Key = (RoomId, String);
 
-/// The widest inline box, in pixels.
+/// In pixels.
 pub const BOX_MAX_W: f32 = 400.0;
-/// The tallest inline box, in pixels.
+/// In pixels.
 pub const BOX_MAX_H: f32 = 300.0;
 /// The box when the sender gave no usable size.
 pub const BOX_DEFAULT: Size = Size::new(320.0, 180.0);
-/// The widest or tallest image the decoder accepts, in pixels.
+/// In pixels.
 pub const MAX_SIDE: u32 = 16_384;
-/// The most memory the decoder may use for one image, in bytes.
+/// For one image, in bytes.
 pub const MAX_ALLOC: u64 = 256 * 1024 * 1024;
-/// The byte budget of the thumbnail cache.
+/// In bytes.
 pub const THUMB_BUDGET: usize = 64 * 1024 * 1024;
 
-/// The size of the box an image is drawn in.
-///
-/// The sender's width and height are scaled to fit 400 x 300 and never
-/// enlarged. The size is never zero. Without both numbers (or with a zero),
-/// it is 320 x 180. The box is fixed before any bytes arrive, so a loading
-/// image never changes the height of its row.
+/// The box an image is drawn in: the sender's size scaled down to fit, never
+/// enlarged. It is fixed before any bytes arrive, so a loading image never changes
+/// the height of its row.
 ///
 /// ```
 /// use twicecat_app::media::media_box;
@@ -52,13 +45,11 @@ pub fn media_box(width: Option<u32>, height: Option<u32>) -> Size {
     let (Some(w), Some(h)) = (width.filter(|w| *w > 0), height.filter(|h| *h > 0)) else {
         return BOX_DEFAULT;
     };
-    // f32 holds any u32 well enough here; the result is rounded to pixels.
     let (w, h) = (w as f32, h as f32);
     let scale = (BOX_MAX_W / w).min(BOX_MAX_H / h).min(1.0);
     Size::new((w * scale).round().max(1.0), (h * scale).round().max(1.0))
 }
 
-/// The limits for decoding untrusted images.
 pub fn decode_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
@@ -67,19 +58,15 @@ pub fn decode_limits() -> Limits {
     limits
 }
 
-/// Decodes untrusted bytes to pixels (first frame of a GIF), or `None`,
-/// turned the way their EXIF orientation says (phone photos are often
-/// stored on their side).
+/// [`decode_oriented`], as RGBA pixels.
 pub(crate) fn decode_rgba(bytes: &[u8], limits: Limits) -> Option<RgbaImage> {
     Some(decode_oriented(bytes, limits)?.0.into_rgba8())
 }
 
-/// Decodes untrusted bytes (PNG, JPEG, WebP or the first frame of a GIF)
-/// and applies their EXIF orientation. Returns the picture as it is shown
-/// and the orientation that was applied, or `None` for anything else.
-///
-/// The header is checked against `limits` before any pixel buffer exists,
-/// and the RGBA size against `limits.max_alloc`.
+/// Decodes untrusted bytes (the first frame of a GIF) and applies their EXIF
+/// orientation, which is returned too. The header is checked against `limits`
+/// before any pixel buffer exists. `from_decoder` does not reserve against
+/// `max_alloc`, so the RGBA size is checked here.
 pub(crate) fn decode_oriented(bytes: &[u8], limits: Limits) -> Option<(DynamicImage, Orientation)> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -93,8 +80,6 @@ pub(crate) fn decode_oriented(bytes: &[u8], limits: Limits) -> Option<(DynamicIm
     }
     let max_alloc = limits.max_alloc;
     reader.limits(limits);
-    // `into_decoder` applies the limits to the header; `from_decoder` does
-    // not reserve against `max_alloc`, so the RGBA size is checked here.
     let mut decoder = reader.into_decoder().ok()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let (w, h) = decoder.dimensions();
@@ -106,11 +91,7 @@ pub(crate) fn decode_oriented(bytes: &[u8], limits: Limits) -> Option<(DynamicIm
     Some((picture, orientation))
 }
 
-/// Decodes untrusted bytes into an image handle and its size, or `None`.
-///
-/// Only PNG, JPEG, WebP and GIF are accepted (a GIF gives its first frame),
-/// and an image over `limits` is refused from its header, before the pixel
-/// buffer exists. The bytes are never given to the renderer as they are.
+/// [`decode_oriented`] into an image handle and its size.
 pub fn decode_media(bytes: &[u8], limits: Limits) -> Option<(Handle, u32, u32)> {
     let rgba = decode_rgba(bytes, limits)?;
     let (width, height) = rgba.dimensions();
@@ -121,20 +102,16 @@ pub fn decode_media(bytes: &[u8], limits: Limits) -> Option<(Handle, u32, u32)> 
     ))
 }
 
-/// Pixels ready for the renderer, with their size. `Debug` shows the size
-/// only.
+/// `Debug` shows the size only.
 #[derive(Clone)]
 pub struct Decoded {
-    /// The plain RGBA pixels.
     pub handle: Handle,
-    /// Width in pixels.
     pub width: u32,
-    /// Height in pixels.
     pub height: u32,
 }
 
 impl Decoded {
-    /// What the pixels cost in memory, in bytes.
+    /// In bytes of memory.
     pub fn cost(&self) -> usize {
         (self.width as usize)
             .saturating_mul(self.height as usize)
@@ -148,22 +125,19 @@ impl fmt::Debug for Decoded {
     }
 }
 
-/// What the cache knows about one thumbnail.
 #[derive(Clone, Debug)]
 pub enum Thumb {
-    /// Decoded and ready to draw.
     Ready(Decoded),
-    /// The core had no preview, or the bytes failed validation. Not retried
-    /// while the entry is cached.
+    /// No preview, or the bytes failed validation. Not retried while the entry is
+    /// cached.
     Unavailable,
 }
 
-/// What a "no preview" entry is charged, in bytes.
+/// What a [`Thumb::Unavailable`] entry is charged, in bytes.
 const UNAVAILABLE_COST: usize = 64;
 
-/// Decodes a thumbnail for the timeline: validated like any image, then
-/// scaled down to fit 400 x 300 so the renderer never holds more than a
-/// box's worth of pixels. `None` when the bytes are refused.
+/// Scaled down to the largest box, so the renderer never holds more pixels than are
+/// drawn.
 pub fn decode_thumbnail(bytes: &[u8]) -> Option<Decoded> {
     let rgba = decode_rgba(bytes, decode_limits())?;
     let (width, height) = rgba.dimensions();
@@ -182,7 +156,6 @@ pub fn decode_thumbnail(bytes: &[u8]) -> Option<Decoded> {
     })
 }
 
-/// Decodes a full-size image for the viewer, within [`decode_limits`].
 pub fn decode_full(bytes: &[u8]) -> Option<Decoded> {
     let (handle, width, height) = decode_media(bytes, decode_limits())?;
     Some(Decoded {
@@ -201,7 +174,6 @@ pub struct MediaCache {
 }
 
 impl MediaCache {
-    /// An empty cache.
     pub fn new(budget: usize) -> Self {
         Self {
             budget,
@@ -211,32 +183,26 @@ impl MediaCache {
         }
     }
 
-    /// Bytes used.
+    /// In bytes.
     pub fn used(&self) -> usize {
         self.used
     }
 
-    /// Number of entries.
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// No entries.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// Drops everything.
     pub fn clear(&mut self) {
         self.entries.clear();
         self.used = 0;
     }
 
-    /// Stores an entry.
-    ///
-    /// Older entries go first until the new one fits. An entry bigger than
-    /// the whole budget is refused (`false`) and evicts nothing. Replacing a
-    /// key frees its old cost first.
+    /// Evicts the oldest entries until the new one fits. An entry bigger than the whole
+    /// budget is refused (`false`) and evicts nothing.
     pub fn insert(&mut self, key: Key, value: Thumb, cost: usize) -> bool {
         if cost > self.budget {
             return false;
@@ -275,27 +241,26 @@ impl MediaCache {
         }
     }
 
-    /// Reads without marking.
+    /// Reads without marking as used.
     pub fn peek(&self, key: &Key) -> Option<&Thumb> {
         self.entries.get(key).map(|(value, _, _)| value)
     }
 }
 
-/// The most thumbnails being fetched or decoded at once.
+/// Thumbnails being fetched or decoded at once.
 pub const MAX_PENDING: usize = 24;
-/// The most saves waiting for the core's answer.
+/// Saves waiting for the core's answer.
 const MAX_SAVING: usize = 16;
-/// The most saved paths kept for **Open**.
+/// Saved paths kept for **Open**.
 const MAX_SAVED: usize = 64;
-/// The longest file name drawn, in characters.
+/// Longest file name drawn, in characters.
 pub const MAX_NAME_CHARS: usize = 96;
 
-/// A path from the user's save dialog. `Debug` hides it.
+/// `Debug` hides it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SavePath(PathBuf);
 
 impl SavePath {
-    /// Borrows the path.
     pub fn as_path(&self) -> &Path {
         &self.0
     }
@@ -313,14 +278,12 @@ impl fmt::Debug for SavePath {
     }
 }
 
-/// Whether `path` can be handed to `SaveMedia`: absolute, with a file name
-/// that is not `..` or a root. It comes from the dialog; a relative path
-/// would land wherever the process happens to run.
+/// Absolute, with a file name: a relative path would land wherever the process
+/// happens to run.
 pub fn save_path_usable(path: &Path) -> bool {
     path.is_absolute() && path.file_name().is_some()
 }
 
-/// The viewer's state.
 #[derive(Clone, Debug)]
 enum ViewerState {
     Loading,
@@ -328,15 +291,13 @@ enum ViewerState {
     Failed,
 }
 
-/// The full-size viewer: one item, one decoded image at a time.
+/// Holds one decoded image at a time.
 pub struct Viewer {
-    /// The image being viewed.
     pub key: Key,
     state: ViewerState,
 }
 
 impl Viewer {
-    /// The decoded full image, once there is one.
     pub fn decoded(&self) -> Option<&Decoded> {
         match &self.state {
             ViewerState::Ready(decoded) => Some(decoded),
@@ -344,7 +305,6 @@ impl Viewer {
         }
     }
 
-    /// The fetch or the decode failed.
     pub fn failed(&self) -> bool {
         matches!(self.state, ViewerState::Failed)
     }
@@ -361,7 +321,6 @@ impl fmt::Debug for Viewer {
 
 /// The bar that asks "Open <file name>?" before a saved file is opened.
 pub struct OpenBar {
-    /// The item.
     pub key: Key,
     path: PathBuf,
     name: String,
@@ -369,20 +328,16 @@ pub struct OpenBar {
 }
 
 impl OpenBar {
-    /// The question, with the sanitised name of the file that would open.
     pub fn question(&self) -> String {
         format!("Open {}?", self.name)
     }
 
-    /// The warning under the question when the file may run code (see
-    /// [`may_run_code`]).
     pub fn warning(&self) -> Option<&'static str> {
         self.may_run_code.then_some(
             "This file can run a program on your computer. Open it only if you trust the sender.",
         )
     }
 
-    /// The saved file.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -395,18 +350,13 @@ impl fmt::Debug for OpenBar {
     }
 }
 
-/// Everything the app knows about media in the open room: decoded
-/// thumbnails, fetches in flight, the viewer, saves and the open question.
 pub struct MediaModel {
     cache: MediaCache,
     pending: HashSet<Key>,
-    /// The full-size viewer, while open.
     pub viewer: Option<Viewer>,
     /// Saves sent to the core and not answered yet.
     saving: Vec<(Key, PathBuf)>,
-    /// Files the core saved, for **Open**.
     saved: Vec<(Key, PathBuf)>,
-    /// The open question, while asked.
     pub open_bar: Option<OpenBar>,
 }
 
@@ -439,14 +389,12 @@ impl fmt::Debug for MediaModel {
 }
 
 impl MediaModel {
-    /// What is known about the thumbnail of `key`.
     pub fn thumb(&self, key: &Key) -> Option<&Thumb> {
         self.cache.peek(key)
     }
 
-    /// Whether a thumbnail of `key` should be requested now. When it is
-    /// cached this marks it as recently used; when it is neither cached nor
-    /// in flight (and not too many are), it is marked as in flight.
+    /// Whether to request the thumbnail now. This also marks a cached one as recently
+    /// used, or the new request as in flight.
     pub fn needs_fetch(&mut self, key: &Key) -> bool {
         if self.cache.touch(key) || self.pending.contains(key) {
             return false;
@@ -458,18 +406,15 @@ impl MediaModel {
         true
     }
 
-    /// A thumbnail of `key` is in flight.
     pub fn is_pending(&self, key: &Key) -> bool {
         self.pending.contains(key)
     }
 
-    /// The core could not give a thumbnail.
     pub fn thumb_failed(&mut self, key: &Key) {
         self.thumb_decoded(key, None);
     }
 
-    /// A thumbnail was decoded (`None`: refused). Ignored unless it was asked
-    /// for.
+    /// `None`: refused. Ignored unless it was asked for.
     pub fn thumb_decoded(&mut self, key: &Key, decoded: Option<Decoded>) {
         if !self.pending.remove(key) {
             return;
@@ -489,7 +434,7 @@ impl MediaModel {
         }
     }
 
-    /// Opens the viewer on `key`, dropping any image it showed.
+    /// Drops any image the viewer showed.
     pub fn open_viewer(&mut self, key: Key) {
         self.viewer = Some(Viewer {
             key,
@@ -497,7 +442,6 @@ impl MediaModel {
         });
     }
 
-    /// Closes the viewer and drops the full image.
     pub fn close_viewer(&mut self) {
         self.viewer = None;
     }
@@ -509,8 +453,7 @@ impl MediaModel {
             .is_some_and(|v| v.key == *key && matches!(v.state, ViewerState::Loading))
     }
 
-    /// The full image was decoded (`None`: failed). Ignored unless the viewer
-    /// still waits for `key`.
+    /// `None`: failed. Ignored unless the viewer still waits for `key`.
     pub fn viewer_decoded(&mut self, key: &Key, decoded: Option<Decoded>) {
         if !self.viewer_wants(key) {
             return;
@@ -523,7 +466,6 @@ impl MediaModel {
         }
     }
 
-    /// A save to `path` was sent to the core.
     pub fn begin_save(&mut self, key: Key, path: PathBuf) {
         self.saving.retain(|(k, _)| *k != key);
         if self.saving.len() >= MAX_SAVING {
@@ -532,7 +474,7 @@ impl MediaModel {
         self.saving.push((key, path));
     }
 
-    /// The core saved `key`; only a save this app started counts.
+    /// Only a save this app started counts.
     pub fn finish_save(&mut self, key: &Key) {
         let Some(at) = self.saving.iter().position(|(k, _)| k == key) else {
             return;
@@ -545,13 +487,12 @@ impl MediaModel {
         self.saved.push((key, path));
     }
 
-    /// A save in `room` failed; the core does not say which, so every
-    /// waiting save of the room is forgotten.
+    /// The core does not say which save failed, so every waiting save of the room is
+    /// forgotten.
     pub fn fail_saves(&mut self, room: &RoomId) {
         self.saving.retain(|((r, _), _)| r != room);
     }
 
-    /// Where `key` was saved.
     pub fn saved_path(&self, key: &Key) -> Option<&Path> {
         self.saved
             .iter()
@@ -559,16 +500,14 @@ impl MediaModel {
             .map(|(_, path)| path.as_path())
     }
 
-    /// Whether **Open** is offered for `key`: it was saved in this session.
-    /// Any type may be opened; the bar asks first, and warns when the file
-    /// may run code.
+    /// Whether **Open** is offered: the file was saved in this session. Any type may be
+    /// opened; the bar asks first.
     pub fn open_allowed(&self, key: &Key) -> bool {
         self.saved_path(key).is_some()
     }
 
-    /// Asks "Open <file name>?" for `key`, if it was saved. The bar warns
-    /// when the sender-given `filename` or the name the user saved it under
-    /// may run code.
+    /// Asks before opening. The bar warns when the sender's `filename` or the name the
+    /// user saved it under may run code.
     pub fn ask_open(&mut self, key: &Key, filename: &str) {
         let Some(path) = self.saved_path(key).map(Path::to_path_buf) else {
             return;
@@ -585,32 +524,28 @@ impl MediaModel {
         });
     }
 
-    /// Forgets everything (logout).
     pub fn clear(&mut self) {
         *self = Self::default();
     }
 
-    /// Forgets what belongs to the open room's view: the viewer and the
-    /// question. Thumbnails stay cached (they are keyed by room).
+    /// Thumbnails stay cached (they are keyed by room).
     pub fn reset_view(&mut self) {
         self.viewer = None;
         self.open_bar = None;
     }
 }
 
-/// A file name for display: sanitised by `text_safety` and capped.
+/// A sanitised file name, cut at the end; see [`file_title`].
 pub fn card_name(filename: &str) -> String {
     text_safety::name_or_placeholder(filename, MAX_NAME_CHARS)
 }
 
-/// A file name for a dialog (the upload confirmation, the viewer's bar):
-/// sanitised, and when longer than [`MAX_NAME_CHARS`] cut in the middle, so the
-/// end of the name (its extension) is always shown. [`card_name`] cuts the end.
+/// A sanitised file name for a dialog, cut in the middle so that its extension is
+/// always shown.
 pub fn file_title(filename: &str) -> String {
     crate::verification::elide_middle(filename, MAX_NAME_CHARS)
 }
 
-/// The word for a kind of media.
 pub fn kind_label(kind: MediaKind) -> &'static str {
     match kind {
         MediaKind::Image => "Image",
@@ -620,8 +555,7 @@ pub fn kind_label(kind: MediaKind) -> &'static str {
     }
 }
 
-/// The type line of a card: the declared MIME type (sanitised), or the word
-/// for the kind.
+/// The declared MIME type (sanitised), or the word for the kind.
 pub fn type_label(media: &MediaContent) -> String {
     match media.mimetype.as_deref().map(str::trim) {
         Some(mime) if !mime.is_empty() => text_safety::one_line_capped(mime, 64),
@@ -629,7 +563,7 @@ pub fn type_label(media: &MediaContent) -> String {
     }
 }
 
-/// A size such as "1.5 MB" (decimal units), or "unknown size".
+/// Decimal units.
 ///
 /// ```
 /// use twicecat_app::media::size_label;
@@ -656,16 +590,13 @@ pub fn size_label(size: Option<u64>) -> String {
     format!("{value:.1} {unit}")
 }
 
-/// Whether a message's text is a real caption: the core sends the file name
-/// as the body when there is none.
+/// The core sends the file name as the body when there is no caption.
 pub fn has_caption(body: &str, media: &MediaContent) -> bool {
     !body.trim().is_empty() && body != media.filename
 }
 
-/// Extensions that are never opened (plan Q8, plus shortcuts, registry and
-/// script files that start something on open).
-// Programs, scripts, installers, shortcuts and links, help files, web
-// pages, disk images, and their macOS counterparts.
+/// Programs, scripts, installers, shortcuts and links, help files, web pages, disk
+/// images, and their macOS counterparts. Opening one adds a warning.
 const RUNS_CODE_EXTENSIONS: &[&str] = &[
     "exe",
     "msi",
@@ -741,12 +672,8 @@ const RUNS_CODE_EXTENSIONS: &[&str] = &[
     "prefpane",
 ];
 
-/// Whether a file with this name may run code when the system opens it.
-///
-/// The extensions of programs, scripts, installers, shortcuts and links,
-/// web pages, and any name without an extension, which may be an
-/// executable. Case-insensitive. Opening such a file is still allowed after
-/// the confirmation; the bar warns about it.
+/// Whether a file with this name may run code when the system opens it. A name
+/// without an extension may be an executable.
 ///
 /// ```
 /// use twicecat_app::media::may_run_code;
@@ -767,12 +694,8 @@ pub fn may_run_code(name: &str) -> bool {
     RUNS_CODE_EXTENSIONS.contains(&extension.as_str())
 }
 
-/// The name offered in the save dialog.
-///
-/// Path separators, control characters and bidi controls are removed, every
-/// `..` goes, and surrounding blanks and dots are trimmed. An empty result is
-/// `download`. The user still picks the real path in the dialog; this only
-/// keeps the sender's name from steering it.
+/// The name offered in the save dialog, without anything that could make the
+/// sender's name steer the path the user picks.
 ///
 /// ```
 /// use twicecat_app::media::suggested_file_name;
@@ -798,10 +721,8 @@ pub fn suggested_file_name(name: &str) -> String {
     trimmed[..cut].to_owned()
 }
 
-/// The name offered when saving media sent at `sent`: the sender's name
-/// cleaned by [`suggested_file_name`], with the sent time added when that
-/// name is a generic one. Element Web names every pasted picture
-/// `image.png`, so without it every save proposes the same name.
+/// [`suggested_file_name`], with the sent time added to a generic name: Element Web
+/// names every pasted picture `image.png`.
 pub fn save_name<Tz: chrono::TimeZone>(filename: &str, sent: &chrono::DateTime<Tz>) -> String
 where
     Tz::Offset: fmt::Display,
@@ -833,17 +754,10 @@ const GENERIC_STEMS: &[&str] = &[
     "untitled",
 ];
 
-/// The longest suggested file name, in bytes (the usual file system limit).
+/// The usual file system limit.
 const MAX_NAME_BYTES: usize = 255;
 
-/// Bidi controls and isolates, which can reorder how a name reads.
-fn is_bidi_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
-}
-
+/// These can reorder how a name reads.
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;

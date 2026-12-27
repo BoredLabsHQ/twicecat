@@ -1,12 +1,5 @@
-//! The room panel (UI review fixes, Task 3): a column beside the room pane
-//! with a tab strip (Members, Info, and Thread while a thread is open). The
-//! Thread tab holds the thread's timeline, a text field and **Send**
-//! (plan Q16, Task 13); Members arrived in Task 4, Info in Task 5.
-//!
-//! The panel is always one slot of the main row (an empty space when closed)
-//! and the thread view always has three children (header, timeline,
-//! composer), so opening or closing it never resets the room timeline's
-//! scroll or the room composer's focus.
+//! The room panel: a column beside the room pane with the Members, Info and
+//! Thread tabs.
 
 use chrono::Local;
 use iced::widget::text::Wrapping;
@@ -25,7 +18,8 @@ use crate::ui::icons::Icon;
 use crate::ui::kit;
 use crate::ui::tokens;
 
-/// The panel, or an empty slot when it is closed.
+/// An empty slot when closed, so the room timeline's scroll and the composer's
+/// focus survive.
 pub fn slot(app: &App, layout: PaneLayout) -> Element<'_, Message> {
     if layout.room_panel && app.room_panel_shown() {
         view(app, layout.panel_fills)
@@ -34,9 +28,8 @@ pub fn slot(app: &App, layout: PaneLayout) -> Element<'_, Message> {
     }
 }
 
-/// The tab strip and the close button. With `fills` (a narrow window) the
-/// header also carries the room's name and lock and the trust tag of a direct
-/// message, since the room header is out of sight.
+/// With `fills` (a narrow window) the room header is out of sight, so this one
+/// carries the room's name and the trust tag.
 fn header<'a>(app: &'a App, fills: bool) -> Element<'a, Message> {
     let mut head: Vec<Element<'a, Message>> = Vec::new();
     if fills {
@@ -61,7 +54,7 @@ fn header<'a>(app: &'a App, fills: bool) -> Element<'a, Message> {
         .into()
 }
 
-/// The tabs: Members, Info, and Thread only while a thread is open.
+/// Thread is there only while a thread is open.
 fn tab_strip(app: &App) -> Element<'_, Message> {
     let thread = app.threads.panel.is_some().then_some(RoomPanelTab::Thread);
     let tabs = [RoomPanelTab::Members, RoomPanelTab::Info]
@@ -90,7 +83,7 @@ fn tab_label(tab: RoomPanelTab) -> &'static str {
     }
 }
 
-/// The panel. With `fills` it takes the room pane's width (a narrow window).
+/// With `fills` it takes the room pane's width.
 fn view(app: &App, fills: bool) -> Element<'_, Message> {
     let content: Element<'_, Message> = match (app.room_panel.tab, &app.threads.panel) {
         (RoomPanelTab::Thread, Some(panel)) => thread_body(app, panel),
@@ -119,7 +112,6 @@ fn view(app: &App, fills: bool) -> Element<'_, Message> {
     .into()
 }
 
-/// The thread's timeline and its composer.
 fn thread_body<'a>(app: &'a App, panel: &'a ThreadPanel) -> Element<'a, Message> {
     let theme = app.current_theme();
     let now = Local::now().timestamp_millis();
@@ -141,8 +133,7 @@ fn thread_body<'a>(app: &'a App, panel: &'a ThreadPanel) -> Element<'a, Message>
         .into()
 }
 
-/// The text field with **Attach...** and **Send**. Enter sends; the field
-/// holds one line (the room's composer is the place for long text).
+/// One line only: Enter sends.
 fn composer(panel: &ThreadPanel) -> Element<'_, Message> {
     let attach = kit::secondary_button(
         "Attach\u{2026}",

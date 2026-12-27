@@ -1,7 +1,3 @@
-//! The verification dialog's state (plan Task 11): one flow, followed by its
-//! ID, and the QR code as an image that lives only while a QR phase does.
-//! Pure: only `App`'s handlers in this file send commands.
-
 use std::fmt;
 use std::time::Duration;
 
@@ -15,27 +11,21 @@ use twicecat_core::api::{
 use crate::state::{App, Message};
 use crate::text_safety::{name_or_placeholder, one_line_capped};
 
-/// Pixels per QR module (plan Task 11).
+/// Pixels per QR module.
 pub const QR_SCALE: u32 = 6;
-/// Quiet zone around the QR code, in modules.
+/// Quiet zone in modules.
 pub const QR_QUIET: u32 = 4;
-/// How many characters a peer's name may show in the dialog.
 pub const MAX_PEER_NAME_CHARS: usize = 64;
-/// How many characters the full user ID line may show (the Matrix limit is
-/// 255 bytes); a longer one is cut in the middle.
+/// The Matrix limit on a user ID.
 pub const MAX_PEER_USER_ID_CHARS: usize = 255;
-/// How many characters an emoji description or symbol may show.
 const MAX_SAS_CHARS: usize = 32;
 
-/// How long a card that just asked something ignores the buttons that agree
-/// (**Accept**, **Yes**, **They match**): a click already on its way when the
-/// card came up was meant for what was under it. Buttons that refuse
-/// (**Decline**, **Cancel**, **They don't match**) never wait.
+/// How long a card that just asked something ignores the buttons that agree: a click already on
+/// its way was meant for what was under it. Buttons that refuse never wait.
 pub const ARMING: Duration = Duration::from_millis(600);
 
-/// `text` cleaned to one line and, when longer than `max_chars`, cut in the
-/// middle (an ellipsis between the start and the end). The end stays visible:
-/// the server name of a user ID is the part that tells users apart.
+/// Cleans `text` to one line and cuts it in the middle: the server name at the end of a user ID
+/// is what tells users apart.
 pub fn elide_middle(text: &str, max_chars: usize) -> String {
     let clean = name_or_placeholder(text, usize::MAX);
     let count = clean.chars().count();
@@ -51,9 +41,8 @@ pub fn elide_middle(text: &str, max_chars: usize) -> String {
     out
 }
 
-/// The RGBA pixels of a QR code: `(size + 2 * quiet) * scale` pixels square,
-/// black modules on a white ground in every theme (a scanner needs the
-/// contrast). A grid shorter than `size * size` reads as light.
+/// Black on white in every theme, for a scanner's contrast. A grid shorter than `size * size`
+/// reads as light.
 pub fn qr_rgba(image: &QrImage, scale: u32, quiet: u32) -> (u32, u32, Vec<u8>) {
     let size = u32::from(image.size);
     let side = (size + 2 * quiet) * scale;
@@ -77,37 +66,27 @@ pub fn qr_rgba(image: &QrImage, scale: u32, quiet: u32) -> (u32, u32, Vec<u8>) {
     (side, side, pixels)
 }
 
-/// Where the flow stands, as the dialog needs it: the QR grid is not kept
-/// here (it becomes the model's image) and the text is already cleaned.
+/// The core's phase with its text cleaned; the QR grid becomes the model's image instead.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Phase {
-    /// A request exists.
     Requested {
-        /// The other side asked.
         incoming: bool,
     },
-    /// Both sides agreed.
     Ready,
-    /// Waiting for the other side.
     Waiting,
-    /// The QR code is shown.
     ShowQr,
-    /// The other device scanned the code.
+    /// The other device scanned our code.
     QrScanned,
-    /// Compare these emoji.
     Emojis(Box<[SasEmoji; 7]>),
-    /// Compare these numbers.
     Decimals([u16; 3]),
     /// Confirmed here; waiting for the other side.
     Confirmed,
-    /// Verified.
     Done,
-    /// Ended without success.
     Cancelled(CancelReason),
 }
 
 impl Phase {
-    /// A short name for tests and `Debug`: never the emoji or numbers.
+    /// For tests and `Debug`: never the emoji or numbers.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Requested { .. } => "requested",
@@ -123,18 +102,15 @@ impl Phase {
         }
     }
 
-    /// The flow is over.
     pub fn is_over(&self) -> bool {
         matches!(self, Self::Done | Self::Cancelled(_))
     }
 
-    /// The phases in which the QR image is needed.
     fn needs_qr(&self) -> bool {
         matches!(self, Self::ShowQr | Self::QrScanned)
     }
 
-    /// The phases whose agreeing button waits for [`ARMING`]: the ones where
-    /// one click grants trust or starts a flow another person asked for.
+    /// The phases where one click grants trust or starts a flow another person asked for.
     pub fn needs_arming(&self) -> bool {
         matches!(
             self,
@@ -146,8 +122,7 @@ impl Phase {
     }
 }
 
-/// What the user asked for in the current phase, so a double click sends
-/// one command.
+/// The command sent in the current phase, so a double click sends one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sent {
     Accept,
@@ -158,33 +133,24 @@ pub(crate) enum Sent {
     Cancel,
 }
 
-/// The one verification flow of the dialog.
 pub struct VerificationModel {
-    /// The flow; events with another ID are ignored.
+    /// Events with another ID are ignored.
     pub id: VerificationId,
-    /// The peer is another device of this account.
     pub own_account: bool,
-    /// The peer's name for the dialog: the device name (own account) or the
-    /// user ID, cleaned, one line, capped.
+    /// The device name (own account) or the user ID, cleaned and capped.
     pub name: String,
-    /// The peer's full user ID, cleaned and on one line (cut in the middle
-    /// only past [`MAX_PEER_USER_ID_CHARS`]); the dialog shows it in full for
-    /// another user, because the capped `name` may hide part of it.
+    /// Shown in full for another user, because the capped `name` may hide part of it.
     pub user_id: String,
-    /// Where the flow stands.
     pub phase: Phase,
     qr: Option<Handle>,
     pub(crate) sent: Option<Sent>,
-    /// The wait of the buttons that agree, while it runs: tells its timer
-    /// from an earlier one's. View state only; nothing of it is sent.
+    /// The running [`ARMING`] wait, told apart from earlier ones by its number.
     waiting: Option<u64>,
-    /// A request that came while this finished card was open; it is shown
-    /// after **Close** (a click meant for Close must not land on **Accept**).
+    /// A request that came while this finished card was open; shown after **Close**.
     queued: Option<Box<VerificationModel>>,
 }
 
 impl VerificationModel {
-    /// A model for a new flow with `peer`, in the first phase.
     pub fn new(id: VerificationId, peer: &VerificationPeer) -> Self {
         let raw = if peer.own_account {
             peer.device_name
@@ -193,8 +159,7 @@ impl VerificationModel {
         } else {
             None
         };
-        // A device name is cut from the end; a user ID never is (its server
-        // name is at the end), so it is cut in the middle.
+        // A device name is cut from the end, a user ID only in the middle: its server name is last.
         let name = match raw {
             Some(raw) => name_or_placeholder(raw, MAX_PEER_NAME_CHARS),
             None => elide_middle(peer.user_id.as_str(), MAX_PEER_NAME_CHARS),
@@ -212,29 +177,23 @@ impl VerificationModel {
         }
     }
 
-    /// Whether the buttons that agree work: the wait after the card (or its
-    /// phase) came up is over.
     pub fn armed(&self) -> bool {
         self.waiting.is_none()
     }
 
-    /// The sequence of the wait now running, if one runs.
     pub fn arming_seq(&self) -> Option<u64> {
         self.waiting
     }
 
-    /// The flow is over (**Close** is all that is left).
     pub fn is_over(&self) -> bool {
         self.phase.is_over()
     }
 
-    /// The QR image, while a QR phase lasts.
     pub fn qr_handle(&self) -> Option<&Handle> {
         self.qr.as_ref()
     }
 
-    /// Applies a phase of flow `id`. `false` when it was not applied: another
-    /// flow, or this one is over.
+    /// `false` when nothing was applied: another flow, or this one is over.
     pub fn on_phase(&mut self, id: &VerificationId, phase: VerificationPhase) -> bool {
         if let Some(queued) = self.queued.as_mut().filter(|q| q.id == *id) {
             return queued.on_phase(id, phase);
@@ -263,17 +222,16 @@ impl VerificationModel {
             VerificationPhase::Done => Phase::Done,
             VerificationPhase::Cancelled { reason } => Phase::Cancelled(reason),
         };
-        // The code is a one-time secret: drop it as soon as no QR phase shows.
+        // The code is a one-time secret: dropped as soon as no QR phase shows.
         if !self.phase.needs_qr() {
             self.qr = None;
         }
         self.sent = None;
-        // A new phase never inherits the wait of the one before.
         self.waiting = None;
         true
     }
 
-    /// The flow `id` (this one or the one queued behind it).
+    /// This flow or the one queued behind it.
     fn flow_mut(&mut self, id: &VerificationId) -> Option<&mut VerificationModel> {
         if self.id == *id {
             Some(self)
@@ -283,7 +241,7 @@ impl VerificationModel {
     }
 }
 
-// Manual impl: no module data, no emoji or numbers.
+// No module data, emoji or numbers in `Debug`.
 impl fmt::Debug for VerificationModel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VerificationModel")
@@ -294,49 +252,38 @@ impl fmt::Debug for VerificationModel {
     }
 }
 
-/// What the user can do in the dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerificationMessage {
-    /// **Accept** an incoming request.
     Accept,
     /// **Decline**, **Cancel** and **No** (the scan was not confirmed).
     Cancel,
-    /// **Compare emoji instead**, while the QR code is shown.
     CompareEmoji,
-    /// **Yes**: the other device confirms the scan.
     QrConfirmed,
-    /// **They match**.
     Match,
-    /// **They don't match**.
     NoMatch,
-    /// **Close** a finished flow.
     Close,
-    /// The wait of the card (its sequence) ended. View state only.
     Armed(u64),
 }
 
 impl App {
-    /// A flow started or arrived. One dialog at a time: the core holds one
-    /// flow too, so a request while another runs is not shown. An ended flow
-    /// still on screen stays until **Close**, and the request waits behind it.
+    /// One dialog at a time, as the core holds one flow: a request while another runs is not shown.
+    /// One that comes while an ended flow is on screen waits behind it.
     pub(crate) fn on_verification_requested(
         &mut self,
         id: VerificationId,
         peer: &VerificationPeer,
     ) -> Task<Message> {
-        // The request is on screen (or queued): the identity screen may ask
-        // again later.
         let model = VerificationModel::new(id, peer);
         match &mut self.verification {
             Some(shown) if !shown.is_over() => return Task::none(),
             Some(shown) => shown.queued = Some(Box::new(model)),
             None => self.verification = Some(model),
         }
+        // The request is on screen or queued: the identity screen may ask again later.
         self.security.asked_other_device = false;
         Task::none()
     }
 
-    /// A flow moved on; another flow's event changes nothing.
     pub(crate) fn on_verification_phase(
         &mut self,
         id: &VerificationId,
@@ -352,7 +299,6 @@ impl App {
         Task::none()
     }
 
-    /// Starts the wait of flow `id` when its phase asks for one.
     fn start_arming(&mut self, id: &VerificationId) -> Task<Message> {
         let counter = self.verify_arm_counter.wrapping_add(1);
         let Some(model) = self
@@ -371,10 +317,8 @@ impl App {
         )
     }
 
-    /// A verification command failed. The core ends a broken flow with a
-    /// `Cancelled` phase and also reports recoverable steps (a QR code that
-    /// could not be drawn falls back to SAS), so a flow that runs shows no
-    /// failure; its buttons just work again. Without a flow, the request
+    /// A running flow shows no failure, its buttons just work again: the core ends a broken flow
+    /// with a `Cancelled` phase and also reports recoverable steps. Without a flow, the request
     /// itself failed.
     pub(crate) fn on_verification_failed(&mut self, error: &CoreError) -> Task<Message> {
         if let Some(model) = self.verification.as_mut().filter(|m| !m.is_over()) {
@@ -389,15 +333,12 @@ impl App {
         Task::none()
     }
 
-    /// Applies a button of the dialog: one command per press, and only the
-    /// buttons of the current phase act.
     pub(crate) fn on_verification(&mut self, message: VerificationMessage) -> Task<Message> {
         use VerificationMessage as M;
         let Some(model) = self.verification.as_mut() else {
             return Task::none();
         };
         if let M::Armed(seq) = message {
-            // The wait of this card, or of the request queued behind it.
             if model.waiting == Some(seq) {
                 model.waiting = None;
             }
@@ -410,9 +351,7 @@ impl App {
         }
         if message == M::Close {
             if model.is_over() {
-                // The queued request shows next, unless it already ended; its
-                // buttons wait again, so a click meant for Close cannot land
-                // on its Accept.
+                // Arming again: a click meant for Close must not land on the queued card's Accept.
                 self.verification = model.queued.take().filter(|q| !q.is_over()).map(|q| *q);
                 if let Some(next) = self.verification.as_ref().map(|m| m.id.clone()) {
                     return self.start_arming(&next);
@@ -420,7 +359,6 @@ impl App {
             }
             return Task::none();
         }
-        // The buttons that agree wait for the card to settle.
         if matches!(message, M::Accept | M::QrConfirmed | M::Match) && !model.armed() {
             return Task::none();
         }

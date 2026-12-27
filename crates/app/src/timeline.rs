@@ -1,14 +1,7 @@
 //! The timeline model: item list, row heights, scroll position and
-//! back-pagination (plan Q14, Q16, Q22).
-//!
-//! Everything here is pure data and arithmetic, so `update` can be tested
-//! without a window. The pane (a later task) reads [`TimelineView::window`] and
-//! builds only those rows between two spacers.
-//!
-//! Heights: a row has a measured height once the pane reported it, an
-//! estimate before that. `prefix[i]` is the top of item `i` in the content,
-//! and `prefix[n]` the content height. The scrollable is anchored at the
-//! bottom, so `offset_from_bottom` is the distance from the bottom edge.
+//! back-pagination. A row has an estimated height until the pane measures it.
+//! The scrollable is anchored at the bottom, so `offset_from_bottom` is the
+//! distance from the bottom edge.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -22,11 +15,11 @@ use twicecat_core::api::{
 use crate::media::{has_caption, media_box};
 use crate::ui::tokens::{self, Density};
 
-/// How far outside the viewport rows are built, in pixels.
+/// Rows are built this far outside the viewport.
 pub const OVERSCAN_PX: f32 = 600.0;
 /// The most rows ever built, whatever the estimates say.
 pub const MAX_BUILT_ROWS: usize = 120;
-/// Same sender within this many milliseconds: no new header (Q22).
+/// Messages of one sender closer than this share a header.
 pub const CONTINUATION_WINDOW_MS: u64 = 5 * 60 * 1000;
 /// At most this far from the bottom counts as "at the bottom".
 pub const BOTTOM_EPS_PX: f32 = 2.0;
@@ -35,23 +28,21 @@ pub const CORRECTION_EPS_PX: f32 = 0.5;
 /// A width change beyond this drops the measured heights.
 pub const WIDTH_EPS_PX: f32 = 1.0;
 /// After a pagination request the user must scroll this far before the app
-/// asks again without an `Idle` event in between (the core drops a request
-/// that finds another one running, silently).
+/// asks again within one `Idle` period: the core silently drops a request that
+/// finds another one running.
 pub const RETRY_SCROLL_PX: f32 = 100.0;
-/// Viewport height assumed until the pane reports one.
+/// Until the pane reports one.
 pub const DEFAULT_VIEWPORT_H: f32 = 600.0;
-/// Pane width assumed until the pane reports one.
+/// Until the pane reports one.
 pub const DEFAULT_WIDTH: f32 = 800.0;
-/// Least time between two read receipts (plan Q12).
+/// Least time between two read receipts.
 pub const RECEIPT_MIN_INTERVAL: Duration = Duration::from_secs(1);
 /// Typing users kept for display: three are enough to tell "several".
 pub const MAX_TYPING_KEPT: usize = 3;
-/// The id of the timeline's scrollable.
 pub const TIMELINE_ID: &str = "timeline";
 /// Pages (of the core's 20 events) searched for a reply's original before
-/// giving up: about 1,000 messages.
+/// giving up.
 pub const JUMP_MAX_PAGES: u32 = 50;
-/// How long the row jumped to stays highlighted.
 pub const FLASH_DURATION: Duration = Duration::from_secs(2);
 /// Where the row jumped to lands: this fraction of the viewport below its top.
 const JUMP_TOP_FRACTION: f32 = 0.3;
@@ -60,28 +51,23 @@ const JUMP_TOP_FRACTION: f32 = 0.3;
 const CANDIDATE_REACH: usize = 8;
 /// A measured height above this is not believed.
 const MAX_MEASURED_PX: f32 = 50_000.0;
-/// Estimated lines are capped, so one huge message cannot give an absurd
-/// height.
+/// So one huge message cannot give an absurd height.
 const MAX_ESTIMATED_LINES: usize = 500;
 
 const LINE_H: f32 = 20.0;
 const HEADER_H: f32 = 22.0;
-/// Space above a row that starts with a header, besides the density's
-/// [`Density::timeline_row_pad`].
+/// Above a header row, besides [`Density::timeline_row_pad`].
 const TOP_PAD_BASE: f32 = 4.0;
-/// The sender's picture on a header row, in pixels (D9).
+/// In pixels.
 pub const AVATAR_PX: f32 = 36.0;
 
-/// Space above a message row: more above a header row, which starts a new
-/// run of one sender, than above a continuation. Compact trims both through
-/// [`Density::timeline_row_pad`]; the row's structure stays the same.
+/// Space above a message row. A header row starts a new group: at least `L`
+/// above it in Comfortable and `M` in Compact.
 pub fn top_pad(continuation: bool, density: Density) -> f32 {
     let pad = density.timeline_row_pad();
     if continuation {
         pad / 2.0
     } else {
-        // A header starts a new group: at least `L` above it in Comfortable
-        // and `M` in Compact, so the groups read apart.
         match density {
             Density::Comfortable => tokens::L,
             Density::Compact => tokens::M,
@@ -89,9 +75,8 @@ pub fn top_pad(continuation: bool, density: Density) -> f32 {
         .max(TOP_PAD_BASE + pad)
     }
 }
-/// Left margin of the content column (room for the header and avatar).
+/// Left margin of the content column (room for the avatar).
 pub const INDENT_PX: f32 = 64.0;
-/// Right margin of the content column.
 pub const SIDE_PAD_PX: f32 = 16.0;
 const CHAR_W: f32 = 7.8;
 const MIN_CHARS_PER_LINE: usize = 8;
@@ -101,18 +86,13 @@ const REACTIONS_H: f32 = 30.0;
 const RECEIPTS_H: f32 = 18.0;
 const FAILURE_H: f32 = 22.0;
 const EDITED_H: f32 = 18.0;
-/// Height of the "N replies" line under a thread root.
 pub const THREAD_ROW_H: f32 = 22.0;
-/// Height of a day divider row.
 pub const DIVIDER_H: f32 = 36.0;
-/// Estimated height of a state event row.
 pub const STATE_H: f32 = 28.0;
-/// Height of the read marker row.
 pub const MARKER_H: f32 = 24.0;
-/// Height of the start-of-room row.
 pub const START_H: f32 = 40.0;
 const RULE_H: f32 = 8.0;
-/// The height of a file, video or audio card (a fixed box, like an image).
+/// A fixed box for file, video and audio, like an image's.
 pub const CARD_H: f32 = 64.0;
 
 fn clean_width(width: f32) -> f32 {
@@ -130,12 +110,11 @@ fn chars_per_line(width: f32, indent_chars: usize) -> usize {
     chars.saturating_sub(indent_chars).max(MIN_CHARS_PER_LINE)
 }
 
-/// Lines of a run of characters in a column of `cpl` characters.
 fn wrapped(chars: usize, cpl: usize) -> usize {
     chars.div_ceil(cpl).max(1)
 }
 
-/// Lines used by `inlines`: forced breaks and newlines start a new line.
+/// Forced breaks and newlines start a new line.
 fn inline_lines(inlines: &[Inline], cpl: usize) -> usize {
     fn walk(inlines: &[Inline], run: &mut usize, lines: &mut usize, cpl: usize) {
         for inline in inlines {
@@ -204,9 +183,8 @@ fn rich_height(content: &RichText, body: &str, cpl: usize) -> f32 {
     }
 }
 
-/// The height of the media box of a message: the fixed box of an image (from
-/// the sender's size, never from the bytes), or a card. Nothing the cache
-/// holds changes it, so a thumbnail arriving moves no row.
+/// From the sender's size, never from the bytes, so a thumbnail arriving moves
+/// no row.
 pub fn media_height(media: &MediaContent) -> f32 {
     match media.kind {
         MediaKind::Image => media_box(media.width, media.height).height,
@@ -214,10 +192,7 @@ pub fn media_height(media: &MediaContent) -> f32 {
     }
 }
 
-/// The height of a row before it was measured.
-///
-/// `continuation` rows have no header and less padding. The estimate grows
-/// with the text, and is finite for any `width`.
+/// The height of a row before it was measured; finite for any `width`.
 pub fn estimate_height(
     item: &TimelineItem,
     continuation: bool,
@@ -283,7 +258,7 @@ fn estimate_unclamped(
     }
 }
 
-/// The sender and time of a message or placeholder.
+/// `None` for anything but a message or placeholder.
 fn author(kind: &TimelineItemKind) -> Option<(&str, u64)> {
     match kind {
         TimelineItemKind::Message {
@@ -300,10 +275,8 @@ fn author(kind: &TimelineItemKind) -> Option<(&str, u64)> {
     }
 }
 
-/// Whether row `i` continues the sender's run above it (Q22): the item right
-/// above is a message or placeholder of the same sender, less than five
-/// minutes apart. A divider, state event, marker or start item in between
-/// ends the run.
+/// Whether row `i` continues the sender's run above it. A divider, state event,
+/// marker or start item in between ends the run.
 pub fn is_continuation(items: &[TimelineItem], i: usize) -> bool {
     let (Some(prev), Some(item)) = (i.checked_sub(1).and_then(|p| items.get(p)), items.get(i))
     else {
@@ -315,7 +288,6 @@ pub fn is_continuation(items: &[TimelineItem], i: usize) -> bool {
     }
 }
 
-/// The height of row `i`: measured, else estimated.
 fn row_height(
     items: &[TimelineItem],
     i: usize,
@@ -330,8 +302,7 @@ fn row_height(
         .unwrap_or_else(|| estimate_height(item, is_continuation(items, i), width, density))
 }
 
-/// Tops of all rows: `prefix[i]` is where item `i` starts, `prefix[n]` is the
-/// content height.
+/// `prefix[i]` is the top of item `i`, `prefix[n]` the content height.
 pub fn rebuild_prefix(
     items: &[TimelineItem],
     measured: &HashMap<String, f32>,
@@ -352,8 +323,8 @@ fn finite_or_zero(v: f32) -> f32 {
     if v.is_finite() { v.max(0.0) } else { 0.0 }
 }
 
-/// The content-space y of the viewport top for an offset from the bottom,
-/// with the offset clamped to what the content allows.
+/// The content y of the viewport top, with the offset clamped to what the
+/// content allows.
 fn viewport_top(total: f32, offset_from_bottom: f32, viewport_h: f32) -> f32 {
     let vh = finite_or_zero(viewport_h);
     let max_offset = (total - vh).max(0.0);
@@ -371,9 +342,8 @@ fn item_at(prefix: &[f32], y: f32) -> usize {
     prefix[..n].partition_point(|&p| p <= y).saturating_sub(1)
 }
 
-/// The rows to build for a viewport: those that touch it, widened by
-/// `overscan_px` on both sides, at most [`MAX_BUILT_ROWS`] (the row at the
-/// viewport top is always kept). Bad numbers are treated as zero.
+/// The rows to build: those within `overscan_px` of the viewport, at most
+/// [`MAX_BUILT_ROWS`] (the row at the viewport top is always kept).
 pub fn visible_window(
     prefix: &[f32],
     offset_from_bottom: f32,
@@ -401,8 +371,7 @@ pub fn visible_window(
     start..(start + MAX_BUILT_ROWS).min(n)
 }
 
-/// Heights of the spacers above and below the built `window`, so that
-/// spacers plus built rows equal the content height.
+/// Spacers plus built rows equal the content height.
 pub fn spacer_heights(prefix: &[f32], window: &Range<usize>) -> (f32, f32) {
     let n = prefix.len().saturating_sub(1);
     if n == 0 {
@@ -413,9 +382,8 @@ pub fn spacer_heights(prefix: &[f32], window: &Range<usize>) -> (f32, f32) {
     (prefix[start], prefix[n] - prefix[end])
 }
 
-/// The top visible item and where its top lies relative to the viewport top
-/// (zero or negative when it is cut). `None` at the bottom, where the view
-/// follows new messages instead.
+/// The top visible item and its top relative to the viewport top (negative when
+/// cut). `None` at the bottom, where the view follows new messages instead.
 pub fn record_anchor(
     items: &[TimelineItem],
     prefix: &[f32],
@@ -435,10 +403,9 @@ pub fn record_anchor(
     Some((items[i].id.clone(), prefix[i] - top))
 }
 
-/// The anchor and its neighbours (alternating below and above, nearest first),
-/// each with its position relative to the viewport top. Taken before a change,
-/// so that [`anchor_correction`] still has an item to hold on to when the
-/// anchor itself disappears.
+/// The anchor and its neighbours, nearest first, with their positions in the
+/// viewport. Taken before a change, so [`anchor_correction`] still has an item
+/// to hold on to when the anchor itself disappears.
 pub fn anchor_candidates(
     items: &[TimelineItem],
     prefix: &[f32],
@@ -467,9 +434,9 @@ pub fn anchor_candidates(
     out
 }
 
-/// The bottom offset that keeps the first surviving candidate where it was in
-/// the viewport, or `None` when the view should stay as it is: at the bottom,
-/// no candidate survives, or the difference is under half a pixel.
+/// The bottom offset that keeps the first surviving candidate in place; `None`
+/// when the view should stay as it is. Later candidates never count: they could
+/// ask for a different offset.
 pub fn anchor_correction(
     candidates: &[(String, f32)],
     items: &[TimelineItem],
@@ -485,8 +452,6 @@ pub fn anchor_correction(
     }
     let total = prefix[items.len()];
     let max_offset = (total - finite_or_zero(viewport_h)).max(0.0);
-    // Only the first surviving candidate counts: a later one would hold a
-    // different item and could ask for a different offset.
     let (j, pos) = candidates
         .iter()
         .find_map(|(id, pos)| Some((items.iter().position(|i| i.id == *id)?, *pos)))?;
@@ -495,10 +460,8 @@ pub fn anchor_correction(
     ((wanted - offset_from_bottom).abs() > CORRECTION_EPS_PX).then_some(wanted)
 }
 
-/// Q16: ask for older events when nothing is loading, the start of the room
-/// is not reached, no request is pending in this `Idle` period, and the top of
-/// the content is within one viewport above the viewport (`top_gap_px` is that
-/// distance; negative when the content is shorter than the viewport).
+/// `top_gap_px` is the distance from the content top to the viewport top,
+/// negative when the content is shorter than the viewport.
 pub fn should_paginate(
     state: PaginationState,
     top_gap_px: f32,
@@ -511,23 +474,18 @@ pub fn should_paginate(
         && top_gap_px <= viewport_h
 }
 
-/// What to do about the read receipt now (see [`TimelineView::read_step`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadStep {
-    /// Nothing.
     Idle,
-    /// Send `MarkRead { fully_read: false }` now.
     Send,
     /// Too soon after the last one: ask again after this long.
     Wait(Duration),
 }
 
-/// What the app has to do after a change of the view.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Effects {
-    /// Scroll the timeline to this offset from the bottom.
+    /// Offset from the bottom.
     pub scroll_to: Option<f32>,
-    /// Send `PaginateBackwards`.
     pub paginate: bool,
     /// A jump reached this item: end its highlight after [`FLASH_DURATION`].
     pub flash: Option<String>,
@@ -538,7 +496,6 @@ pub struct Effects {
 /// A search for a reply's original (see [`TimelineView::jump_to`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Jump {
-    /// The event looked for.
     pub event_id: EventId,
     /// Pages that may still be asked for.
     pub pages_left: u32,
@@ -546,82 +503,33 @@ pub struct Jump {
     asked: bool,
 }
 
-/// Applies a diff, taking ownership so that a `Reset` moves the new list in
-/// instead of copying it. An out-of-range index is ignored, as in
-/// [`ListDiff::apply`].
-fn apply_diff(list: &mut Vec<TimelineItem>, diff: ListDiff<TimelineItem>) {
-    match diff {
-        ListDiff::Append { mut values } => list.append(&mut values),
-        ListDiff::Clear => list.clear(),
-        ListDiff::PushFront { value } => list.insert(0, value),
-        ListDiff::PushBack { value } => list.push(value),
-        ListDiff::PopFront => {
-            if !list.is_empty() {
-                list.remove(0);
-            }
-        }
-        ListDiff::PopBack => {
-            list.pop();
-        }
-        ListDiff::Insert { index, value } => {
-            if index <= list.len() {
-                list.insert(index, value);
-            }
-        }
-        ListDiff::Set { index, value } => {
-            if let Some(slot) = list.get_mut(index) {
-                *slot = value;
-            }
-        }
-        ListDiff::Remove { index } => {
-            if index < list.len() {
-                list.remove(index);
-            }
-        }
-        ListDiff::Truncate { length } => list.truncate(length),
-        ListDiff::Reset { values } => *list = values,
-    }
-}
-
-/// The selected room's timeline and everything needed to draw a window of it.
 pub struct TimelineView {
-    /// The items, in order.
     pub items: Vec<TimelineItem>,
-    /// Row heights reported by the pane, by item ID.
+    /// By item ID, as reported by the pane.
     pub measured: HashMap<String, f32>,
     /// Tops of the rows; one entry more than `items` (see [`rebuild_prefix`]).
     pub prefix: Vec<f32>,
-    /// Distance of the viewport bottom from the content bottom.
     pub offset_from_bottom: f32,
-    /// Height of the viewport.
     pub viewport_h: f32,
-    /// Width of the viewport.
     pub width: f32,
-    /// The density the rows are drawn in, which sets their estimated heights.
+    /// Sets the rows' estimated heights.
     density: Density,
-    /// The top visible item and its position in the viewport; `None` at the
-    /// bottom.
+    /// The top visible item and its position in the viewport; `None` at the bottom.
     pub anchor: Option<(String, f32)>,
-    /// Back-pagination state of this room.
     pub pagination: PaginationState,
     /// The item for which a read receipt was last sent.
     pub last_marked: Option<String>,
-    /// The bottom of the timeline was in view at some point since the room
-    /// was opened, so the read marker may move when the room is left.
+    /// The bottom was in view since the room was opened, so the read marker may
+    /// move when the room is left.
     pub bottom_seen: bool,
-    /// When the last receipt was sent.
     last_receipt_at: Option<Instant>,
     /// A timer for a delayed receipt is running.
     pub(crate) receipt_timer_armed: bool,
-    /// The offset of the last scroll operation the model asked for. Tasks are
-    /// opaque, so tests read it here.
+    /// The last scroll operation asked for. Tasks are opaque, so tests read it here.
     pub last_scroll_request: Option<f32>,
-    /// The offset from the bottom at which `PaginateBackwards` was sent in
-    /// this `Idle` period.
+    /// The offset at which `PaginateBackwards` was sent in this `Idle` period.
     requested_at: Option<f32>,
-    /// A running search for a reply's original.
     pub jump: Option<Jump>,
-    /// The row highlighted after a jump.
     pub flash: Option<String>,
 }
 
@@ -662,7 +570,7 @@ impl std::fmt::Debug for TimelineView {
 }
 
 impl TimelineView {
-    /// Forgets the room's content for a new selection. The pane's size stays.
+    /// Keeps the pane's size and density.
     pub fn reset(&mut self) {
         *self = Self {
             viewport_h: self.viewport_h,
@@ -672,7 +580,6 @@ impl TimelineView {
         };
     }
 
-    /// The rows to build now.
     pub fn window(&self) -> Range<usize> {
         visible_window(
             &self.prefix,
@@ -682,9 +589,8 @@ impl TimelineView {
         )
     }
 
-    /// The item a read receipt should point at: the newest event from
-    /// another user that the server has. Dividers, markers, local echoes and
-    /// the user's own messages are skipped.
+    /// The newest event from another user that the server has: local echoes and the
+    /// user's own messages are skipped.
     pub fn newest_receipt_target(&self) -> Option<&str> {
         self.items
             .iter()
@@ -703,12 +609,10 @@ impl TimelineView {
             .map(|item| item.id.as_str())
     }
 
-    /// Decides about the read receipt (plan Q12): one is due when the window
-    /// has focus, the bottom is in view and the newest target differs from
-    /// the last one marked. At most one is sent per
-    /// [`RECEIPT_MIN_INTERVAL`]; a receipt that comes too early asks for a
-    /// timer once, and the caller calls [`TimelineView::read_timer_fired`]
-    /// and asks again when it ends.
+    /// A receipt is due when the window has focus, the bottom is in view and the
+    /// newest target was not marked yet. One that comes within
+    /// [`RECEIPT_MIN_INTERVAL`] asks for a timer once; when it ends, the caller
+    /// calls [`TimelineView::read_timer_fired`] and asks again.
     pub fn read_step(&mut self, focused: bool, now: Instant) -> ReadStep {
         let at_bottom = self.offset_from_bottom <= BOTTOM_EPS_PX;
         let Some(target) = self.newest_receipt_target().map(str::to_owned) else {
@@ -739,12 +643,10 @@ impl TimelineView {
         ReadStep::Send
     }
 
-    /// The timer asked for by [`ReadStep::Wait`] ended.
     pub fn read_timer_fired(&mut self) {
         self.receipt_timer_armed = false;
     }
 
-    /// Whether the first item is the start of the room.
     fn has_start_item(&self) -> bool {
         matches!(
             self.items.first().map(|i| &i.kind),
@@ -794,8 +696,8 @@ impl TimelineView {
         effects
     }
 
-    /// Scrolls to the message of `event_id` and highlights it, or searches
-    /// older history for it, a page at a time (at most [`JUMP_MAX_PAGES`]).
+    /// Scrolls to the message and highlights it, or searches older history a page
+    /// at a time (at most [`JUMP_MAX_PAGES`]).
     pub fn jump_to(&mut self, event_id: EventId) -> Effects {
         self.jump = Some(Jump {
             event_id,
@@ -807,16 +709,15 @@ impl TimelineView {
         effects
     }
 
-    /// The highlight timer of `id` ended.
     pub fn flash_ended(&mut self, id: &str) {
         if self.flash.as_deref() == Some(id) {
             self.flash = None;
         }
     }
 
-    /// Advances a running jump. `items_changed` is true only for new items
-    /// (or the jump's start): the core reports `Idle` before a page's items
-    /// arrive, so the jump may give up only once they are in.
+    /// `items_changed` is true only for new items (or the jump's start): the core
+    /// reports `Idle` before a page's items arrive, so the jump may give up only
+    /// once they are in.
     fn drive_jump(&mut self, effects: &mut Effects, items_changed: bool) {
         let Some(jump) = &self.jump else {
             return;
@@ -854,8 +755,8 @@ impl TimelineView {
         }
     }
 
-    /// Puts item `i` [`JUMP_TOP_FRACTION`] of the viewport below its top (as
-    /// near as the content allows) and returns the new offset.
+    /// Puts item `i` [`JUMP_TOP_FRACTION`] of the viewport below its top, as near as
+    /// the content allows, and returns the new offset.
     fn scroll_to_item(&mut self, i: usize) -> f32 {
         let total = self.total();
         let vh = self.viewport_h;
@@ -868,7 +769,7 @@ impl TimelineView {
         offset
     }
 
-    /// Q16, once per `Idle` period (see [`RETRY_SCROLL_PX`]).
+    /// True once per `Idle` period (see [`RETRY_SCROLL_PX`]).
     fn check_pagination(&mut self) -> bool {
         if self.has_start_item() {
             return false;
@@ -884,11 +785,10 @@ impl TimelineView {
         go
     }
 
-    /// Applies a batch of diffs from the core.
     pub fn apply_diffs(&mut self, diffs: Vec<ListDiff<TimelineItem>>) -> Effects {
         let candidates = self.candidates();
         for diff in diffs {
-            apply_diff(&mut self.items, diff);
+            diff.apply_owned(&mut self.items);
         }
         if self.measured.len() > self.items.len() + 256 {
             let live: HashSet<&str> = self.items.iter().map(|i| i.id.as_str()).collect();
@@ -900,8 +800,7 @@ impl TimelineView {
         effects
     }
 
-    /// Records the measured height of a row. Unknown items and heights that
-    /// are not a positive finite number are ignored.
+    /// Ignores unknown items and heights that are not a positive finite number.
     pub fn row_measured(&mut self, id: &str, height: f32) -> Effects {
         if !(height.is_finite() && height > 0.0) {
             return Effects::default();
@@ -922,14 +821,12 @@ impl TimelineView {
         self.settle(&candidates)
     }
 
-    /// The density the rows are estimated for.
     pub fn density(&self) -> Density {
         self.density
     }
 
-    /// Sets the density the rows are drawn in. A change drops the measured
-    /// heights (rows change height with it) and keeps the distance from the
-    /// bottom, so the view keeps its place.
+    /// A change drops the measured heights but keeps the distance from the bottom,
+    /// so the view keeps its place.
     pub fn set_density(&mut self, density: Density) {
         if self.density != density {
             self.density = density;
@@ -937,21 +834,18 @@ impl TimelineView {
         }
     }
 
-    /// Forgets the measured row heights, as when a density switch changes
-    /// them. The distance from the bottom stays, so the view keeps its place.
+    /// The distance from the bottom stays, so the view keeps its place.
     pub fn reset_measurements(&mut self) {
         self.measured.clear();
         self.prefix = rebuild_prefix(&self.items, &self.measured, self.width, self.density);
     }
 
-    /// The pane scrolled or changed size. A width change beyond one pixel
-    /// drops the measured heights, because lines wrap differently.
+    /// Rows wrap at the capped column, so only a change of that width drops the
+    /// measured heights.
     pub fn scrolled(&mut self, offset_from_bottom: f32, viewport_h: f32, width: f32) -> Effects {
         if viewport_h.is_finite() && viewport_h > 0.0 {
             self.viewport_h = viewport_h;
         }
-        // Rows wrap at the capped column, so only a change of that width
-        // invalidates the measurements.
         let column = |w: f32| w.min(tokens::TIMELINE_MAX_WIDTH);
         let width_changed = width.is_finite()
             && width > 0.0
@@ -974,7 +868,6 @@ impl TimelineView {
         }
     }
 
-    /// The core reported a new pagination state of this room.
     pub fn pagination_changed(&mut self, state: PaginationState) -> Effects {
         self.pagination = state;
         if state != PaginationState::Loading {

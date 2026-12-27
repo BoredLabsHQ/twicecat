@@ -1,9 +1,7 @@
-//! Twicecat desktop app entry point: parses the command line, starts the core
-//! on its own runtime and runs the Iced application.
+//! Twicecat desktop app entry point.
 
-// Release builds on Windows are GUI programs: no console window opens beside
-// the app. `--help`, `--version` and argument errors still reach a terminal
-// that started it (`attach_parent_console`).
+// No console window opens beside the app; `attach_parent_console` still reaches
+// the terminal that started it.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use std::collections::hash_map::RandomState;
@@ -25,7 +23,7 @@ use twicecat_core::secrets::{
 };
 use twicecat_core::{CoreConfig, DEFAULT_ROOM_LIST_PAGE_SIZE};
 
-/// Log filter of the app (plan Q19): the app never logs messages or secrets.
+/// The app never logs messages or secrets.
 const LOG_FILTER: &str = "warn,twicecat_core=info,twicecat_app=info";
 
 const HELP: &str = "\
@@ -99,15 +97,16 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
     Ok(Parsed::Run(options))
 }
 
-/// A fresh, unpredictable path under the system temp dir; the core creates it
-/// with owner-only permissions when it first needs it. The randomness is the
-/// standard library's per-process hash seed.
+/// A fresh, unpredictable path; the core creates it with owner-only permissions.
+/// The randomness is the standard library's per-process hash seed.
 fn ephemeral_dir() -> PathBuf {
     let seed = |_| RandomState::new().build_hasher().finish();
     let suffix: String = (0..2).map(|i| format!("{:016x}", seed(i))).collect();
     std::env::temp_dir().join(format!("twicecat-{suffix}"))
 }
 
+/// The app (and with it the bridge and the core's runtime) is dropped before the
+/// temporary directory is removed.
 fn run(options: Options) -> Result<(), String> {
     let (data, secrets, cleanup): (DataPaths, Arc<dyn SecretStore>, Option<PathBuf>) =
         if options.ephemeral {
@@ -128,16 +127,13 @@ fn run(options: Options) -> Result<(), String> {
                 None,
             )
         };
-    // Read before the window opens so the stored choices apply from the start.
     let ui_settings = data.read_settings();
     let settings_store = DiskSettings::new(data.clone());
     let sidebar_store = DiskSidebar::new(data.clone());
-    // An earlier run's report first, then this run's hook (Task 10).
+    // An earlier run's report first, then this run's hook.
     let crash_dir = data.root().to_path_buf();
     let crash = (crash_dir.clone(), twicecat_app::crash::newest(&crash_dir));
     twicecat_app::crash::install(crash_dir);
-    // Only the path of the themes folder is kept; no theme file is read here
-    // (the app reads the folder off the UI thread once it is running).
     let data_for_themes = data.clone();
     let config = CoreConfig {
         data,
@@ -155,8 +151,6 @@ fn run(options: Options) -> Result<(), String> {
         events,
     };
 
-    // The app (and with it the bridge and the core's runtime) is dropped when
-    // `run` returns, before the temporary directory is removed.
     let application = iced::application(
         App::booter(
             startup,
@@ -181,23 +175,19 @@ fn run(options: Options) -> Result<(), String> {
         .exit_on_close_request(false)
         .run();
     if let Some(dir) = cleanup {
-        // Best effort: nothing useful to do if it fails.
         let _ = std::fs::remove_dir_all(dir);
     }
-    // **Restart now** after an AppImage update: the new AppImage, now that
-    // this one has let go of its stores.
+    // **Restart now** after an AppImage update: this process has let go of its
+    // stores.
     if let Some(program) = twicecat_app::updates::take_restart() {
         let _ = std::process::Command::new(program).spawn();
     }
     result.map_err(|error| format!("the window failed: {error}"))
 }
 
-/// The window's settings: its icon, and on Linux its app ID, the desktop
-/// entry's name (`packaging/linux/`), so the compositor and the shortcuts
-/// portal tie the window to it (Wayland compositors take the icon from the
-/// entry instead).
+/// On Linux the app ID is the desktop entry's name (`packaging/linux/`), so the
+/// compositor and the shortcuts portal tie the window to it.
 fn window_settings() -> iced::window::Settings {
-    // The width the layout assumes until the first resize event arrives.
     let size = iced::Size::new(twicecat_app::layout::DEFAULT_WINDOW_WIDTH, 800.0);
     iced::window::Settings {
         size,
@@ -211,15 +201,12 @@ fn window_settings() -> iced::window::Settings {
     }
 }
 
-/// `twicecat <version>`, as `--version` prints it.
 fn version_line() -> String {
     format!("twicecat {}", env!("CARGO_PKG_VERSION"))
 }
 
-/// Gives a Windows GUI build the console of the terminal that started it,
-/// so `--help`, `--version` and argument errors are seen. Output already
-/// redirected to a pipe or a file is left as it is; started from the desktop
-/// there is no console, and the text goes nowhere.
+/// Gives a Windows GUI build the console of the terminal that started it, so
+/// `--help` and argument errors are seen. Redirected output is left as it is.
 #[cfg(windows)]
 fn attach_parent_console() {
     use windows::Win32::System::Console::{

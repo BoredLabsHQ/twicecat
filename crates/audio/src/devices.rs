@@ -1,12 +1,6 @@
-//! Device enumeration and hot-plug watching.
-//!
-//! On Linux with a PipeWire daemon the list comes from its registry and
-//! changes arrive as events (`crate::pw`). On Windows the list is cpal's and
-//! the MMDevice API's notifications say when to read it again
-//! (`crate::wasapi`); the default devices are the *communications* ones.
-//! Elsewhere cpal has no device-change notification, so [`DeviceWatcher`]
-//! polls the list. Streams that follow the default are moved by the audio
-//! I/O itself when it changes (`crate::io`).
+//! Device enumeration and hot-plug watching. PipeWire and the MMDevice API
+//! report changes; elsewhere cpal has no notification, so [`DeviceWatcher`]
+//! polls the list.
 
 use std::sync::Arc;
 #[cfg(target_os = "linux")]
@@ -19,25 +13,18 @@ use cpal::traits::{DeviceTrait, HostTrait};
 
 use crate::AudioError;
 
-/// One input or output device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceInfo {
-    /// Stable identifier (cpal `DeviceId` text, e.g. a PipeWire node name),
-    /// suitable for saving in settings.
+    /// Stable across restarts, so it can be saved in settings.
     pub id: String,
-    /// Human-readable name.
     pub name: String,
-    /// The system default device (on Windows the default communications
-    /// device, the one calls use).
+    /// On Windows the default communications device, the one calls use.
     pub is_default: bool,
 }
 
-/// All devices, inputs and outputs separately.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceList {
-    /// Capture devices.
     pub inputs: Vec<DeviceInfo>,
-    /// Playback devices.
     pub outputs: Vec<DeviceInfo>,
 }
 
@@ -54,8 +41,7 @@ fn info(device: &cpal::Device, default_id: Option<&str>) -> Option<DeviceInfo> {
     })
 }
 
-/// The default device's ID for capture (`input`) or playback: the
-/// communications one on Windows when there is one, else cpal's.
+/// On Windows the communications default when there is one, else cpal's.
 pub(crate) fn default_id(host: &cpal::Host, input: bool) -> Option<String> {
     #[cfg(target_os = "windows")]
     if let Some(id) = crate::wasapi::communications_default(input) {
@@ -69,9 +55,8 @@ pub(crate) fn default_id(host: &cpal::Host, input: bool) -> Option<String> {
     device.and_then(|d| d.id().ok()).map(|id| id.to_string())
 }
 
-/// Lists the devices: from PipeWire's registry on Linux when its daemon
-/// runs, else from the platform's default cpal host (ALSA, CoreAudio,
-/// WASAPI). Blocking.
+/// From PipeWire's registry when its daemon runs, else from cpal's default
+/// host. Blocking.
 pub fn list_devices() -> Result<DeviceList, AudioError> {
     #[cfg(target_os = "linux")]
     if crate::pw::available() {
@@ -93,8 +78,6 @@ pub fn list_devices() -> Result<DeviceList, AudioError> {
     Ok(DeviceList { inputs, outputs })
 }
 
-/// Reports each change of the device list: PipeWire registry events on
-/// Linux when its daemon runs, else a poll on its own thread.
 pub struct DeviceWatcher {
     #[cfg(target_os = "linux")]
     _events: Option<crate::pw::Watcher>,
@@ -103,11 +86,10 @@ pub struct DeviceWatcher {
 }
 
 impl DeviceWatcher {
-    /// Calls `on_change` with the new list whenever it differs from the
-    /// last one (not for the first): at once with PipeWire; on Windows when
-    /// the MMDevice API reports a change (polling every 30 s as well, or
-    /// every `interval` if its notifications cannot be had); elsewhere
-    /// polling [`list_devices`] every `interval`.
+    /// Calls `on_change` whenever the list differs from the last one, not for
+    /// the first. `interval` is the polling period where changes are not
+    /// reported; on Windows, with notifications, the list is also polled every
+    /// 30 s.
     pub fn spawn(
         interval: Duration,
         on_change: impl FnMut(DeviceList) + Send + 'static,
@@ -145,8 +127,6 @@ impl DeviceWatcher {
         )
     }
 
-    /// Polls `enumerate` every `interval` (tests, and systems without
-    /// PipeWire).
     pub fn spawn_with(
         interval: Duration,
         enumerate: impl FnMut() -> Result<DeviceList, AudioError> + Send + 'static,
@@ -155,8 +135,8 @@ impl DeviceWatcher {
         Self::spawn_polling(interval, enumerate, on_change, false)
     }
 
-    /// Polls `enumerate`; with `endpoint_events` (Windows) the MMDevice API's
-    /// notifications wake the thread too, and the poll is only a fallback.
+    /// With `endpoint_events` (Windows) the MMDevice API's notifications wake
+    /// the thread too, and the poll is only a fallback.
     fn spawn_polling(
         interval: Duration,
         mut enumerate: impl FnMut() -> Result<DeviceList, AudioError> + Send + 'static,
@@ -168,8 +148,8 @@ impl DeviceWatcher {
         let thread = std::thread::Builder::new()
             .name("twicecat-audio-devices".into())
             .spawn(move || {
-                // Registered on this thread, which owns its COM objects;
-                // the callback only wakes it.
+                // Registered on this thread, which owns its COM objects; the
+                // callback only wakes it.
                 #[cfg(target_os = "windows")]
                 let (_watch, interval) = {
                     let watch = endpoint_events
@@ -211,8 +191,7 @@ impl DeviceWatcher {
     }
 }
 
-/// On Windows, how often the device list is read when no notification came
-/// (a missed one, or a change the API does not report).
+/// For a missed notification, or a change the API does not report.
 #[cfg(target_os = "windows")]
 const WINDOWS_FALLBACK_POLL: Duration = Duration::from_secs(30);
 

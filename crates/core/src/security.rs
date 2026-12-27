@@ -1,8 +1,6 @@
-//! Security status, cross-signing bootstrap, identity reset and
-//! re-authentication (plan Q8, Q13, Q14). Private to the core: SDK types stay
-//! in here.
-//!
-//! Nothing here logs or prints a password, a UIA session or an approval URL.
+//! Security status, cross-signing bootstrap, identity reset, recovery and
+//! devices. Nothing here logs or prints a password, a UIA session or an
+//! approval URL.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -29,6 +27,7 @@ use matrix_sdk::{AuthApi, Client};
 use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
+use crate::api::input::MAX_DEVICE_NAME_CHARS;
 use crate::api::{
     ActionKind, CoreError, CoreEvent, CrossSigning, DeviceId, DeviceSummary, DeviceTrust,
     DeviceVerification, Password, ReauthAction, RecoveryKey, RecoveryProgress, RecoveryStatus,
@@ -41,21 +40,18 @@ use crate::verification::VerificationTasks;
 /// What the status is computed from.
 #[derive(Clone, Debug)]
 pub(crate) struct StatusInputs {
-    /// Secret storage and backup state.
     pub recovery: RecoveryState,
     /// Whether the own device is signed by the own identity.
     pub verification: VerificationState,
-    /// Whether the account has a cross-signing identity; `None` when it
-    /// could not be determined (not queried yet, or the query failed).
+    /// Whether the account has a cross-signing identity; `None` when it could
+    /// not be determined.
     pub identity_exists: Option<bool>,
     /// The private cross-signing keys held by this device; `None` without an
     /// Olm machine.
     pub private_keys: Option<CrossSigningStatus>,
-    /// Another device of the account could verify this one.
     pub has_devices_to_verify_against: bool,
 }
 
-/// The API status for `inputs`.
 pub(crate) fn compute_status(inputs: &StatusInputs) -> SecurityStatus {
     let recovery = match inputs.recovery {
         RecoveryState::Unknown => RecoveryStatus::Unknown,
@@ -84,14 +80,11 @@ pub(crate) fn compute_status(inputs: &StatusInputs) -> SecurityStatus {
     }
 }
 
-/// The next step of an identity reset (or of a first cross-signing upload).
+/// The next step of an identity reset, or of a first cross-signing upload.
 #[derive(Debug)]
 pub(crate) enum ResetStep {
-    /// Nothing more to do.
     Done,
-    /// The homeserver wants the password and none was given.
     NeedPassword,
-    /// Retry with this authentication data.
     Retry(AuthData),
     /// The user must approve the reset at this URL; then poll with this
     /// authentication data.
@@ -100,7 +93,7 @@ pub(crate) enum ResetStep {
     Unsupported,
 }
 
-/// UIA data that proves the password of `user`, for the UIA `session`.
+/// Proves the password of `user` for the UIA `session`.
 pub(crate) fn uia_password(user: &UserId, password: &Password, session: Option<&str>) -> AuthData {
     let identifier = UserIdentifier::Matrix(MatrixUserIdentifier::new(user.to_string()));
     let mut auth = UiaaPassword::new(identifier, password.expose().to_owned());
@@ -108,15 +101,13 @@ pub(crate) fn uia_password(user: &UserId, password: &Password, session: Option<&
     AuthData::Password(auth)
 }
 
-/// Whether the homeserver offers a flow that is just the password stage.
+/// Whether one flow is just the password stage.
 fn offers_password(info: &UiaaInfo) -> bool {
     info.flows
         .iter()
         .any(|flow| matches!(flow.stages.as_slice(), [AuthType::Password]))
 }
 
-/// What to do about a UIA answer `info`: ask for a password, retry with the
-/// one given, or give up when no flow takes a password.
 fn uia_step(info: &UiaaInfo, user: &UserId, password: Option<&Password>) -> ResetStep {
     match (offers_password(info), password) {
         (false, _) => ResetStep::Unsupported,
@@ -127,15 +118,13 @@ fn uia_step(info: &UiaaInfo, user: &UserId, password: Option<&Password>) -> Rese
     }
 }
 
-/// What an identity reset asks for: the part of the SDK's
-/// `CrossSigningResetAuthType` that [`reset_outcome`] reads. The SDK's own
-/// UIA info type cannot be built outside the SDK, so the decision works on
-/// this view of it.
+/// The part of the SDK's `CrossSigningResetAuthType` that [`reset_outcome`]
+/// reads. The SDK's own UIA info type cannot be built outside the SDK, so tests
+/// need this view of it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ResetAuth<'a> {
-    /// User-interactive authentication, with the server's answer.
     Uiaa(&'a UiaaInfo),
-    /// OAuth: the user approves at this URL.
+    /// The user approves at this URL.
     OAuth(&'a OAuthCrossSigningResetInfo),
 }
 
@@ -148,8 +137,8 @@ impl<'a> From<&'a CrossSigningResetAuthType> for ResetAuth<'a> {
     }
 }
 
-/// Decides what to do after `reset_identity` returned `auth` (`None`: the
-/// reset finished without authentication).
+/// `auth` is what `reset_identity` returned; `None` means the reset finished
+/// without authentication.
 pub(crate) fn reset_outcome(
     auth: Option<ResetAuth<'_>>,
     user: &UserId,
@@ -164,14 +153,14 @@ pub(crate) fn reset_outcome(
     }
 }
 
-/// Whether `info` says the password (or other credential) was refused, as
-/// opposed to the first answer that merely lists the flows.
+/// Whether the credential was refused, as opposed to the first answer that
+/// merely lists the flows.
 fn auth_rejected(info: Option<&UiaaInfo>) -> bool {
     info.is_some_and(|info| info.auth_error.is_some())
 }
 
-/// The core error for a failed re-authenticated call: `ReauthFailed` when the
-/// homeserver refused the password, else a fixed message.
+/// `ReauthFailed` when the homeserver refused the password, else the fixed
+/// `what`.
 fn map_sdk_error(error: &matrix_sdk::Error, what: &'static str) -> CoreError {
     if auth_rejected(error.as_uiaa_response()) {
         CoreError::ReauthFailed
@@ -188,8 +177,7 @@ const NEEDS_KEY_FIRST: &str = "enter your recovery key before changing it";
 const STATE_UNKNOWN: &str = "the recovery state is not known yet; try again in a moment";
 const RECOVERY_FAILED: &str = "recovery could not be completed";
 
-/// Like [`map_sdk_error`] for the recovery subsystem's error type. The SDK's
-/// own texts can quote parts of the input, so none is forwarded.
+/// The SDK's own texts can quote parts of the input, so none is forwarded.
 fn map_recovery_error(error: &RecoveryError, what: &'static str) -> CoreError {
     match error {
         RecoveryError::BackupExistsOnServer => CoreError::Internal(BACKUP_EXISTS.into()),
@@ -205,8 +193,8 @@ fn map_recovery_error(error: &RecoveryError, what: &'static str) -> CoreError {
     }
 }
 
-/// Progress of `Recovery::enable` as the API reports it. `None` for the final
-/// `Done`, whose payload is the new recovery key and must never be forwarded.
+/// `None` for the final `Done`: its payload is the new recovery key and must
+/// never be forwarded as progress.
 fn map_progress(progress: &EnableProgress) -> Option<RecoveryProgress> {
     match progress {
         EnableProgress::Starting => Some(RecoveryProgress::Starting),
@@ -221,10 +209,10 @@ fn map_progress(progress: &EnableProgress) -> Option<RecoveryProgress> {
     }
 }
 
-/// Whether `EnableRecovery` may start in recovery state `state`. Over an
-/// existing secret store `enable` would replace its key with one that lacks
-/// the secrets this device is missing, so only "nothing set up" goes on (the
-/// SDK still checks the server for a backup this device is not connected to).
+/// Over an existing secret store `enable` would replace its key with one that
+/// lacks the secrets this device is missing, so only "nothing set up" goes on.
+/// The SDK still checks the server for a backup this device is not connected
+/// to.
 fn enable_precheck(state: RecoveryState) -> Result<(), CoreError> {
     match state {
         RecoveryState::Disabled => Ok(()),
@@ -234,8 +222,8 @@ fn enable_precheck(state: RecoveryState) -> Result<(), CoreError> {
     }
 }
 
-/// Whether `ChangeRecoveryKey` may start in recovery state `state`: it
-/// re-uploads the secrets this device holds, so it needs all of them.
+/// Changing the key re-uploads the secrets this device holds, so it needs all
+/// of them.
 fn change_key_precheck(state: RecoveryState) -> Result<(), CoreError> {
     match state {
         RecoveryState::Enabled => Ok(()),
@@ -245,11 +233,11 @@ fn change_key_precheck(state: RecoveryState) -> Result<(), CoreError> {
     }
 }
 
-/// What the status says about the own identity. A local identity does not
-/// prove that the server has one (a bootstrap saves it locally before the
-/// upload, and a keys query that finds no identity keeps it), so with a local
-/// identity only the server's answer counts. Without one, "none" counts only
-/// after the server was asked (`queried`).
+/// Whether the account has an identity. A local one does not prove that the
+/// server has it (a bootstrap saves it locally before the upload, and a keys
+/// query that finds none keeps it), so then only the server's answer counts.
+/// Without a local one, "none" counts only after the server was asked
+/// (`queried`).
 fn identity_known(local: Option<bool>, queried: bool, server: Option<bool>) -> Option<bool> {
     match local {
         Some(true) => server,
@@ -259,15 +247,12 @@ fn identity_known(local: Option<bool>, queried: bool, server: Option<bool>) -> O
 }
 
 /// A password session must give the password before a reset starts, so that a
-/// reset is not left half done. Up to 0.20 the SDK deleted the key backup and
-/// turned secret storage off before it asked for authentication; 0.21 does it
-/// after (matrix-sdk-0.21.0 `encryption/recovery/mod.rs:439-458`). OAuth
-/// approves in the browser and takes no password.
+/// reset is not left half done. OAuth approves in the browser and takes no
+/// password.
 fn reset_needs_password_first(oauth: bool, password: Option<&Password>) -> bool {
     !oauth && password.is_none()
 }
 
-/// How an OAuth-approval reset ended.
 #[derive(Debug, PartialEq)]
 enum ResetEnd {
     Success,
@@ -275,12 +260,10 @@ enum ResetEnd {
     Failed,
 }
 
-/// Classifies the end of `handle.reset(None)`: `ok` is its result,
-/// `cancelled` whether a cancel came, `uploaded` whether a new identity was
-/// uploaded (see [`reset_uploaded`]; `None`: could not be checked). After a
-/// cancel the SDK's `auth` also returns `Ok` without committing anything
-/// (matrix-sdk-0.20.0 `encryption/mod.rs:390-445`), so only the server and
-/// the changed identity tell an approval that raced the cancel from a cancel.
+/// Classifies the end of `IdentityResetHandle::reset`, where `ok` is its result
+/// and `uploaded` comes from [`reset_uploaded`]. After a cancel the SDK also
+/// returns `Ok` without committing anything, so only a changed identity on the
+/// server tells an approval that raced the cancel from a cancel.
 fn reset_end(ok: bool, cancelled: bool, uploaded: Option<bool>) -> ResetEnd {
     match (ok, cancelled) {
         (true, false) => ResetEnd::Success,
@@ -290,13 +273,11 @@ fn reset_end(ok: bool, cancelled: bool, uploaded: Option<bool>) -> ResetEnd {
     }
 }
 
-/// Whether a cancelled reset still uploaded the new identity: the server
-/// holds the local master key, the private keys are complete, and the master
-/// key is not the one from before the reset (`before`). In matrix-sdk-0.20.0
-/// the new private identity is only committed locally once the upload
-/// succeeded (`encryption/mod.rs:390-445`), so after a real cancel the old
-/// identity can be complete and equal on both sides. `None`: could not be
-/// checked.
+/// Whether a cancelled reset still uploaded the new identity: the server holds
+/// the local master key, the private keys are complete, and the key is not the
+/// one from `before`. The SDK commits the new private identity locally only
+/// once the upload succeeded, so after a real cancel the old identity can be
+/// complete and equal on both sides. `None`: could not be checked.
 fn reset_uploaded(
     complete: bool,
     server: Option<Option<String>>,
@@ -312,10 +293,8 @@ fn reset_uploaded(
 }
 
 /// The master key (base64) the homeserver holds for `me`: `None` when the
-/// request failed, `Some(None)` when the account has no identity there. Asks
-/// the server directly, without feeding the answer to the Olm machine, so it
-/// cannot change the local store (`get_keys` `master_keys`, ruma-client-api
-/// 0.25.0 `keys/get_keys.rs:67`).
+/// request failed, `Some(None)` when the account has no identity there.
+/// Bypasses the Olm machine, so it cannot change the local store.
 async fn server_master_key(client: &Client, me: &UserId) -> Option<Option<String>> {
     let mut request = get_keys::v3::Request::new();
     request.device_keys.insert(me.to_owned(), Vec::new());
@@ -323,7 +302,7 @@ async fn server_master_key(client: &Client, me: &UserId) -> Option<Option<String
     let Some(raw) = response.master_keys.get(me) else {
         return Some(None);
     };
-    // Present but unreadable still counts as present; it matches no local key.
+    // Unreadable still counts as present; it matches no local key.
     Some(Some(
         raw.deserialize()
             .ok()
@@ -332,7 +311,6 @@ async fn server_master_key(client: &Client, me: &UserId) -> Option<Option<String
     ))
 }
 
-/// Whether the homeserver holds a cross-signing identity for `me`.
 async fn server_has_identity(client: &Client, me: &UserId) -> Option<bool> {
     server_master_key(client, me).await.map(|key| key.is_some())
 }
@@ -351,7 +329,6 @@ async fn local_master_key(client: &Client, me: &UserId) -> Option<String> {
         .map(|key| key.to_base64())
 }
 
-/// Reads the current status from the client.
 async fn read_status(client: &Client, op: &IdentityOp) -> SecurityStatus {
     let encryption = client.encryption();
     let Some(me) = client.user_id() else {
@@ -364,8 +341,8 @@ async fn read_status(client: &Client, op: &IdentityOp) -> SecurityStatus {
         .await
         .ok()
         .map(|identity| identity.is_some());
-    // An identity the server has stays there, so that answer is kept and the
-    // request is made only until it is confirmed.
+    // An identity the server has stays there, so the request is made only until
+    // it is confirmed.
     let server = if local == Some(true) {
         if op.server_identity_seen.load(Ordering::Acquire) {
             Some(true)
@@ -389,7 +366,7 @@ async fn read_status(client: &Client, op: &IdentityOp) -> SecurityStatus {
     })
 }
 
-/// One stream that yields whenever something that feeds the status changed.
+/// Yields whenever something that feeds the status changed.
 async fn change_stream(client: &Client) -> BoxStream<'static, ()> {
     let encryption = client.encryption();
     let mut streams: Vec<BoxStream<'static, ()>> = vec![
@@ -405,8 +382,8 @@ async fn change_stream(client: &Client) -> BoxStream<'static, ()> {
     select_all(streams).boxed()
 }
 
-/// Sends `Security` once at the start, then only when the status changed.
-/// `refresh` asks for a recomputation (after an action).
+/// Sends `Security` at the start, then only when the status changed. `refresh`
+/// asks for a recomputation.
 async fn forward_status(
     client: Client,
     events: mpsc::Sender<CoreEvent>,
@@ -431,17 +408,15 @@ async fn forward_status(
     }
 }
 
-/// One round of the status forwarder: reads the status and sends it when it
-/// changed (or when an operation announced its end). Returns `false` when the
-/// receiver is gone.
+/// One round of the status forwarder. Returns `false` when the receiver is
+/// gone.
 ///
-/// While an identity operation has the sync paused, no status goes out: a
-/// front end that reacts to it (a message sent right after the reset's
-/// status) would run against a stopped sync and send queue. The `paused` lock
-/// is held from before the read until the status is sent, so an operation
-/// cannot start in between and have its half-done state read (a new account's
-/// reset makes its keys before it ends). The counter `op.rounds` is bumped
-/// before the lock is released, which is what `announce_end` waits for.
+/// The `paused` lock is held from before the read until the status is sent: no
+/// status goes out while an identity operation has the sync paused (a front end
+/// reacting to it would run against a stopped sync and send queue), and no
+/// operation can start in between and have its half-done state read.
+/// `op.rounds` is bumped before the lock is released, which is what
+/// [`announce_end`] waits for.
 async fn forward_round(
     op: &IdentityOp,
     last: &mut Option<SecurityStatus>,
@@ -453,10 +428,9 @@ async fn forward_round(
         let _gate = op.lock_keys(&paused).await;
         read.await
     };
-    // After an operation that paused the sync the status goes out even when
-    // it equals the last one sent: the paused changes were held back, and the
-    // front end waits for the result (a second reset in a row ends in the
-    // same status as the first).
+    // After an announced end the status goes out even when it equals the last
+    // one sent: the front end waits for it, and a second reset in a row ends in
+    // the same status as the first.
     if op.announce.swap(false, Ordering::AcqRel) {
         *last = None;
     }
@@ -470,12 +444,9 @@ async fn forward_round(
     open
 }
 
-/// Why a security task stopped before it finished.
 #[derive(Debug, PartialEq)]
 enum Stop {
-    /// The action needs the password.
     Reauth(ReauthAction),
-    /// The action failed.
     Failed(CoreError),
 }
 
@@ -485,34 +456,27 @@ impl From<CoreError> for Stop {
     }
 }
 
-/// The longest `announce_end` waits for the status forwarder (it reads the
-/// status, which may ask the server).
+/// The longest [`announce_end`] waits for the forwarder, whose status read may
+/// ask the server.
 const FORWARDER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Ends the hold on the paused sync of `bootstrap` or `reset` and wakes the
-/// status forwarder. After a success or a stop for the password it also
-/// waits for the forwarder's round, so that the status goes out before the
-/// operation's answer.
+/// status forwarder.
 ///
-/// An attempt that stopped for the password changed nothing and goes on once
-/// the password is in, so it announces nothing. Its stop is reported after
-/// the forwarder's round: the status that waited for the `paused` lock goes
-/// out first. A status that came after the front end had sent the password
-/// would look like the end of the second attempt when the device is already
-/// verified and has no backup (a new account).
+/// - After a success it announces the end and waits for the forwarder's round,
+///   so that the status goes out before the operation's answer and a front end
+///   never has to guess the end from a status.
+/// - An attempt that stopped for the password changed nothing, so it announces
+///   nothing. It still waits: a status sent after the front end gave the
+///   password could look like the end of the second attempt.
+/// - Any other failure is reported at once; the front end ends its wait on the
+///   failure itself.
 ///
-/// A success announces its end: the forwarder sends the status even when it
-/// equals the last one. The reset then answers `IdentityReset`, after this
-/// status, so a front end never has to guess the end from a status.
-///
-/// The order does not rest on the fairness of the lock. The round counter
-/// `op.rounds` is read while `paused` is still held, and the forwarder bumps
-/// it only while holding `paused` after it sent. So a bump seen after the
-/// guard is dropped belongs to a round that read after this operation's work,
-/// and the wait ends then. `refresh` makes sure such a round happens. If the
-/// forwarder is gone (its receiver closed), the wait ends after
-/// `FORWARDER_WAIT` instead of never; a status read that takes longer than
-/// that is not waited for.
+/// The order does not rest on the fairness of the lock. `op.rounds` is
+/// subscribed while `paused` is still held, and the forwarder bumps it only
+/// while holding `paused` after it sent, so a bump seen after the guard is
+/// dropped belongs to a round that read after this operation's work. If the
+/// forwarder is gone, the wait ends after [`FORWARDER_WAIT`].
 async fn announce_end(
     op: &IdentityOp,
     refresh: &Notify,
@@ -526,15 +490,12 @@ async fn announce_end(
     }
     drop(paused);
     refresh.notify_one();
-    // A failure is reported at once; its order against the status does not
-    // matter, since the front end ends its wait on the failure itself.
     if result.is_ok() || !announce {
-        // An error only means that the counter is gone; nothing to wait for.
+        // An error only means that the counter is gone.
         let _ = tokio::time::timeout(FORWARDER_WAIT, rounds.changed()).await;
     }
 }
 
-/// Whether an operation that ended with `result` announces its end.
 fn announces_end(result: &Result<(), Stop>) -> bool {
     !matches!(result, Err(Stop::Reauth(_)))
 }
@@ -552,37 +513,34 @@ impl Drop for IdentityPermit {
 /// State shared by the identity operations of one session.
 #[derive(Default)]
 struct IdentityOp {
-    /// An identity operation is running.
     busy: AtomicBool,
     /// `CancelIdentityReset` was received during this operation.
     cancelled: AtomicBool,
     /// The reset waiting for an OAuth approval, so that it can be cancelled.
     waiting: Mutex<Option<Arc<IdentityResetHandle>>>,
     /// Held by the status forwarder while it reads (reading may query the
-    /// server for the own keys) and by an identity operation from the moment
-    /// it makes new private keys until the server has the public ones. A
-    /// query answered with the old identity in that time makes the SDK drop
-    /// the new private keys for good, so no query of ours may run then.
+    /// server for the own keys), and by an identity operation from the moment
+    /// it makes new private keys until the server has the public ones. A query
+    /// answered with the old identity in that time makes the SDK drop the new
+    /// private keys for good.
     keys_gate: Mutex<()>,
-    /// Held by `bootstrap` and `reset` for as long as they keep the sync
-    /// paused, until the sync and the send queue are back. The status
-    /// forwarder waits for it before it reads and sends a status, so that the
-    /// `Security` event that ends such an operation is sent with the sync
-    /// running and the send queue on. Taken before `keys_gate`.
+    /// Held by `bootstrap` and `reset` until the sync and the send queue are
+    /// back. The status forwarder waits for it, so that the `Security` event
+    /// that ends such an operation is sent with both running. Taken before
+    /// `keys_gate`.
     paused: Mutex<()>,
-    /// Set when `bootstrap` or `reset` ends: the next status is sent even if
-    /// it equals the last one.
+    /// The next status is sent even if it equals the last one.
     announce: AtomicBool,
-    /// The server was seen to hold an identity for the account (it stays).
+    /// The server was seen to hold an identity for the account; it stays.
     server_identity_seen: AtomicBool,
-    /// Counts the rounds of the status forwarder; bumped while it still holds
-    /// `paused`. `announce_end` waits for it to move.
+    /// Counts the rounds of the status forwarder, which bumps it while it still
+    /// holds `paused`.
     rounds: watch::Sender<u64>,
 }
 
 impl IdentityOp {
-    /// Takes `keys_gate`. Asking for the `paused` guard makes the order
-    /// `paused`, then `keys_gate` the only one that compiles.
+    /// Asking for the `paused` guard makes the order `paused`, then `keys_gate`
+    /// the only one that compiles.
     async fn lock_keys(&self, _paused: &MutexGuard<'_, ()>) -> MutexGuard<'_, ()> {
         self.keys_gate.lock().await
     }
@@ -599,16 +557,15 @@ impl IdentityOp {
     }
 }
 
-/// The security tasks of one session: the status forwarder, and the network
-/// actions (each runs in `tasks`, so `handle` never waits on the network).
+/// The security tasks of one session. Network actions run in `tasks`, so the
+/// command loop never waits on the network.
 pub(crate) struct SecurityTasks {
     forwarder: Option<JoinHandle<()>>,
-    /// The watcher of `WatchUserTrust` (one user at a time).
+    /// One user at a time.
     trust_watch: Option<JoinHandle<()>>,
     /// Re-sends the device list on crypto-store device updates; started by the
     /// first `ListDevices` of the session.
     devices_watch: Option<JoinHandle<()>>,
-    /// Verification requests and flows (see `verification.rs`).
     pub(crate) verification: VerificationTasks,
     tasks: JoinSet<()>,
     refresh: Arc<Notify>,
@@ -628,7 +585,7 @@ impl SecurityTasks {
         }
     }
 
-    /// Starts the status forwarder (after login or restore).
+    /// Call it after login or restore.
     pub(crate) fn start(&mut self, client: &Client, events: &mpsc::Sender<CoreEvent>) {
         if let Some(old) = self.forwarder.take() {
             old.abort();
@@ -642,31 +599,27 @@ impl SecurityTasks {
         self.verification.start(client, events);
     }
 
-    /// Ends the forwarder and every action, so that nothing holds the client
-    /// afterwards.
+    /// Afterwards nothing holds the client.
     pub(crate) async fn stop(&mut self) {
         if let Some(forwarder) = self.forwarder.take() {
             forwarder.abort();
-            // An aborted task ends with a cancellation error; that is expected.
             let _ = forwarder.await;
         }
         if let Some(watch) = self.trust_watch.take() {
             watch.abort();
-            // An aborted task ends with a cancellation error; that is expected.
             let _ = watch.await;
         }
         if let Some(watch) = self.devices_watch.take() {
             watch.abort();
-            // An aborted task ends with a cancellation error; that is expected.
             let _ = watch.await;
         }
         self.verification.stop().await;
         self.tasks.shutdown().await;
     }
 
-    /// Runs one identity operation in the background. Without a permit the
-    /// answer is `Busy`. The permit lives in the spawned task until the work
-    /// ends, so the work cannot drop it early by not mentioning it.
+    /// Runs one identity operation in the background, or answers `Busy` while
+    /// another runs. The spawned task holds the permit until the work ends, so
+    /// the work cannot drop it early by not mentioning it.
     fn spawn_identity<F, Fut>(
         &mut self,
         events: &mpsc::Sender<CoreEvent>,
@@ -676,7 +629,6 @@ impl SecurityTasks {
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Option<CoreEvent>, Stop>> + Send + 'static,
     {
-        // Forget finished tasks, so the set does not grow with every action.
         while self.tasks.try_join_next().is_some() {}
         let events = events.clone();
         let permit = self.identity.try_start();
@@ -693,7 +645,6 @@ impl SecurityTasks {
                 None => Err(Stop::Failed(CoreError::Busy)),
             };
             match result {
-                // The success answer, if any, goes after the slot is free.
                 Ok(Some(event)) => {
                     let _ = events.send(event).await;
                 }
@@ -703,7 +654,7 @@ impl SecurityTasks {
         });
     }
 
-    /// `BootstrapCrossSigning`: creates the identity when there is none.
+    /// Creates the identity when there is none.
     pub(crate) fn bootstrap(
         &mut self,
         client: &Client,
@@ -721,9 +672,8 @@ impl SecurityTasks {
                     let _gate = op.lock_keys(&paused).await;
                     bootstrap_task(&client, password.as_ref()).await
                 };
-                // Also after a failure: a keys query drops local keys when
-                // the server turned out to have an identity. It runs while the
-                // sync is still paused.
+                // Also after a failure: a keys query drops local keys when the
+                // server turned out to have an identity.
                 query_own_identity(&client).await;
                 result
             })
@@ -733,7 +683,7 @@ impl SecurityTasks {
         });
     }
 
-    /// `ResetIdentity`: replaces the identity, deleting the backups.
+    /// Replaces the identity, deleting the backups.
     pub(crate) fn reset(
         &mut self,
         client: &Client,
@@ -752,9 +702,8 @@ impl SecurityTasks {
                     let _gate = op.lock_keys(&paused).await;
                     reset_task(&client, &op, password.as_ref(), &events_for_task).await
                 };
-                // Also after a failure: after a reset that made new private
-                // keys the server never accepted, the query drops them again.
-                // It runs while the sync is still paused.
+                // Also after a failure: the query drops new private keys the
+                // server never accepted.
                 query_own_identity(&client).await;
                 match result {
                     Ok(()) => reset_complete(client.encryption().cross_signing_status().await),
@@ -767,7 +716,7 @@ impl SecurityTasks {
         });
     }
 
-    /// `EnableRecovery`: sets recovery up and sends the new key once.
+    /// Sets recovery up and sends the new key once.
     pub(crate) fn enable_recovery(&mut self, client: &Client, events: &mpsc::Sender<CoreEvent>) {
         let client = client.clone();
         let refresh = self.refresh.clone();
@@ -779,7 +728,7 @@ impl SecurityTasks {
         });
     }
 
-    /// `Recover`: restores the secrets with a recovery key or passphrase.
+    /// Restores the secrets with a recovery key or passphrase.
     pub(crate) fn recover(
         &mut self,
         client: &Client,
@@ -796,13 +745,12 @@ impl SecurityTasks {
                 let _gate = op.keys_gate.lock().await;
                 recover_task(&client, &key).await
             };
-            // Also after a failure: the status is read again.
             finish(&client, &refresh).await;
             result
         });
     }
 
-    /// `ChangeRecoveryKey`: replaces the recovery key and sends the new one.
+    /// Replaces the recovery key and sends the new one.
     pub(crate) fn change_recovery_key(
         &mut self,
         client: &Client,
@@ -817,15 +765,12 @@ impl SecurityTasks {
         });
     }
 
-    /// `WatchUserTrust`: reports the trust in `user` now and on every change;
-    /// replaces the user watched before.
+    /// Reports the trust in `user` now and on every change; replaces the user
+    /// watched before.
     ///
     /// The old watcher is aborted, not awaited, so one `UserTrust` it had
-    /// already queued can still arrive after the new watcher's first one. That
-    /// is harmless: every `UserTrust` names its user, and a consumer matches
-    /// on `user_id` (the app ignores the trust of a user it does not show).
-    /// An aborted watcher sends nothing after its next await point, so no
-    /// stale value for the old user is produced later than that.
+    /// already queued can still arrive after the new watcher's first one.
+    /// Consumers match on `user_id`.
     pub(crate) fn watch_user_trust(
         &mut self,
         client: &Client,
@@ -850,8 +795,8 @@ impl SecurityTasks {
         )));
     }
 
-    /// Sends `ActionFailed` for a devices action from a task (the handlers do
-    /// not wait on the channel).
+    /// Reports from a task, because the command handlers do not wait on the
+    /// channel.
     fn spawn_failed(
         &mut self,
         events: &mpsc::Sender<CoreEvent>,
@@ -864,8 +809,8 @@ impl SecurityTasks {
         });
     }
 
-    /// `ListDevices`: answers with `Devices`, and from the first call on
-    /// re-sends the list whenever the crypto store's devices change.
+    /// Answers with `Devices`, and from the first call on re-sends the list
+    /// whenever the crypto store's devices change.
     pub(crate) fn list_devices(&mut self, client: &Client, events: &mpsc::Sender<CoreEvent>) {
         while self.tasks.try_join_next().is_some() {}
         if self
@@ -873,7 +818,6 @@ impl SecurityTasks {
             .as_ref()
             .is_some_and(|w| !w.is_finished())
         {
-            // Already watching: answer this request on its own.
             let (client, events) = (client.clone(), events.clone());
             self.tasks
                 .spawn(async move { send_devices(&client, &events, ActionKind::Devices).await });
@@ -882,7 +826,6 @@ impl SecurityTasks {
         }
     }
 
-    /// `RenameDevice`.
     pub(crate) fn rename_device(
         &mut self,
         client: &Client,
@@ -907,8 +850,8 @@ impl SecurityTasks {
         });
     }
 
-    /// `SignOutDevices`: Q12 and Q13. The password is used for the one retry
-    /// and dropped (zeroized) with the task.
+    /// The password is used for the one retry and dropped (zeroized) with the
+    /// task. OAuth sessions are sent to the account page instead.
     pub(crate) fn sign_out_devices(
         &mut self,
         client: &Client,
@@ -944,7 +887,7 @@ impl SecurityTasks {
         });
     }
 
-    /// `CancelIdentityReset`: stops a reset that waits for an approval.
+    /// Stops a reset that waits for an approval.
     pub(crate) fn cancel_reset(&mut self) {
         let op = self.identity.clone();
         if !op.busy.load(Ordering::Acquire) {
@@ -960,26 +903,23 @@ impl SecurityTasks {
     }
 }
 
-/// Sends the event that tells the user why `stop` ended an action.
+/// Tells the user why an action ended.
 async fn report(events: &mpsc::Sender<CoreEvent>, action: ActionKind, stop: Stop) {
     let event = match stop {
         Stop::Reauth(action) => CoreEvent::ReauthRequired { action },
         Stop::Failed(error) => CoreEvent::ActionFailed {
-            // These actions belong to no room.
             room_id: RoomId::from(""),
             action,
             error,
         },
     };
-    // A dropped receiver just means nobody listens any more.
     let _ = events.send(event).await;
 }
 
-/// Runs `work` with the sync stopped (when there is a sync service): the
-/// operations that create new private cross-signing keys must not have a sync
-/// `/keys/query` answered with the old identity processed in between, see
-/// [`SyncPause`]. The SDK's one-shot setup after the login (it can query keys
-/// and bootstrap too) is awaited first.
+/// Runs `work` with the sync stopped, when there is a sync service: while new
+/// private cross-signing keys are made, no sync `/keys/query` answered with the
+/// old identity may be processed (see [`SyncPause`]). The SDK's one-shot setup
+/// after the login can query keys and bootstrap too, so it is awaited first.
 async fn with_sync_paused<P: PauseTarget, T>(
     client: &Client,
     pause: Option<&SyncPause<P>>,
@@ -993,8 +933,8 @@ async fn with_sync_paused<P: PauseTarget, T>(
 }
 
 /// A reset that reported success must leave all three private keys here: a
-/// query answered by another device's newer identity (or any lost race) drops
-/// them, and the account would be verified on the server only.
+/// query answered by another device's newer identity drops them, and the
+/// account would be verified on the server only.
 fn reset_complete(status: Option<CrossSigningStatus>) -> Result<(), Stop> {
     if status.is_some_and(|status| status.is_complete()) {
         Ok(())
@@ -1003,46 +943,41 @@ fn reset_complete(status: Option<CrossSigningStatus>) -> Result<(), Stop> {
     }
 }
 
-/// After a change of identity: asks the server for the own keys (so that the
-/// device's new signature is seen) and has the status recomputed.
+/// After a change of identity: asks the server for the own keys, so that the
+/// device's new signature is seen, and has the status recomputed.
 async fn finish(client: &Client, refresh: &Notify) {
     query_own_identity(client).await;
     refresh.notify_one();
 }
 
-/// Asks the server for the own keys (best effort: the sync brings the same
-/// information a moment later).
+/// Best effort: the sync brings the same information a moment later.
 async fn query_own_identity(client: &Client) {
     if let Some(me) = client.user_id() {
         let _ = client.encryption().request_user_identity(me).await;
     }
 }
 
-/// Why one bootstrap call failed.
 #[derive(Debug)]
 enum AttemptError {
     /// The homeserver wants user-interactive authentication.
     Uia(Box<UiaaInfo>),
-    /// Anything else.
     Failed(CoreError),
 }
 
 /// The calls a bootstrap makes, so that the sequence can be tested.
 trait BootstrapApi {
-    /// Whether the server holds an identity (`None`: could not be checked).
+    /// `None`: could not be checked.
     async fn server_has_identity(&self) -> Option<bool>;
-    /// Whether the local store holds an identity.
     async fn local_identity(&self) -> bool;
     /// Fetches the own identity into the local store (best effort).
     async fn sync_identity(&self);
     /// Creates the identity unless the store has one, and uploads it.
     async fn first_attempt(&self) -> Result<(), AttemptError>;
-    /// Uploads the identity of the store (it keeps the keys the failed first
-    /// attempt made), with `auth` when given.
+    /// Uploads the identity of the store, which keeps the keys a failed first
+    /// attempt made.
     async fn upload(&self, auth: Option<AuthData>) -> Result<(), AttemptError>;
 }
 
-/// The real calls.
 struct ClientBootstrap<'a> {
     client: &'a Client,
     me: &'a UserId,
@@ -1097,13 +1032,11 @@ impl BootstrapApi for ClientBootstrap<'_> {
 
 const BOOTSTRAP_FAILED: &str = "cross-signing could not be set up";
 
-/// What a bootstrap request does. `server`: whether the homeserver holds an
-/// identity; `local`: whether the local store does. The SDK saves a new
-/// identity locally before it uploads it, and a keys query that finds none on
-/// the server leaves it there (matrix-sdk-crypto-0.19.1 `machine/mod.rs:808-835`,
-/// `identities/manager.rs:464`, `olm/signing/mod.rs:351`), so a failed first
-/// upload leaves "server none, local some", and `bootstrap_cross_signing_if_needed`
-/// (matrix-sdk-0.19.1 `encryption/mod.rs:1696-1708`) would then do nothing.
+/// `server` and `local`: whether the homeserver and the local store hold an
+/// identity. The SDK saves a new identity locally before it uploads it, and a
+/// keys query that finds none on the server leaves it there. So a failed first
+/// upload leaves "server none, local some", and
+/// `bootstrap_cross_signing_if_needed` would then do nothing.
 fn bootstrap_plan(server: Option<bool>, local: bool) -> BootstrapPlan {
     match (server, local) {
         (Some(true), _) => BootstrapPlan::AlreadySetUp,
@@ -1113,12 +1046,9 @@ fn bootstrap_plan(server: Option<bool>, local: bool) -> BootstrapPlan {
     }
 }
 
-/// The step a bootstrap request starts with.
 #[derive(Debug, PartialEq)]
 enum BootstrapPlan {
-    /// The server has an identity; nothing to upload.
     AlreadySetUp,
-    /// Neither side has one: create and upload.
     FirstAttempt,
     /// An earlier attempt made the keys but the server never got them.
     UploadLocal,
@@ -1126,13 +1056,13 @@ enum BootstrapPlan {
     Unverifiable,
 }
 
-/// Creates the cross-signing identity when the server has none (Q13).
 async fn bootstrap_task(client: &Client, password: Option<&Password>) -> Result<(), Stop> {
     let me = client.user_id().ok_or(CoreError::NotLoggedIn)?;
     bootstrap_flow(&ClientBootstrap { client, me }, me, password).await
 }
 
-/// The bootstrap sequence over `api`.
+/// Creates the cross-signing identity when the server has none; never replaces
+/// one.
 async fn bootstrap_flow<A: BootstrapApi>(
     api: &A,
     me: &UserId,
@@ -1140,8 +1070,7 @@ async fn bootstrap_flow<A: BootstrapApi>(
 ) -> Result<(), Stop> {
     let first = match bootstrap_plan(api.server_has_identity().await, api.local_identity().await) {
         BootstrapPlan::AlreadySetUp => {
-            // Bring a server-side identity this client had not seen into the
-            // store; never replace it.
+            // Brings an identity this client had not seen into the store.
             api.sync_identity().await;
             return Ok(());
         }
@@ -1162,11 +1091,9 @@ async fn bootstrap_flow<A: BootstrapApi>(
     match uia_step(&info, me, password) {
         ResetStep::NeedPassword => Err(Stop::Reauth(ReauthAction::BootstrapCrossSigning)),
         ResetStep::Retry(auth) => {
-            // Only a confirmed "none" on the server goes on, or the retry
-            // would replace an identity without the reset's intent.
+            // Asked again: the retry must not replace an identity without the
+            // reset's intent.
             bootstrap_retry_allowed(api.server_has_identity().await)?;
-            // The keys exist locally already (reset is false), so the upload
-            // goes on directly with the authentication data.
             api.upload(Some(auth)).await.map_err(|error| match error {
                 AttemptError::Uia(info) if auth_rejected(Some(&info)) => {
                     Stop::Failed(CoreError::ReauthFailed)
@@ -1181,12 +1108,11 @@ async fn bootstrap_flow<A: BootstrapApi>(
     }
 }
 
-/// The success answer of an action that hands out a new recovery key.
 fn key_ready(key: String) -> Option<CoreEvent> {
     Some(CoreEvent::RecoveryKeyReady(RecoveryKey::from(key)))
 }
 
-/// Sets recovery up (Q5), forwarding progress (never the key it carries).
+/// Sets recovery up, forwarding progress (never the key it carries).
 async fn enable_task(
     client: &Client,
     events: &mpsc::Sender<CoreEvent>,
@@ -1204,7 +1130,6 @@ async fn enable_task(
                 if let Ok(item) = &item
                     && let Some(progress) = map_progress(item)
                 {
-                    // A dropped receiver just means nobody listens any more.
                     let _ = events.send(CoreEvent::RecoveryProgress(progress)).await;
                 }
             }
@@ -1214,7 +1139,6 @@ async fn enable_task(
     Ok(key_ready(key))
 }
 
-/// Restores the secrets from secret storage with `key`.
 async fn recover_task(client: &Client, key: &RecoveryKey) -> Result<Option<CoreEvent>, Stop> {
     client
         .encryption()
@@ -1225,7 +1149,6 @@ async fn recover_task(client: &Client, key: &RecoveryKey) -> Result<Option<CoreE
     Ok(Some(CoreEvent::Recovered))
 }
 
-/// Replaces the recovery key.
 async fn change_key_task(client: &Client) -> Result<Option<CoreEvent>, Stop> {
     let recovery = client.encryption().recovery();
     change_key_precheck(recovery.state())?;
@@ -1238,14 +1161,12 @@ async fn change_key_task(client: &Client) -> Result<Option<CoreEvent>, Stop> {
 
 /// The approval URL the server gave, when it is safe to hand to the front end.
 fn approval_url(url: &url::Url) -> Result<crate::api::AuthUrl, CoreError> {
-    // Not `Login`: this is no login, and the check's own message says so.
     check_auth_url(url.as_str())
         .map_err(|_| CoreError::Internal("the identity reset gave an unsafe approval URL".into()))
 }
 
-/// Whether a password retry of the first upload may go on, given whether the
-/// account has an identity now (`None`: could not be determined). Anything but
-/// a confirmed "none" stops, so a retry cannot replace an identity.
+/// `None`: could not be determined. Anything but a confirmed "none" stops, so a
+/// retry cannot replace an identity.
 fn bootstrap_retry_allowed(identity_exists: Option<bool>) -> Result<(), CoreError> {
     match identity_exists {
         Some(false) => Ok(()),
@@ -1255,7 +1176,15 @@ fn bootstrap_retry_allowed(identity_exists: Option<bool>) -> Result<(), CoreErro
     }
 }
 
-/// Replaces the identity (Q13, Q14).
+/// Replaces the identity.
+///
+/// It asks for the password before anything is touched. It also queries the own
+/// keys first: a query answered with the old identity between making the new
+/// keys and uploading them makes the SDK drop the new private keys, and asking
+/// first leaves nothing pending.
+///
+/// The OAuth approval polls until the user approves, two minutes are up or the
+/// reset is cancelled.
 async fn reset_task(
     client: &Client,
     op: &Arc<IdentityOp>,
@@ -1264,17 +1193,11 @@ async fn reset_task(
 ) -> Result<(), Stop> {
     const FAILED: &str = "the identity could not be reset";
     let me = client.user_id().ok_or(CoreError::NotLoggedIn)?;
-    // Before anything is touched: `reset_identity` deletes the key backup and
-    // turns secret storage off first, then asks for authentication.
     let oauth = matches!(client.auth_api(), Some(AuthApi::OAuth(_)));
     if reset_needs_password_first(oauth, password) {
         return Err(Stop::Reauth(ReauthAction::ResetIdentity));
     }
-    // A keys query that answers with the old identity after the new keys were
-    // made (and before they are uploaded) makes the SDK drop the new private
-    // keys. Asking first leaves nothing pending, so the window is one upload.
     let _ = client.encryption().request_user_identity(me).await;
-    // The identity to tell the new one from after a cancel.
     let before = local_master_key(client, me).await;
     let handle = client
         .encryption()
@@ -1297,30 +1220,23 @@ async fn reset_task(
             .await
             .map_err(|e| Stop::Failed(map_recovery_error(&e, FAILED))),
         (ResetStep::Approve(url, poll_auth), Some(handle)) => {
-            // The URL comes from the server and the front end opens it.
             let url = approval_url(&url)?;
             let handle = Arc::new(handle);
             *op.waiting.lock().await = Some(handle.clone());
-            // A cancel that arrived before the handle was stored: the front
-            // end never gets the approval URL.
+            // A cancel that arrived before the handle was stored.
             if op.cancelled.load(Ordering::Acquire) {
                 handle.cancel().await;
                 *op.waiting.lock().await = None;
                 return Err(CoreError::Cancelled.into());
             }
             let _ = events.send(CoreEvent::OpenAccountManagement(url)).await;
-            // Polls until the approval arrives, the 2 minutes are up, or the
-            // reset is cancelled.
-            // The OAuth stage carries only the session, which `reset` sends
-            // while it polls.
             let result = handle.reset(poll_auth).await;
             *op.waiting.lock().await = None;
             let cancelled = op.cancelled.load(Ordering::Acquire);
             let uploaded = if result.is_ok() && cancelled {
-                // The private keys must be there too, and the identity must
-                // differ from the one before: a public identity alone can be
-                // the old one put back by a sync-driven query, and after a
-                // real cancel the old one is complete on both sides.
+                // A public identity alone can be the old one put back by a
+                // query, and after a real cancel the old one is complete on
+                // both sides.
                 let complete = client
                     .encryption()
                     .cross_signing_status()
@@ -1356,7 +1272,7 @@ pub(crate) struct IdentityFacts {
     pub violation: bool,
 }
 
-/// The API trust for `identity` (`None`: the user has no identity).
+/// `None`: the user has no identity.
 pub(crate) fn map_user_trust(identity: Option<IdentityFacts>) -> UserTrust {
     match identity {
         None => UserTrust::NoIdentity,
@@ -1366,8 +1282,7 @@ pub(crate) fn map_user_trust(identity: Option<IdentityFacts>) -> UserTrust {
     }
 }
 
-/// The trust in `user` as the local store has it; `None` when the store
-/// cannot be read.
+/// From the local store; `None` when it cannot be read.
 async fn read_user_trust(client: &Client, user: &UserId) -> Option<UserTrust> {
     let identity = client
         .encryption()
@@ -1387,7 +1302,6 @@ async fn watch_user_trust(client: Client, user: OwnedUserId, events: mpsc::Sende
         Ok(stream) => stream.boxed(),
         Err(_) => {
             let failed = CoreEvent::ActionFailed {
-                // These actions belong to no room.
                 room_id: RoomId::from(""),
                 action: ActionKind::Devices,
                 error: CoreError::Internal("the user's trust could not be watched".into()),
@@ -1396,7 +1310,7 @@ async fn watch_user_trust(client: Client, user: OwnedUserId, events: mpsc::Sende
             return;
         }
     };
-    // Ask the server once: the stored identity can predate a reset.
+    // The stored identity can predate a reset.
     let _ = client.encryption().request_user_identity(&user).await;
     let mut last: Option<UserTrust> = None;
     loop {
@@ -1418,7 +1332,6 @@ async fn watch_user_trust(client: Client, user: OwnedUserId, events: mpsc::Sende
     }
 }
 
-/// What the server lists about one device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ServerDevice {
     pub device_id: String,
@@ -1426,10 +1339,10 @@ pub(crate) struct ServerDevice {
     pub last_seen_ms: Option<u64>,
 }
 
-/// Joins the server's device list with the crypto store's trust (Q12): the
-/// current device first, then the rest by last activity, newest first (never
-/// seen last, equal times by device ID). A device the store has no keys for is
-/// `NoKeys`; an empty name is no name. The last-seen IP is not read at all.
+/// Joins the server's device list with the crypto store's trust: the current
+/// device first, then the rest by last activity, newest first. A device the
+/// store has no keys for is `NoKeys`. The last-seen IP is deliberately not
+/// read.
 pub(crate) fn merge_devices(
     server: Vec<ServerDevice>,
     crypto_trust: &HashMap<String, DeviceTrust>,
@@ -1458,11 +1371,7 @@ pub(crate) fn merge_devices(
     devices
 }
 
-/// The longest device name `RenameDevice` sends, in characters.
-const MAX_DEVICE_NAME_CHARS: usize = 64;
-
-/// The name to send for `RenameDevice`: trimmed and capped; an empty one is
-/// refused.
+/// Trims and caps the name; an empty one is refused.
 pub(crate) fn clean_device_name(name: &str) -> Result<String, CoreError> {
     let capped: String = name.trim().chars().take(MAX_DEVICE_NAME_CHARS).collect();
     let capped = capped.trim_end();
@@ -1472,8 +1381,8 @@ pub(crate) fn clean_device_name(name: &str) -> Result<String, CoreError> {
     Ok(capped.to_owned())
 }
 
-/// `SignOutDevices` never signs out the device the core runs on (that is
-/// Logout), and needs at least one device.
+/// Needs at least one device, and never the one the core runs on (that is
+/// Logout).
 pub(crate) fn sign_out_precheck(device_ids: &[DeviceId], current: &str) -> Result<(), CoreError> {
     if device_ids.is_empty() || device_ids.iter().any(|id| id.as_str() == current) {
         return Err(CoreError::NotAllowed);
@@ -1481,9 +1390,8 @@ pub(crate) fn sign_out_precheck(device_ids: &[DeviceId], current: &str) -> Resul
     Ok(())
 }
 
-/// The account-management page for signing out `device` (OAuth sessions);
-/// with no device (several selected) the page that lists the devices. `None`
-/// when the server advertises no account page.
+/// The account page for signing out `device`, or without one the page that
+/// lists the devices. `None` when the server advertises no account page.
 pub(crate) fn account_management_target(
     metadata: &AuthorizationServerMetadata,
     device: Option<&SdkDeviceId>,
@@ -1495,17 +1403,17 @@ pub(crate) fn account_management_target(
     metadata.account_management_url_with_action(action)
 }
 
-/// The other user of a DM: the one target that is not `own`. A DM with no or
-/// several other users has none (Q10: no badge).
+/// The one target of a DM that is not `own`. A DM with no or several other
+/// users has none.
 pub(crate) fn dm_peer<'a>(targets: &[&'a UserId], own: Option<&UserId>) -> Option<&'a UserId> {
     let mut others = targets.iter().copied().filter(|user| Some(*user) != own);
     let peer = others.next()?;
     others.next().is_none().then_some(peer)
 }
 
-/// The peer of `room` when it is a DM with exactly one other user.
+/// The peer of `room` when it is a DM with exactly one other user. A target
+/// that is no user ID (a third-party invite) counts as none.
 pub(crate) fn dm_peer_of(room: &matrix_sdk::Room, own: Option<&UserId>) -> Option<OwnedUserId> {
-    // A target that is not a user ID (a third-party invite) means no badge.
     let targets: Vec<OwnedUserId> = room
         .direct_targets()
         .iter()
@@ -1518,18 +1426,15 @@ pub(crate) fn dm_peer_of(room: &matrix_sdk::Room, own: Option<&UserId>) -> Optio
 const SIGN_OUT_FAILED: &str = "the devices could not be signed out";
 const MANAGE_ON_ACCOUNT_PAGE: &str = "manage your devices on your account page";
 
-/// Why one `delete_devices` call failed.
 #[derive(Debug)]
 enum DeleteError {
     /// The homeserver wants user-interactive authentication.
     Uia(Box<UiaaInfo>),
-    /// Anything else.
     Failed(CoreError),
 }
 
 /// The call a sign-out makes, so that the sequence can be tested.
 trait DeleteApi {
-    /// Deletes the devices, with `auth` when given.
     async fn delete(&self, auth: Option<AuthData>) -> Result<(), DeleteError>;
 }
 
@@ -1544,16 +1449,15 @@ impl DeleteApi for ClientDelete<'_> {
             Ok(_) => Ok(()),
             Err(error) => Err(match error.as_uiaa_response() {
                 Some(info) => DeleteError::Uia(Box::new(info.clone())),
-                // The SDK's text is not forwarded: it can quote the request.
+                // The SDK's text can quote the request.
                 None => DeleteError::Failed(CoreError::Internal(SIGN_OUT_FAILED.into())),
             }),
         }
     }
 }
 
-/// Q13: the first call has no auth; a UIA answer asks for the password, or
-/// with one retries once with the answer's session. A refused password is
-/// `ReauthFailed`.
+/// Asks for the password on a UIA answer, or with one retries once in that UIA
+/// session.
 async fn delete_flow<A: DeleteApi>(
     api: &A,
     me: &UserId,
@@ -1579,8 +1483,8 @@ async fn delete_flow<A: DeleteApi>(
     }
 }
 
-/// OAuth sessions sign devices out on the account page: emits its URL, or
-/// tells the user to go there themselves.
+/// OAuth sessions sign devices out on the account page: emits its URL, or tells
+/// the user to go there themselves.
 async fn open_account_page(
     client: &Client,
     devices: &[OwnedDeviceId],
@@ -1608,7 +1512,8 @@ async fn open_account_page(
     let _ = events.send(event).await;
 }
 
-/// The account's devices as the user sees them.
+/// A device the store does not know yet is `NoKeys` until the sync's own query
+/// brings it; [`watch_devices`] re-sends then.
 async fn read_devices(client: &Client) -> Result<Vec<DeviceSummary>, CoreError> {
     let (Some(me), Some(current)) = (client.user_id(), client.device_id()) else {
         return Err(CoreError::NotLoggedIn);
@@ -1626,8 +1531,6 @@ async fn read_devices(client: &Client) -> Result<Vec<DeviceSummary>, CoreError> 
             last_seen_ms: device.last_seen_ts.map(|ts| u64::from(ts.0)),
         })
         .collect();
-    // No keys query here: a device the store does not know yet is `NoKeys`
-    // until the sync's own query brings it (the stream below re-sends then).
     let trust = match client.encryption().get_user_devices(me).await {
         Ok(devices) => devices
             .devices()
@@ -1645,7 +1548,6 @@ async fn read_devices(client: &Client) -> Result<Vec<DeviceSummary>, CoreError> 
     Ok(merge_devices(server, &trust, current.as_str()))
 }
 
-/// Sends `Devices`, or the reason it could not be read.
 async fn send_devices(client: &Client, events: &mpsc::Sender<CoreEvent>, failure: ActionKind) {
     let event = match read_devices(client).await {
         Ok(devices) => CoreEvent::Devices(devices),
@@ -1659,9 +1561,10 @@ async fn send_devices(client: &Client, events: &mpsc::Sender<CoreEvent>, failure
 }
 
 /// Sends `Devices` now, and again whenever the crypto store's devices change
-/// (a new device, a changed trust) and the list differs from the last one.
+/// and the list differs from the last one. Only a failure of the first read is
+/// reported; later ones keep the list.
 async fn watch_devices(client: Client, events: mpsc::Sender<CoreEvent>) {
-    // Subscribe first, so no change between the stream and the read is lost.
+    // Subscribe before the first read, so no change in between is lost.
     let mut updates = client
         .encryption()
         .devices_stream()
@@ -1679,7 +1582,6 @@ async fn watch_devices(client: Client, events: mpsc::Sender<CoreEvent>) {
                     }
                 }
             }
-            // The first read reports its failure; later ones keep the list.
             Err(error) if last.is_none() => {
                 let failed = CoreEvent::ActionFailed {
                     room_id: RoomId::from(""),

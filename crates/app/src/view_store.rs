@@ -1,12 +1,5 @@
-//! Where the selected space is remembered (sidebar rework, Task 11d).
-//!
-//! The app reopens on the space the user had selected: only that (not the
-//! open room, the filter chip or the scroll), one small file per account in
-//! the data root, never sent to the homeserver. The rest of the app reaches
-//! it only through [`ViewStore`]; only this module (and `App::booter`, which
-//! builds the disk store) names the core's `DataPaths` functions for it, and no
-//! screen does. Nothing here logs,
-//! and no `Debug` shows an ID.
+//! Remembers the selected space per account, on this device only, so the app
+//! reopens on it. Nothing here logs, and no `Debug` shows an ID.
 
 use std::fmt;
 
@@ -16,14 +9,12 @@ use twicecat_core::paths::DataPaths;
 
 use crate::blocking;
 
-/// The answer to a load: the space remembered for `account`, with the account
-/// it was asked for (a late answer for another account is ignored). `Debug`
-/// hides both.
+/// Names the account the load was for, so a late answer for another account
+/// can be ignored. `Debug` hides both.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ViewAnswer {
-    /// The account the load was for.
     pub account: UserId,
-    /// The remembered space; `None` for Home or when nothing usable is kept.
+    /// `None` for Home or when nothing usable is kept.
     pub space: Option<RoomId>,
 }
 
@@ -36,18 +27,15 @@ impl fmt::Debug for ViewAnswer {
     }
 }
 
-/// Where the selected space is kept, one per account.
 pub trait ViewStore: Send {
-    /// The space remembered for `account`.
     fn load(&self, account: &UserId) -> Task<ViewAnswer>;
-    /// Remembers `space` (`None` for Home) for `account`.
+    /// `None` is Home.
     fn save(&self, account: &UserId, space: Option<RoomId>) -> Task<()>;
-    /// Forgets `account`'s space (an explicit logout).
+    /// For an explicit logout.
     fn remove(&self, account: &UserId) -> Task<()>;
 }
 
-/// A store that does nothing; `App::new` installs it so tests never touch the
-/// disk. It remembers nothing.
+/// Does nothing; `App::new` installs it so tests never touch the disk.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoViewStore;
 
@@ -65,10 +53,8 @@ impl ViewStore for NoViewStore {
     }
 }
 
-/// The view files in the data root. The disk work runs on [`blocking`]
-/// threads; a write is small and whole, and the newest one that runs last
-/// wins, which is the order the UI asked for in practice (one thread pair
-/// at most, writes of the same account are rare).
+/// Files in the data root, written on [`blocking`] threads. Two quick writes
+/// are not ordered, which is fine as they are rare.
 #[derive(Clone)]
 pub struct DiskView {
     paths: DataPaths,
@@ -81,7 +67,6 @@ impl fmt::Debug for DiskView {
 }
 
 impl DiskView {
-    /// A store for the view files under `paths`.
     pub fn new(paths: DataPaths) -> Self {
         Self { paths }
     }

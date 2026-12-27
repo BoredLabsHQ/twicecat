@@ -1,23 +1,6 @@
-//! The Settings screen (plan Q17, Task 15; as pages in UI/UX rework Task 14):
-//! a modal above the main view with a list of pages at its left and one page
-//! at its right. Always a stack of two (the base first), so opening it keeps
-//! the timeline's scroll offset and the composer's state. Views only read the
-//! app state; every change goes through `App::update`.
-//!
-//! Two levels, chosen by one saved switch in the card's header (**Show
-//! advanced settings**, off by default). The simple level has few choices in
-//! plain words with good defaults: Profile, Appearance (light or dark,
-//! colours, text size), Notifications (group rooms, direct messages, desktop
-//! notifications), Voice & audio (microphone, speakers, how you talk, noise
-//! reduction, a test), Video (camera, picture quality), Keyboard, Sessions and
-//! About. The advanced level adds below a rule, on the same pages: density
-//! and the room list, keywords, message content and the tray badge, a button
-//! the audio pages under Voice & audio, and every tuning of the camera and of
-//! screen sharing. Settings opens on Profile, also with Ctrl+,.
-//!
-//! Tab: this iced only gives text fields the focus (buttons never take it),
-//! so Tab walks the text fields of the page on show, in tree order; the list
-//! of pages is reached with the pointer.
+//! The Settings screen: a list of pages and the page on show. **Show advanced
+//! settings** adds the audio pages to the list and more choices to the other
+//! pages.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
@@ -42,29 +25,23 @@ use crate::ui::kit::{self, Severity, banner, modal, muted, primary_button, secon
 use crate::ui::tokens;
 use crate::updates::{self, UpdateMessage};
 
-/// Width of the card.
 const CARD_WIDTH: f32 = 760.0;
-/// Height of the card, with its padding.
+/// With the card's padding.
 const CARD_HEIGHT: f32 = 620.0;
-/// The least height of the card's content, in a small window.
 const MIN_CARD_HEIGHT: f32 = 240.0;
 /// The padding `kit::modal` puts around the card's content.
 const CARD_PADDING: f32 = 20.0;
-/// Width of the list of pages.
 pub const NAV_WIDTH: f32 = 168.0;
-/// Width of the keys column of the shortcut list.
 const KEYS_WIDTH: f32 = 160.0;
-/// Most report lines about the themes folder shown on the page.
 const MAX_THEME_REPORT_LINES: usize = 5;
-/// How text wraps on this card: a break inside a word when it has none, so a
-/// long keyword is wrapped and its end is never cut off.
+/// Breaks inside a word that has no other break, so no end of a keyword is cut
+/// off.
 const WRAP: Wrapping = Wrapping::WordOrGlyph;
 
 fn msg(message: SettingsMessage) -> Message {
     Message::Settings(message)
 }
 
-/// Text that wraps on this card's rules.
 fn words<'a>(label: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(label).wrapping(WRAP)
 }
@@ -77,18 +54,15 @@ fn note<'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     words(label).size(tokens::BODY).style(muted).into()
 }
 
-/// An entry of the list of pages: a page of Settings, or (with the advanced
-/// switch on, under Voice & audio) one of the audio pages.
+/// An entry of the list of pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavEntry {
-    /// A page of Settings.
     Page(SettingsPage),
-    /// An audio page, indented under Voice & audio.
+    /// Indented under Voice & audio, and only with the advanced switch on.
     Audio(AudioPage),
 }
 
 impl NavEntry {
-    /// The name in the list.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Page(page) => page.label(),
@@ -96,7 +70,6 @@ impl NavEntry {
         }
     }
 
-    /// Whether the entry is the one selected for the page on show.
     fn is_current(self, page: SettingsPage, audio: AudioPage) -> bool {
         match self {
             Self::Page(entry) => entry == page,
@@ -105,8 +78,7 @@ impl NavEntry {
     }
 }
 
-/// The list of pages at the left of the card. With **Show advanced
-/// settings** on, the audio pages are listed under Voice & audio.
+/// `advanced` lists the audio pages under Voice & audio.
 pub fn nav_entries(advanced: bool) -> Vec<NavEntry> {
     let mut entries = Vec::new();
     for page in SettingsPage::ALL {
@@ -118,8 +90,8 @@ pub fn nav_entries(advanced: bool) -> Vec<NavEntry> {
     entries
 }
 
-/// The base with the Settings screen on top when it is open: always a stack
-/// of two.
+/// Always a stack of two, so opening Settings keeps the timeline's scroll
+/// offset and the composer's state.
 pub fn layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
     let top = if app.settings_ui.open {
         view(app)
@@ -129,7 +101,6 @@ pub fn layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Messag
     stack([base, top]).into()
 }
 
-/// The card, 620 high or as high as the window leaves room for.
 fn view(app: &App) -> Element<'_, Message> {
     iced::widget::responsive(move |size| card(app, size.height)).into()
 }
@@ -146,8 +117,7 @@ fn card(app: &App, window_height: f32) -> Element<'_, Message> {
     ]
     .spacing(tokens::M)
     .align_y(iced::Center);
-    // The line about the last failure: on every page, in a slot that is
-    // always there (empty when there is nothing to say).
+    // The last failure, on every page, in a slot that is always there.
     let mut notice = Column::new();
     if let Some(error) = app.settings_ui.error {
         notice = notice.push(banner(Severity::Danger, error.text()));
@@ -166,11 +136,9 @@ fn card(app: &App, window_height: f32) -> Element<'_, Message> {
         Some(NavEntry::Audio(page)) => Message::Audio(AudioMessage::Page(*page)),
         None => msg(SettingsMessage::Page(SettingsPage::default())),
     });
-    // The scrollbar takes room of its own (it does not float over the page),
-    // so a button or a label at the page's right edge is never under it.
+    // The scrollbar takes room of its own, so it never covers a button.
     let page = scrollable(page_view(app)).spacing(tokens::S).width(Fill);
     let body = row![
-        // The audio entries make the list taller than the card: it scrolls.
         container(scrollable(nav).spacing(tokens::S)).width(Length::Fixed(NAV_WIDTH)),
         kit::vertical_divider(),
         page,
@@ -197,7 +165,6 @@ fn page_view(app: &App) -> Element<'_, Message> {
     }
 }
 
-/// A page: its title, then its parts.
 fn page_of<'a>(title: &'static str, parts: Vec<Element<'a, Message>>) -> Element<'a, Message> {
     column![
         heading(title),
@@ -224,7 +191,6 @@ fn profile_page(app: &App) -> Element<'_, Message> {
     .align_y(iced::Center);
     let has_avatar = ui.profile.as_ref().is_some_and(|p| p.has_avatar);
     let idle = !ui.avatar_busy && !ui.profile_pending;
-    // The words on a row of their own, the buttons below them.
     let picture = column![
         words(if has_avatar {
             "Picture: set"
@@ -276,8 +242,7 @@ fn default_menu<'a>(app: &'a App, label: &'static str, one_to_one: bool) -> Elem
 fn notifications_page(app: &App) -> Element<'_, Message> {
     let mut keywords = Column::new().spacing(tokens::XS);
     for (shown, keyword) in app.keyword_rows() {
-        // The keyword wraps inside the room the button leaves: the button is
-        // laid out first, so the words never run under it.
+        // The button is laid out first, so the words never run under it.
         keywords = keywords.push(
             row![
                 words(shown).width(Fill),
@@ -388,8 +353,7 @@ fn appearance_page(app: &App) -> Element<'_, Message> {
         )
         .into(),
     ];
-    // The choice applies only to a theme that comes as a light and a dark
-    // file; a theme with one look is shown as it is, with nothing here.
+    // Applies only to a theme that comes as a light and a dark file.
     if app.selected_is_paired() {
         parts.push(choice("Follow the system", ThemeChoice::System));
         parts.push(choice("Light", ThemeChoice::Light));
@@ -452,31 +416,27 @@ fn appearance_page(app: &App) -> Element<'_, Message> {
     page_of("Appearance", parts)
 }
 
-/// What Reset sidebar layout says on the Appearance page when the layout
-/// cannot be reset: the stored file is left as it is.
+/// Said when the layout cannot be reset: the stored file is left as it is.
 pub const SIDEBAR_NEWER_NOTE: &str = "The saved sidebar layout was made by a newer Twicecat, so \
      it is left as it is and cannot be reset here.";
 /// The same for a file that belongs to another account.
 pub const SIDEBAR_OTHER_ACCOUNT_NOTE: &str = "The saved sidebar layout belongs to another \
      account, so it is left as it is and cannot be reset here.";
-/// The question before a reset.
 pub const SIDEBAR_RESET_QUESTION: &str = "Reset the sidebar layout? The folders, sections and \
      starred rooms you arranged on this device are removed, and the rail and the room lists \
      go back to the default.";
 
-/// Reset sidebar layout: the button, or its question, with a note when the
-/// layout cannot be reset. Reset is off for a file made by a newer Twicecat
-/// or for another account (they are never changed), and until the layout is
-/// loaded.
+/// The reset button, or its question. Reset is off until the layout is loaded,
+/// and for a file made by a newer Twicecat or for another account: those are
+/// never changed.
 fn sidebar_reset(app: &App) -> Vec<Element<'_, Message>> {
     use crate::sidebar::SidebarState;
     let mut parts = vec![note(
         "The sidebar layout (folders, sections, starred rooms) is kept on this device only.",
     )];
     if app.settings_ui.reset_sidebar_ask && app.sidebar_reset_allowed() {
-        // The question, then Cancel at the left and the reset far from it at
-        // the right, on a row below the words: the button that asked was
-        // somewhere else, so a second click on it cannot confirm.
+        // The button that confirms is not where the button that asked was, so a
+        // second click cannot confirm.
         parts.push(banner(Severity::Warning, SIDEBAR_RESET_QUESTION));
         parts.push(
             row![
@@ -513,9 +473,7 @@ fn shortcut_msg(message: ShortcutsMessage) -> Message {
     Message::Shortcuts(message)
 }
 
-/// The Keyboard page: the shortcuts a user may change, each with its keys as
-/// a button that waits for new ones, **Reset** and **Clear**; then the keys
-/// that stay fixed, then **Reset all**.
+/// The shortcuts a user may change, then the keys that stay fixed.
 fn keyboard_page(app: &App) -> Element<'_, Message> {
     let mut parts: Vec<Element<'_, Message>> = Vec::new();
     if app.keymap_dropped > 0 {
@@ -566,9 +524,8 @@ fn keyboard_page(app: &App) -> Element<'_, Message> {
     page_of("Keyboard", parts)
 }
 
-/// A shortcut the user may change: `[action, keys, Reset or Cancel, Clear]`
-/// and a slot under it. The keys are a button that waits for new ones; while
-/// it waits they are a highlighted box and Reset becomes Cancel.
+/// A shortcut the user may change. The keys are a button that waits for new
+/// ones; while it waits, Reset becomes Cancel.
 fn shortcut_row<'a>(app: &'a App, action: &'a str, shortcut: Shortcut) -> Element<'a, Message> {
     let ui = &app.shortcuts_ui;
     let platform = app.keymap.platform();

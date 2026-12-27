@@ -1,33 +1,9 @@
-//! The spaces rail (plan Q15 Task 13; sidebar plan Task 5, "RailStates"):
-//! **Home**, then the top-level spaces and folders in the user's order.
+//! The spaces rail: **Home**, then the top-level spaces and folders in the
+//! user's order.
 //!
-//! Each item is a 72 x 48 slot holding a 44 px icon, a pill at the left
-//! edge, an unread badge at the bottom right and a tooltip with the name.
-//! One `mouse_area` per item reports hover, right-click and release; a press
-//! spy reports the press without taking it, so that a click is "pressed and
-//! released on the same item" while the drag belongs to a sweeten column (see
-//! `rail_reorder.rs`). There is no button inside (a button would swallow the
-//! press, and iced 0.14 gives buttons no keyboard focus anyway). Sub-spaces
-//! are not on the rail: they are sections of the room list.
-//!
-//! A top-level space that has level 1 sub-spaces shows a chevron at the bottom
-//! left of its icon (on hover, and while open). Clicking it lists the
-//! sub-spaces under the space in a tinted band, 32 px each. They are plain
-//! clicks (a slot there takes the press, so the column that reorders never
-//! picks one) and are not dragged: their order is the server's. Which spaces
-//! are open is kept in memory only. Under **Home** a short line parts it from
-//! the spaces, as Discord's rail does.
-//!
-//! Dragging reorders only: the top-level items are one sweeten column, and
-//! each open folder's spaces are another. Making a folder, filling it and
-//! emptying it are done in the options card. An open folder and a space whose
-//! sub-spaces are shown are not dragged (a tall item would lift a
-//! neighbour): they move with the card, or are closed first.
-//!
-//! The sidebar is always one slot of the main row: an empty space when the
-//! user is in no space, so the room list and the timeline keep their place in
-//! the widget tree. A space only filters the room list; the sidebar says
-//! nothing about who may see or join a room.
+//! An item has no button inside, which would swallow the press: a click is a
+//! press and a release on the same item, and the drag belongs to a sweeten
+//! column (see `rail_reorder.rs`).
 
 use std::time::Duration;
 
@@ -54,23 +30,17 @@ use crate::ui::kit;
 use crate::ui::press_spy::press_spy;
 use crate::ui::tokens;
 
-/// Width of the collapsed rail (icons only), in pixels.
 pub const RAIL_COLLAPSED_WIDTH: f32 = 72.0;
 
-/// Width of the expanded rail (the icon and the name side by side).
 pub const RAIL_EXPANDED_WIDTH: f32 = 200.0;
 
-/// Width of the zone that holds the icon in the expanded rail; the name
-/// takes the rest.
+/// The zone that holds the icon in the expanded rail; the name takes the rest.
 const ICON_ZONE: f32 = 60.0;
 
-/// Space left at the right end of an expanded row.
 const LABEL_PAD: f32 = 8.0;
 
-/// Width of an expanded row's name, in pixels.
 const LABEL_WIDTH: f32 = RAIL_EXPANDED_WIDTH - ICON_ZONE - LABEL_PAD;
 
-/// The width of the rail shown: wide when `expanded`.
 pub fn rail_width(expanded: bool) -> f32 {
     if expanded {
         RAIL_EXPANDED_WIDTH
@@ -79,93 +49,78 @@ pub fn rail_width(expanded: bool) -> f32 {
     }
 }
 
-/// How many characters of a name the expanded row has room for. The text has
-/// no ellipsis of its own, so the name is cut by count (an average glyph of
-/// the body size is about 0.6 of its height wide); the row clips what a run
-/// of wide glyphs would still spill.
+/// The text has no ellipsis of its own, so the name is cut by count: an average
+/// glyph is about 0.6 of the text size wide.
 fn label_budget() -> usize {
     (LABEL_WIDTH / (tokens::BODY * 0.6)) as usize
 }
 
-/// The name as the expanded rail draws it: one line, cleaned by
-/// [`name_or_placeholder`], cut with an ellipsis to the room there is.
+/// The name as the expanded rail draws it: cleaned by [`name_or_placeholder`]
+/// and cut to `label_budget`.
 pub fn rail_label(name: &str) -> String {
     name_or_placeholder(name, label_budget())
 }
 
-/// Height of an item's slot.
 const SLOT_HEIGHT: f32 = 48.0;
 
-/// Side of an item's icon.
 const ICON: f32 = 44.0;
 
-/// Width of the pill at the slot's left edge.
+/// The pill at the slot's left edge.
 const PILL_WIDTH: f32 = 4.0;
 
 /// Height and smallest width of the badge.
 const BADGE: f32 = 18.0;
 
-/// Width of the badge's outline, in the colour of the rail.
 const BADGE_OUTLINE: f32 = 2.0;
 
-/// Width of the ring around the selected icon.
 const RING: f32 = 2.0;
 
-/// Indent of the spaces of an open folder, in pixels.
 const NESTED_INDENT: f32 = 4.0;
 
-/// Width and height of the line under **Home**.
 const SEPARATOR: (f32, f32) = (32.0, 2.0);
 
-/// The least alpha of the separator's text colour (plan R1: 20 %).
+/// The least alpha of the separator's text colour.
 const SEPARATOR_ALPHA_MIN: f32 = 0.20;
 
-/// The least contrast the separator must have against the rail (WCAG
-/// non-text contrast). A 20 % wash of the text colour is far below it in every
-/// theme, so the alpha is raised, in steps of 5 %, until it holds.
+/// WCAG non-text contrast. [`SEPARATOR_ALPHA_MIN`] is far below it in every
+/// theme, so the alpha is raised until it holds.
 const SEPARATOR_CONTRAST: f32 = 3.0;
 
-/// Height of a sub-space's slot, and the side of its icon.
 const SUB_SLOT_HEIGHT: f32 = 40.0;
 const SUB_ICON: f32 = 32.0;
 
-/// How far the sub-spaces of a space are indented under it, in pixels.
 const SUB_INDENT: f32 = 8.0;
 
-/// Size of the chevron's glyph, and of the round mark that holds it (the
-/// click target).
+/// The glyph; [`CHEVRON_MARK`] is the round mark around it, which is the click
+/// target.
 const CHEVRON: f32 = 12.0;
 const CHEVRON_MARK: f32 = 16.0;
 
-/// Side of a space's icon in a folder's 2 x 2 preview.
 const MINI: f32 = 18.0;
 
-/// How far the pointer must move after the press before a rail item is
-/// picked up, in pixels (sweeten picks on "more than" this, so a click that
-/// wobbles by 4 px stays a click).
+/// How far the pointer must move, in pixels, before a rail item is picked up.
+/// sweeten picks on "more than" this, so a click may wobble by 4 px.
 const DEADBAND: f32 = 4.0;
 
-/// How much larger the item under the pointer is drawn while it is dragged.
 const DRAG_SCALE: f32 = 1.05;
 
-/// How long the pointer rests on an item before its tooltip shows.
 pub const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 
-/// How an item looks. The strongest of selected, hover and unread wins.
+/// The strongest of selected, hover and unread wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemState {
-    /// Read and quiet: a circle, no pill.
+    /// A circle, no pill.
     Default,
-    /// Something unread: an 8 px pill.
+    /// A short pill.
     Unread,
-    /// Under the pointer: a squircle and a 20 px pill.
+    /// A squircle and a longer pill.
     Hover,
-    /// The space shown in the room list: a squircle, a 32 px pill, a ring.
+    /// A squircle, the longest pill and a ring.
     Selected,
 }
 
 impl ItemState {
-    /// The look for an item: selected wins over hover, and hover over unread.
+    /// Selected wins over hover, and hover over unread.
     pub fn of(selected: bool, hover: bool, unread: bool) -> Self {
         if selected {
             Self::Selected
@@ -179,7 +134,6 @@ impl ItemState {
     }
 }
 
-/// Height of the pill: 0, 8, 20 or 32 px.
 pub fn pill_height(state: ItemState) -> f32 {
     match state {
         ItemState::Default => 0.0,
@@ -189,8 +143,7 @@ pub fn pill_height(state: ItemState) -> f32 {
     }
 }
 
-/// Corner radius of the icon: a circle (22) idle, a squircle (14) when
-/// hovered or selected.
+/// A circle idle, a squircle when hovered or selected.
 pub fn icon_radius(state: ItemState) -> f32 {
     match state {
         ItemState::Default | ItemState::Unread => ICON / 2.0,
@@ -198,23 +151,19 @@ pub fn icon_radius(state: ItemState) -> f32 {
     }
 }
 
-/// Whether the counts call for the pill: an unread room, a notification or a
-/// mention.
+/// Whether the counts call for the pill.
 pub fn is_unread(counts: &UnreadCountsView) -> bool {
     counts.unread || counts.notifications > 0 || counts.highlights > 0
 }
 
-/// The count badge of an item.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RailBadge {
-    /// The number, or "99+".
     pub text: String,
-    /// Mentions: drawn in the highlight colour instead of the count colour.
     pub mention: bool,
 }
 
-/// The badge for `counts`: the mentions when there are any, else the
-/// notifications; "99+" above 99. Unread alone gets none (the pill says it).
+/// Mentions when there are any, else notifications. Unread alone gets no badge:
+/// the pill says it.
 pub fn badge_text(counts: &UnreadCountsView) -> Option<RailBadge> {
     let (count, mention) = if counts.highlights > 0 {
         (counts.highlights, true)
@@ -229,12 +178,10 @@ pub fn badge_text(counts: &UnreadCountsView) -> Option<RailBadge> {
     })
 }
 
-/// What **Home** counts: the rooms that are in no space.
 pub fn home_counts(app: &App) -> UnreadCountsView {
     app.spaces.outside()
 }
 
-/// The sidebar, or an empty slot when the user is in no space.
 pub fn view(app: &App) -> Element<'_, Message> {
     if app.spaces.is_empty() {
         return space().width(0).into();
@@ -268,8 +215,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     ]
     .spacing(4)
     .padding([6, 0]);
-    // The control sits under the scrolling items, so it is always in view
-    // and is the last Tab stop of the rail.
+    // The control is under the scrolling items, so it is always in view and is
+    // the last Tab stop of the rail.
     let rail = column![
         scrollable(items).height(iced::Fill),
         collapse_control(wide, app.rail_covered())
@@ -285,19 +232,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// The id of the collapse control's Tab stop.
 pub const COLLAPSE_STOP_ID: &str = "spaces-rail-collapse";
 
-/// The words of the collapse control in the expanded rail.
 pub const COLLAPSE_WORDS: &str = "Collapse";
 
-/// The tooltip of the control in the collapsed rail.
 pub const EXPAND_WORDS: &str = "Expand spaces";
 
-/// The control at the bottom of the rail: a chevron and **Collapse** in the
-/// wide rail, the chevron alone (tooltip **Expand spaces**) in the narrow
-/// one. One message flips the saved choice. A Tab stop, so the keyboard
-/// reaches it after the last item (not while a layer covers the rail).
+/// The control at the bottom of the rail that switches it between wide and
+/// narrow. It is a Tab stop, except while a layer covers the rail.
 fn collapse_control<'a>(wide: bool, covered: bool) -> Element<'a, Message> {
     let press = Message::Spaces(SpacesMessage::ToggleRail);
     let control: Element<'a, Message> = if wide {
@@ -324,8 +266,8 @@ fn collapse_control<'a>(wide: bool, covered: bool) -> Element<'a, Message> {
             EXPAND_WORDS,
         )
     };
-    // Under a layer the control is a plain button: a focus it held is
-    // dropped with its stop, so no key reaches it from behind a dialog.
+    // Under a layer the control is a plain button: a focus it held is dropped
+    // with its stop, so no key reaches it from behind a dialog.
     let control = if covered {
         control
     } else {
@@ -337,9 +279,7 @@ fn collapse_control<'a>(wide: bool, covered: bool) -> Element<'a, Message> {
         .into()
 }
 
-/// The line under **Home**: 32 x 2 px, centred over the icons, in the text
-/// colour. It is outside the column that reorders, so it is no part of any
-/// drag.
+/// The line under **Home**, outside the column that reorders.
 fn separator<'a>(wide: bool) -> Element<'a, Message> {
     let zone = if wide {
         ICON_ZONE
@@ -360,7 +300,6 @@ fn separator<'a>(wide: bool) -> Element<'a, Message> {
     .into()
 }
 
-/// The colour of `top` washed over `base` at `alpha`.
 fn wash(top: Color, base: Color, alpha: f32) -> Color {
     Color::from_rgb(
         base.r + (top.r - base.r) * alpha,
@@ -369,8 +308,8 @@ fn wash(top: Color, base: Color, alpha: f32) -> Color {
     )
 }
 
-/// The separator's alpha in `t`: 20 %, or the least more that gives it
-/// [`SEPARATOR_CONTRAST`] against the rail.
+/// [`SEPARATOR_ALPHA_MIN`], or the least more that gives [`SEPARATOR_CONTRAST`]
+/// against the rail.
 fn separator_alpha(t: &iced::Theme) -> f32 {
     let text = t.palette().text;
     let rail = theme::semantic(t).sidebar;
@@ -385,7 +324,6 @@ fn separator_alpha(t: &iced::Theme) -> f32 {
     f32::from(percent) / 100.0
 }
 
-/// The separator's colour: the text colour at [`separator_alpha`].
 fn separator_color(t: &iced::Theme) -> Color {
     Color {
         a: separator_alpha(t),
@@ -401,11 +339,10 @@ fn customizable(app: &App) -> bool {
     )
 }
 
-/// The top-level items in one sweeten column. When the app has cancelled a
-/// drag (`rail_generation` is odd), the column is wrapped in one more
-/// widget: iced then drops sweeten's state, which ends the drag it holds
-/// (sweeten has no cancel; plan S3). A `container` would not do, it forwards
-/// its content's tag.
+/// The top-level items in one sweeten column. sweeten has no cancel, so after a
+/// cancelled drag (`rail_generation` is odd) the column is wrapped in one more
+/// widget: iced then drops sweeten's state and the drag with it. A `container`
+/// would not do, it forwards its content's tag.
 fn rail_column(app: &App, wide: bool) -> Element<'_, Message> {
     let full = rail_width(wide);
     let mut items = sweeten::widget::Column::new()
@@ -431,8 +368,8 @@ fn rail_column(app: &App, wide: bool) -> Element<'_, Message> {
     }
 }
 
-/// How a dragged item and the ones it moves look: the focus colour marks
-/// where it came from, and the selection wash tints what slides aside.
+/// The focus colour marks where the dragged item came from, the selection wash
+/// what slides aside.
 fn drag_style(t: &iced::Theme) -> DragStyle {
     let sem = theme::semantic(t);
     DragStyle {
@@ -443,13 +380,12 @@ fn drag_style(t: &iced::Theme) -> DragStyle {
     }
 }
 
-/// The label of a space for its tooltip: one line, capped, a placeholder
-/// when blank.
+/// One line, capped, with a placeholder when blank.
 pub fn space_name(space: &SpaceView) -> String {
     name_or_placeholder(&space.name, MAX_NAME_CHARS)
 }
 
-/// The label of a folder: its name, or "Folder".
+/// The folder's name, or "Folder".
 fn folder_name(folder: &RailFolder<'_>) -> String {
     match folder.name {
         Some(name) => name_or_placeholder(name, MAX_NAME_CHARS),
@@ -457,15 +393,13 @@ fn folder_name(folder: &RailFolder<'_>) -> String {
     }
 }
 
-/// What the pointer shows over one slot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Cue {
-    /// The cursor over the slot: `Grab` for what can be dragged, `Grabbing`
-    /// during a drag, `Pointer` otherwise.
+    /// `Grab` for what can be dragged, `Grabbing` during a drag, `Pointer`
+    /// otherwise.
     cursor: mouse::Interaction,
 }
 
-/// The cue of the slot of `key`.
 fn cue(app: &App, key: &RailKey) -> Cue {
     let cursor = if app.rail_reorder.is_some() {
         mouse::Interaction::Grabbing
@@ -477,20 +411,17 @@ fn cue(app: &App, key: &RailKey) -> Cue {
     Cue { cursor }
 }
 
-/// What kind of slot it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    /// A top-level item (Home, a space, a folder): 48 px high with a 44 px
-    /// icon. It reports the press without taking it, so the column that
-    /// reorders can pick it, and a click is its release.
+    /// A top-level item. It reports the press without taking it, so the column
+    /// that reorders can pick it; a click is its release.
     Item,
-    /// A sub-space under its space: 40 px high with a 32 px icon. It takes
-    /// the press (a click is the press), so nothing is picked from it.
+    /// A sub-space under its space. It takes the press (a click is the press),
+    /// so nothing is picked from it.
     Sub,
 }
 
 impl Kind {
-    /// The side of the icon.
     fn icon(self) -> f32 {
         match self {
             Self::Item => ICON,
@@ -498,7 +429,6 @@ impl Kind {
         }
     }
 
-    /// The height of the slot.
     fn height(self) -> f32 {
         match self {
             Self::Item => SLOT_HEIGHT,
@@ -507,16 +437,12 @@ impl Kind {
     }
 }
 
-/// The chevron of a space that has sub-spaces.
 struct Chevron {
     space: RoomId,
-    /// Its sub-spaces are shown.
     open: bool,
-    /// The pointer is on the slot.
     hover: bool,
 }
 
-/// Everything one slot needs.
 struct Slot<'a> {
     kind: Kind,
     cue: Cue,
@@ -526,14 +452,13 @@ struct Slot<'a> {
     counts: UnreadCountsView,
     name: String,
     width: f32,
-    /// The rail is the wide one: the name is drawn beside the icon.
     wide: bool,
     chevron: Option<Chevron>,
 }
 
-/// A top-level space, or one inside an open folder (`nested`): its slot, and
-/// when its tree is open the band of its sub-spaces under it. The two are one
-/// item of the column that reorders, so they move together.
+/// A top-level space, or one inside an open folder (`nested`), with the band of
+/// its sub-spaces when its tree is open. Both are one item of the column that
+/// reorders, so they move together.
 fn space_item<'a>(
     app: &'a App,
     parent: &'a SpaceView,
@@ -560,11 +485,9 @@ fn space_item<'a>(
     .width(width)
     .padding([4, 0])
     .style(move |t: &iced::Theme| tree_band_style(t, nested));
-    // An expanded space is not dragged: the top column picks the item whose
-    // centre is nearest, and a tall item's centre is far from its head and
-    // its padding, so a neighbour could be lifted. The whole item takes the
-    // press instead (as an open folder does); it moves from its options
-    // card, or is collapsed first.
+    // An expanded space takes the press, so it is not dragged: sweeten picks
+    // the item whose centre is nearest, and a tall item's centre is far from
+    // its head, so a neighbour could be lifted.
     mouse_area(column![head, band].spacing(4))
         .on_press(Message::Spaces(SpacesMessage::RailPressed(RailKey::Space(
             parent.id.clone(),
@@ -572,10 +495,9 @@ fn space_item<'a>(
         .into()
 }
 
-/// How the slot of a top-level `space` looks. `tree` is `None` when the
-/// space has no sub-spaces, else whether its tree is open: a closed parent
-/// stands for the sub-space that is selected, as a closed folder does for the
-/// space it holds.
+/// `tree` is `None` when the space has no sub-spaces, else whether its tree is
+/// open. A closed parent stands for the selected sub-space, as a closed folder
+/// does for its space.
 pub fn space_state(app: &App, space: &SpaceView, tree: Option<bool>) -> ItemState {
     let key = RailKey::Space(space.id.clone());
     let selected = app.query.space.as_ref() == Some(&space.id)
@@ -590,8 +512,7 @@ pub fn space_state(app: &App, space: &SpaceView, tree: Option<bool>) -> ItemStat
     )
 }
 
-/// `tree`: `None` when the space has no sub-spaces, else whether its tree is
-/// open.
+/// `tree` as in [`space_state`].
 fn space_slot<'a>(
     app: &'a App,
     space: &'a SpaceView,
@@ -626,7 +547,7 @@ fn space_slot<'a>(
     })
 }
 
-/// A sub-space under its space: selected by a click.
+/// Selected by a click.
 fn sub_slot<'a>(app: &'a App, sub: &'a SpaceView, width: f32, wide: bool) -> Element<'a, Message> {
     let key = RailKey::Space(sub.id.clone());
     let counts = app.spaces.unread_for(&sub.id);
@@ -651,8 +572,7 @@ fn sub_slot<'a>(app: &'a App, sub: &'a SpaceView, width: f32, wide: bool) -> Ele
     })
 }
 
-/// Corner radius of a sub-space's icon: a circle idle, a squircle when hovered
-/// or selected (as [`icon_radius`], for the smaller icon).
+/// [`icon_radius`] for the smaller icon of a sub-space.
 fn sub_icon_radius(state: ItemState) -> f32 {
     match state {
         ItemState::Default | ItemState::Unread => SUB_ICON / 2.0,
@@ -660,8 +580,8 @@ fn sub_icon_radius(state: ItemState) -> f32 {
     }
 }
 
-/// The band behind the sub-spaces of a space: the open folder's tint, one
-/// step up inside a folder (so that it parts from the folder's own band).
+/// The open folder's tint, one step up inside a folder so that it parts from
+/// the folder's own band.
 fn tree_band_style(t: &iced::Theme, nested: bool) -> container::Style {
     let sem = theme::semantic(t);
     container::Style {
@@ -675,7 +595,6 @@ fn tree_band_style(t: &iced::Theme, nested: bool) -> container::Style {
     }
 }
 
-/// A folder: its icon, and when it is open its spaces in a tinted band.
 fn folder_view<'a>(app: &'a App, folder: &RailFolder<'a>, wide: bool) -> Element<'a, Message> {
     let full = rail_width(wide);
     let key = RailKey::Folder(folder.id);
@@ -707,8 +626,8 @@ fn folder_view<'a>(app: &'a App, folder: &RailFolder<'a>, wide: bool) -> Element
     if !folder.open {
         return head;
     }
-    // The spaces of an open folder reorder in a column of their own: a press
-    // on one is taken by it, so the top-level column never picks from here.
+    // The spaces of an open folder reorder in a column of their own, which
+    // takes the press, so the top-level column never picks from here.
     let id = folder.id;
     let mut inside = sweeten::widget::Column::new()
         .spacing(4)
@@ -725,10 +644,8 @@ fn folder_view<'a>(app: &'a App, folder: &RailFolder<'a>, wide: bool) -> Element
             ))
         });
     }
-    // An open folder is not dragged by its head: the top-level column picks
-    // the item whose centre is nearest, and the centre of a tall open folder
-    // is far from its head, so a neighbour could be picked. The whole item
-    // takes the press instead; the folder moves from its options card.
+    // An open folder is not dragged, for the reason in `space_item`; it moves
+    // from its options card.
     mouse_area(
         column![
             head,
@@ -745,7 +662,6 @@ fn folder_view<'a>(app: &'a App, folder: &RailFolder<'a>, wide: bool) -> Element
     .into()
 }
 
-/// The tinted band behind the spaces of an open folder.
 fn band_style(t: &iced::Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(theme::semantic(t).surface)),
@@ -754,8 +670,8 @@ fn band_style(t: &iced::Theme) -> container::Style {
     }
 }
 
-/// One item: the icon, with the pill under the left edge and the badge over
-/// the bottom right, in a `mouse_area` and a tooltip.
+/// One item of the rail: the icon, the pill, the badge and, in the wide rail,
+/// the name.
 fn slot(slot: Slot<'_>) -> Element<'_, Message> {
     let Slot {
         kind,
@@ -769,9 +685,9 @@ fn slot(slot: Slot<'_>) -> Element<'_, Message> {
         wide,
         chevron,
     } = slot;
-    // The icon's zone: the whole slot in the narrow rail, the left part in
-    // the wide one (an indented slot has a narrower zone, so its icon keeps
-    // the indent and the names line up).
+    // The icon's zone: the whole slot in the narrow rail, the left part in the
+    // wide one. An indented slot has a narrower zone, so its icon keeps the
+    // indent and the names line up.
     let width = if wide {
         ICON_ZONE - (RAIL_EXPANDED_WIDTH - row_width)
     } else {
@@ -811,8 +727,8 @@ fn slot(slot: Slot<'_>) -> Element<'_, Message> {
                 }),
         );
     }
-    // The chevron is the topmost layer and takes its own press, so a click on
-    // it neither picks the item up nor selects it.
+    // The topmost layer, which takes its own press: a click on the chevron
+    // neither picks the item up nor selects it.
     if let Some(chevron) = chevron.filter(|c| c.open || c.hover) {
         layers = layers.push(chevron_view(chevron, width, height));
     }
@@ -836,15 +752,15 @@ fn slot(slot: Slot<'_>) -> Element<'_, Message> {
         .on_exit(Message::Spaces(SpacesMessage::Exit(key.clone())));
     let reported: Element<'_, Message> = match (kind, &key) {
         (Kind::Sub, RailKey::Space(id)) => {
-            // A click is the press: this takes it, so the column that
-            // reorders the rail never picks from a sub-space.
+            // This takes the press, so the column that reorders the rail never
+            // picks from a sub-space.
             let select = Message::Spaces(SpacesMessage::Select(Some(id.clone())));
             area.on_press(select).into()
         }
         _ => {
             area = area.on_release(Message::Spaces(SpacesMessage::Release(key.clone())));
             let pressed = Message::Spaces(SpacesMessage::RailPressed(key.clone()));
-            // A right-click opens the item's options card (Home has none).
+            // Home has no options card.
             if key != RailKey::Home {
                 area = area.on_right_press(Message::SidebarMenu(SidebarMenuMessage::Open(key)));
             }
@@ -862,8 +778,7 @@ fn slot(slot: Slot<'_>) -> Element<'_, Message> {
     .into()
 }
 
-/// The chevron of a slot: a small round mark at the icon's bottom left that
-/// shows or hides the sub-spaces.
+/// Shows or hides the sub-spaces.
 fn chevron_view<'a>(chevron: Chevron, width: f32, height: f32) -> Element<'a, Message> {
     let glyph = if chevron.open {
         Icon::SectionOpen
@@ -897,7 +812,6 @@ fn chevron_view<'a>(chevron: Chevron, width: f32, height: f32) -> Element<'a, Me
         .into()
 }
 
-/// The pill: the text colour, round on its right side only.
 fn pill_style(t: &iced::Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(t.palette().text)),
@@ -909,7 +823,6 @@ fn pill_style(t: &iced::Theme) -> container::Style {
     }
 }
 
-/// The ring of the selected icon: the focus colour, inside the icon's box.
 fn ring<'a>(side: f32, radius: f32) -> Element<'a, Message> {
     container(space())
         .width(side)
@@ -923,8 +836,7 @@ fn ring<'a>(side: f32, radius: f32) -> Element<'a, Message> {
         .into()
 }
 
-/// The count badge: highlight colours for mentions, the count colours
-/// otherwise, outlined in the rail's colour so it parts from the icon.
+/// Outlined in the rail's colour, so it parts from the icon.
 fn badge_view<'a>(badge: RailBadge) -> Element<'a, Message> {
     let mention = badge.mention;
     let single = badge.text.chars().count() <= 1;
@@ -957,7 +869,6 @@ fn badge_view<'a>(badge: RailBadge) -> Element<'a, Message> {
     }
 }
 
-/// The avatar of `space` at `size`, or its initials on a colour.
 fn space_icon<'a>(
     space: &SpaceView,
     size: f32,
@@ -983,7 +894,6 @@ fn space_icon<'a>(
             let label = initials(&name);
             let fill = (label != NEUTRAL_INITIALS).then(|| placeholder_color(&space.id));
             if size <= MINI {
-                // A small preview carries one letter only.
                 let first: String = label.chars().take(1).collect();
                 mini_round(first, fill, size, radius)
             } else if size < ICON {
@@ -995,8 +905,7 @@ fn space_icon<'a>(
     }
 }
 
-/// The round (or squircle) placeholder: `label` on `fill` (the muted colour
-/// when `None`).
+/// The muted colour when `fill` is `None`.
 fn round<'a>(label: String, fill: Option<Color>, radius: f32) -> Element<'a, Message> {
     sized_round(label, fill, ICON, radius, 15)
 }
@@ -1032,8 +941,7 @@ fn sized_round<'a>(
         .into()
 }
 
-/// A folder's icon: a squircle with a 2 x 2 preview of its first four
-/// spaces.
+/// A squircle with a preview of the folder's first four spaces.
 fn folder_icon<'a>(
     folder: &RailFolder<'a>,
     radius: f32,

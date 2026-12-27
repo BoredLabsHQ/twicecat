@@ -1,27 +1,20 @@
-//! CPU and file work off iced's executor, a few jobs at a time.
-//!
-//! Decoding untrusted images and reading big files must not run on the
-//! executor's threads (they also drive the UI's tasks), and a burst of
-//! images must not run in parallel without bound (each decode may use up to
-//! [`crate::media::MAX_ALLOC`]). [`run`] starts each job on its own thread
-//! once one of [`MAX_PARALLEL`] permits is free. Iced's executor is not a
-//! tokio runtime, so `spawn_blocking` is not available here; the permits are
-//! a tokio semaphore, which needs no runtime.
+//! CPU and file work off iced's executor, whose threads also drive the UI's
+//! tasks. It is not a tokio runtime, so `spawn_blocking` is not available; the
+//! semaphore needs no runtime.
 
 use std::sync::{Arc, LazyLock};
 
 use tokio::sync::{Semaphore, oneshot};
 
-/// Most jobs running at once.
+/// Bounds a burst of images: each decode may use up to
+/// [`crate::media::MAX_ALLOC`].
 pub const MAX_PARALLEL: usize = 2;
 
 static PERMITS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(MAX_PARALLEL)));
 
-/// Runs `work` on a thread of its own when a permit is free, and yields its
-/// result. `None` when the thread could not start or `work` panicked.
-///
-/// The permit is held by the thread until `work` returns, even when the
-/// caller stops waiting.
+/// Runs `work` on a thread of its own once a permit is free. `None` when the
+/// thread could not start or `work` panicked. The permit is held until `work`
+/// returns, even when the caller stops waiting.
 pub async fn run<T, F>(work: F) -> Option<T>
 where
     T: Send + 'static,
@@ -34,7 +27,6 @@ where
         .spawn(move || {
             let result = work();
             drop(permit);
-            // The caller may have gone away; nobody needs the result then.
             let _ = tx.send(result);
         })
         .ok()?;

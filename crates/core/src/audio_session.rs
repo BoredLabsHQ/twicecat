@@ -1,6 +1,5 @@
-//! A running audio session: devices open, the voice engine processing, and
-//! a task that reports levels and statistics. Used by the mic test now and
-//! by calls (Phase 6 Task 8).
+//! A running audio session, for the mic test and for calls: open devices, the
+//! voice engine, and a task that reports levels and statistics.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,14 +19,13 @@ use crate::api::{
 };
 use crate::gpu_enhancement;
 
-/// `InputLevel` events while a session runs (20 Hz).
+/// 20 Hz.
 const LEVEL_INTERVAL: Duration = Duration::from_millis(50);
-/// `AudioStats` every this many level ticks (1 Hz).
+/// In level ticks: 1 Hz.
 const STATS_EVERY: u32 = 20;
 
-/// The processing settings for `settings`. DeepFilterNet runs as the
-/// chain's plugged enhancer, RNNoise until its model is loaded (or when it
-/// is missing).
+/// DeepFilterNet runs as the chain's plugged enhancer, RNNoise until its model
+/// is loaded (or when it is missing).
 pub(crate) fn chain_settings(settings: &AudioSettings) -> ChainSettings {
     let p = &settings.processing;
     ChainSettings {
@@ -64,8 +62,7 @@ pub(crate) fn chain_settings(settings: &AudioSettings) -> ChainSettings {
     }
 }
 
-/// What a session needs from the settings to open devices; a change here
-/// means reopening.
+/// What a session opens devices with; a change here means reopening.
 pub(crate) fn io_config(settings: &AudioSettings, playback: bool) -> IoConfig {
     IoConfig {
         capture: true,
@@ -84,23 +81,20 @@ pub(crate) fn io_config(settings: &AudioSettings, playback: bool) -> IoConfig {
     }
 }
 
+/// The audio crate's messages are fixed text (no user data).
 fn audio_error(e: twicecat_audio::AudioError) -> CoreError {
-    // The audio crate's messages are fixed text (no user data).
     CoreError::Audio(e.to_string())
 }
 
-/// What a session is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// Mic test: the processed microphone is discarded, or played back
-    /// with `loopback`.
+    /// The processed microphone is discarded, or played back with `loopback`.
     MicTest { loopback: bool },
-    /// A call: the processed microphone goes to the caller, remote audio
-    /// comes in through sources.
+    /// The processed microphone goes to the caller; remote audio comes in
+    /// through sources.
     Call,
 }
 
-/// Adapts the API's [`VirtualAudio`] to the audio crate.
 pub(crate) struct Virtual(pub(crate) Arc<dyn VirtualAudio>);
 
 impl VirtualDevice for Virtual {
@@ -112,25 +106,22 @@ impl VirtualDevice for Virtual {
     }
 }
 
-/// The voice engine's control handle, shared with the media layer.
 pub(crate) type Voice = Arc<Mutex<VoiceControl>>;
 
-/// Locks the voice engine's control handle. Its methods only queue commands
-/// and never panic, so a poisoned lock is used as it is.
+/// The control's methods only queue commands and never panic, so a poisoned
+/// lock is used as it is.
 pub(crate) fn voice_control(voice: &Voice) -> MutexGuard<'_, VoiceControl> {
     voice.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Where other people's voices are cleaned: set by the call's cleaning
-/// manager, reported in `AudioStats::remote_cleaning`.
+/// Where other people's voices are cleaned: set by the call's cleaning manager,
+/// reported in `AudioStats::remote_cleaning`.
 pub(crate) type CleaningBackend = Arc<Mutex<Option<EnhancerBackend>>>;
 
-/// The DeepFilterNet3 a session asked for, and where it runs.
 #[derive(Default)]
 struct EnhancerState {
     /// `(gpu, attenuation limit)` of the filter loaded or loading.
     wanted: Option<(bool, f32)>,
-    /// Where the loaded filter runs.
     status: Option<(DeepFilterStatus, Option<GpuBackend>)>,
 }
 
@@ -146,27 +137,25 @@ impl EnhancerState {
     }
 }
 
-/// A running session. Stop it with [`AudioSession::stop`]; dropping it also
-/// ends the reporting task, which closes the devices.
+/// Dropping it without [`AudioSession::stop`] also ends the reporting task,
+/// which closes the devices.
 pub(crate) struct AudioSession {
     control: Voice,
     mode: Mode,
     io_config: IoConfig,
-    /// The DeepFilterNet loaded or loading.
     enhancer: Arc<Mutex<EnhancerState>>,
     remote_cleaning: CleaningBackend,
     events: mpsc::Sender<CoreEvent>,
-    /// Set when the session lingers only to finish a cue: the reporting
-    /// task then sends no levels or stats.
+    /// Set when the session lingers only to finish a cue: no more levels or
+    /// stats are sent.
     closing: Arc<AtomicBool>,
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
 }
 
 impl AudioSession {
-    /// Opens the devices (blocking work off the async threads) and starts
-    /// the voice engine. For a call, the processed microphone is returned
-    /// for sending; for a mic test it is drained here.
+    /// For a call, the processed microphone is returned for sending; for a mic
+    /// test it is drained here.
     pub(crate) async fn start(
         settings: &AudioSettings,
         mode: Mode,
@@ -231,10 +220,10 @@ impl AudioSession {
         Ok((session, handed_out))
     }
 
-    /// Loads DeepFilterNet3 off the async threads when the settings ask for
-    /// it, on the GPU when they say so, then plugs it in; RNNoise runs
-    /// meanwhile, and stays if the model is missing. A new attenuation limit
-    /// goes to the running filter (no reload); only the GPU choice reloads.
+    /// Loads DeepFilterNet3 when the settings ask for it, on the GPU when they
+    /// say so; RNNoise runs meanwhile, and stays if the model is missing. A new
+    /// attenuation limit goes to the running filter; only the GPU choice
+    /// reloads. A load superseded by newer settings is dropped.
     fn load_enhancer(&self, settings: &AudioSettings) {
         let NoiseSuppression::DeepFilter {
             attenuation_limit_db,
@@ -286,8 +275,6 @@ impl AudioSession {
                     let current_limit = {
                         let mut state = state.lock().expect("enhancer lock");
                         match state.wanted {
-                            // Still what the settings ask for (the limit may
-                            // have changed meanwhile).
                             Some((wanted_gpu, limit)) if wanted_gpu == gpu => {
                                 state.status = Some((status.clone(), backend));
                                 Some(limit)
@@ -296,7 +283,6 @@ impl AudioSession {
                         }
                     };
                     let Some(limit) = current_limit else {
-                        // Superseded: drop it off the async threads.
                         let _ = tokio::task::spawn_blocking(move || drop(filter)).await;
                         return;
                     };
@@ -337,13 +323,12 @@ impl AudioSession {
         });
     }
 
-    /// Where DeepFilterNet3 runs in this session, when it does.
     pub(crate) fn enhancer_running(&self) -> Option<EnhancerBackend> {
         self.enhancer.lock().expect("enhancer lock").running()
     }
 
-    /// Applies new settings. Returns false when the devices changed, so the
-    /// caller must restart the session.
+    /// Returns false when the devices changed, so the caller must restart the
+    /// session.
     pub(crate) fn apply(&self, settings: &AudioSettings) -> bool {
         if io_config(settings, self.io_config.playback) != self.io_config {
             return false;
@@ -357,51 +342,45 @@ impl AudioSession {
         true
     }
 
-    /// Push-to-talk key state.
     pub(crate) fn push_to_talk(&self, pressed: bool) {
         voice_control(&self.control).push_to_talk(pressed);
     }
 
-    /// Mute the microphone (the meter keeps working).
+    /// The meter keeps working.
     pub(crate) fn set_muted(&self, muted: bool) {
         voice_control(&self.control).set_muted(muted);
     }
 
-    /// Prepares for closing after the leave cue. The devices stay open for
-    /// the cue, but the microphone is muted (nothing is sent) and no more
-    /// levels or stats are reported, so nothing shows as transmitting.
+    /// Keeps the devices open for the leave cue, but mutes the microphone and
+    /// stops levels and stats, so nothing shows as transmitting.
     pub(crate) fn begin_closing(&self) {
         self.set_muted(true);
         self.closing.store(true, Ordering::Release);
     }
 
-    /// Play nothing.
     pub(crate) fn set_deafened(&self, deafened: bool) {
         voice_control(&self.control).set_deafened(deafened);
     }
 
-    /// Plays a call cue once, mixed into the call's playback (also while
-    /// deafened). Returns false when the voice engine's queue is full.
+    /// Mixed into the call's playback, also while deafened. Returns false when
+    /// the voice engine's queue is full.
     pub(crate) fn play_cue(&self, samples: &'static [f32], volume_percent: u16) -> bool {
         voice_control(&self.control).play_cue(samples, volume_percent)
     }
 
-    /// The control handle, for the media layer's sources.
     pub(crate) fn voice(&self) -> Voice {
         self.control.clone()
     }
 
-    /// Where the call says other voices are cleaned.
     pub(crate) fn remote_cleaning(&self) -> CleaningBackend {
         self.remote_cleaning.clone()
     }
 
-    /// What this session is for.
     pub(crate) fn mode(&self) -> Mode {
         self.mode
     }
 
-    /// Stops the session and waits until the devices are closed.
+    /// Returns once the devices are closed.
     pub(crate) async fn stop(mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
@@ -413,15 +392,14 @@ impl AudioSession {
 }
 
 impl Drop for AudioSession {
+    /// Closes the stop channel, which ends the reporting task.
     fn drop(&mut self) {
-        // Without `stop`, the reporting task still ends: its stop channel
-        // closes here.
         self.stop.take();
     }
 }
 
-/// Reports levels and stats, forwards device problems, drains the unused
-/// outgoing stream (mic test), and closes the devices at the end.
+/// Reports levels, stats and device problems, drains the unused outgoing stream
+/// (mic test), and closes the devices at the end.
 async fn report(
     io: AudioIo,
     mut drain: Option<Outgoing>,
@@ -458,7 +436,6 @@ async fn report(
                 IoEvent::StreamError { input: false, .. } => {
                     CoreError::Audio("the playback stream failed".into())
                 }
-                // Followed to another device; nothing failed.
                 IoEvent::Switched { input, device } => {
                     tracing::info!(
                         "audio {} moved to {}",
@@ -507,8 +484,8 @@ async fn report(
             if events.send(stats).await.is_err() {
                 break;
             }
-            // A GPU filter that fell back to the CPU (checked once a second;
-            // the load itself is announced where it completes).
+            // A GPU filter that fell back to the CPU; the load itself is
+            // announced where it completes.
             let (running, wants_gpu) = {
                 let state = enhancer.lock().expect("enhancer lock");
                 (state.running(), state.wants_gpu())
@@ -525,7 +502,7 @@ async fn report(
             last_running = running;
         }
     }
-    // Closing joins the audio thread: do it off the async threads.
+    // Closing joins the audio thread.
     let _ = tokio::task::spawn_blocking(move || drop(io)).await;
 }
 

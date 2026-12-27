@@ -1,22 +1,16 @@
-//! A keyboard stop for a control that iced 0.14 gives none.
-//!
-//! The iced 0.14 `button` never reports itself to `Operation::focusable`
-//! (`iced_widget-0.14.2/src/button.rs`), so Tab skips it. [`focus_stop`]
-//! wraps a button: it takes part in Tab and Shift+Tab (`focus_next` and
-//! `focus_previous` walk every focusable widget in tree order), draws a
-//! focus ring while it holds the focus, and publishes its message on Enter
-//! or Space (not while the key is held: a repeat does nothing). Nothing else about the content changes.
+//! A Tab stop for a control that iced 0.14 gives none: its `button` never
+//! reports itself to `Operation::focusable`
+//! (`iced_widget-0.14.2/src/button.rs`).
 
 use iced::advanced::widget::{Id, Operation, Tree, operation::Focusable, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::keyboard::{self, Key, key::Named};
 use iced::{Background, Color, Element, Event, Length, Rectangle, Size, Theme, Vector, border};
 
-/// Width of the focus ring.
 const RING: f32 = 2.0;
 
-/// `content` as one Tab stop named `id`, which publishes `message` on Enter
-/// or Space while it holds the focus.
+/// Draws a ring while focused, and publishes `message` on Enter or Space. A
+/// held key does not repeat it.
 pub fn focus_stop<'a, M: Clone + 'a>(
     content: impl Into<Element<'a, M>>,
     id: &'static str,

@@ -1,6 +1,6 @@
-//! The three DeepFilterNet3 graphs (encoder, ERB decoder, deep-filter
-//! decoder) loaded with tract and pulsed to one 10 ms frame, so each call
-//! advances the networks' convolution buffers and GRU states by one frame.
+//! The three DeepFilterNet3 graphs (encoder, ERB decoder, deep-filter decoder),
+//! pulsed with tract so that each call advances their convolution buffers and
+//! GRU states by one 10 ms frame.
 
 use std::path::Path;
 
@@ -14,10 +14,8 @@ use super::signal::{NetIo, fill};
 use crate::AudioError;
 
 type State = TypedSimpleState;
-/// A compiled network, shared by every filter made from it.
 type Plan = Arc<TypedRunnableModel>;
 
-/// A graph that runs one frame per call, keeping its state.
 pub(crate) struct Graph {
     state: State,
 }
@@ -36,8 +34,8 @@ fn load_err(what: &str, e: impl std::fmt::Display) -> AudioError {
     AudioError::Model
 }
 
-/// Loads `file`, fixes its inputs (time axis symbolic as `S`), and pulses it
-/// to one frame.
+/// Fixes the inputs of `file` (time axis symbolic as `S`) and pulses it to one
+/// frame.
 fn pulsed(
     file: &Path,
     inputs: impl Fn(&Symbol) -> Vec<(&'static str, InferenceFact)>,
@@ -89,7 +87,6 @@ fn pulsed(
         .map_err(|e| load_err(what, e))
 }
 
-/// The three networks, compiled.
 pub(crate) struct Plans {
     encoder: Plan,
     erb_decoder: Plan,
@@ -97,7 +94,7 @@ pub(crate) struct Plans {
 }
 
 impl Plans {
-    /// Fresh state for one filter (cheap: the networks are shared).
+    /// Cheap: the networks are shared.
     pub(crate) fn spawn(&self) -> Result<Graphs, AudioError> {
         let graph = |plan: &Plan| {
             plan.spawn()
@@ -112,15 +109,12 @@ impl Plans {
     }
 }
 
-/// The three graphs, with one filter's state.
 pub(crate) struct Graphs {
     pub encoder: Graph,
     pub erb_decoder: Graph,
     pub df_decoder: Graph,
 }
 
-/// Loads and compiles the networks from `dir` (`enc.onnx`, `erb_dec.onnx`,
-/// `df_dec.onnx`).
 pub(crate) fn load(dir: &Path, cfg: &Config) -> Result<Plans, AudioError> {
     let f32t = f32::datum_type();
     let erb = cfg.nb_erb;
@@ -171,10 +165,8 @@ pub(crate) fn load(dir: &Path, cfg: &Config) -> Result<Plans, AudioError> {
 }
 
 impl Graphs {
-    /// Runs the networks on one frame's features in `net`, and writes their
-    /// outputs there: the encoder always, each decoder only when the local
-    /// SNR asks for its output, so a skipped decoder's state stays where it
-    /// was (as upstream's runtime does).
+    /// Each decoder runs only when the local SNR asks for its output, so a
+    /// skipped decoder's state stays where it was, as in upstream's runtime.
     pub(crate) fn infer(&mut self, cfg: &Config, net: &mut NetIo) -> Result<(), AudioError> {
         let tensor = |shape: &[usize], data: &[f32]| {
             Tensor::from_shape(shape, data)

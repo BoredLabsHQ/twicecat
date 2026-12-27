@@ -1,7 +1,6 @@
-//! DeepFilterNet3 for several voices at once on a GPU (plan Task 16): one
-//! batched stateful graph, one call per frame for every voice, each voice in
-//! a row with its own state and its own signal side. Rows without a voice
-//! run on silence; the call costs about the same whoever talks.
+//! DeepFilterNet3 for several voices on a GPU: one batched stateful graph, one
+//! call per frame, each voice in a row with its own state. Rows without a voice
+//! run on silence.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -15,29 +14,26 @@ use crate::AudioError;
 use crate::frame::Frame;
 use crate::onnx::{Accelerator, OnnxRuntime};
 
-/// See the module docs.
 pub struct DeepFilterBank {
     cfg: Config,
     graph: StatefulGraph,
     rows: Vec<Dsp>,
-    /// Rows to start afresh on the GPU before the next call (done there, as
-    /// a reset may find the GPU busy).
+    /// Rows to start afresh before the next call: a reset may find the GPU
+    /// busy.
     pending_resets: Vec<bool>,
     deadline: Deadline,
     accelerator: Accelerator,
-    /// The median call at warm-up.
+    /// The median at warm-up.
     call: Duration,
     /// `Gpu` until it gives up; then why.
     status: DeepFilterStatus,
 }
 
 impl DeepFilterBank {
-    /// Opens the stateful graph `stateful_model` for `rows` voices on the
-    /// first of `prefer` that starts, and warms it up; the configuration
-    /// comes from the CPU models' `dir`. `Ok(None)` when no GPU started, or
-    /// the warmed-up GPU is too slow for the deadline: per-voice CPU filters
-    /// are then the way. Slow (seconds; TensorRT's first use on a machine
-    /// builds an engine): call it off the audio thread.
+    /// `Ok(None)` when no GPU started, or it is too slow for the deadline: use
+    /// per-voice CPU filters then. The configuration comes from the CPU models'
+    /// `dir`. Slow (seconds; TensorRT's first use on a machine builds an
+    /// engine): call it off the audio thread.
     pub fn load(
         dir: &Path,
         stateful_model: &Path,
@@ -78,24 +74,20 @@ impl DeepFilterBank {
         }))
     }
 
-    /// Where it runs.
     pub fn accelerator(&self) -> Accelerator {
         self.accelerator
     }
 
-    /// The median time of a call at warm-up (every row).
+    /// The median time of a call at warm-up, every row included.
     pub fn call_time(&self) -> Duration {
         self.call
     }
 
-    /// `Gpu` while it runs; once it gave up (and the engine dropped it),
-    /// `CpuAfterGpuError` or `CpuAfterGpuTooSlow`.
     pub fn status(&self) -> DeepFilterStatus {
         self.status.clone()
     }
 
-    /// Starts the rows waiting for it afresh on the GPU. `Ok(false)`: the
-    /// GPU is busy this frame (the rest stay pending).
+    /// `Ok(false)`: the GPU is busy this frame, and the rest stay pending.
     fn apply_resets(&mut self) -> Result<bool, AudioError> {
         for (row, pending) in self.pending_resets.iter_mut().enumerate() {
             if *pending {
@@ -117,8 +109,7 @@ impl crate::BatchCleaner for DeepFilterBank {
         Ok(())
     }
 
-    /// While another thread holds the GPU (WebGPU, `crate::onnx`), frames
-    /// pass as they came.
+    /// While another thread holds the GPU, frames pass as they came.
     fn clean(&mut self, frames: &mut [Frame], rows: &[usize]) -> Result<(), AudioError> {
         match self.apply_resets() {
             Ok(true) => {}

@@ -1,7 +1,5 @@
-//! The screens of the window: login, loading and the two-pane main layout.
-//!
-//! Views only read the [`App`](crate::state::App) state and build widgets;
-//! every state change goes through `App::update`.
+//! The views. They only read the [`App`](crate::state::App) state; every change
+//! goes through `App::update`.
 
 pub mod audio_settings;
 pub mod call;
@@ -33,8 +31,7 @@ use iced::{Element, Fill};
 
 use crate::state::Message;
 
-/// A short title and a hint in the middle of the window (starting, closing
-/// and a stopped core).
+/// A short title and a hint in the middle of the window.
 pub fn centered_state<'a>(title: &'a str, hint: &'a str) -> Element<'a, Message> {
     container(crate::ui::kit::empty_state(title, hint))
         .center_x(Fill)

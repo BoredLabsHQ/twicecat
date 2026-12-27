@@ -1,16 +1,7 @@
-//! Desktop notifications (plan Q10, Q11).
-//!
-//! The core sends every notification the push rules produce, always with a
-//! short preview. This module decides whether to show one, folds bursts into
-//! one notification per room, builds the text that reaches the operating
-//! system, and hands it to a [`Notifier`]. The decisions are pure functions so
-//! tests need no desktop.
-//!
-//! Everything that reaches the OS is sanitised: names and previews go through
-//! [`crate::text_safety`], user IDs are cleaned the same way, and the body is
-//! escaped for the markup a notification server may interpret. With "Show
-//! message content" off the preview is dropped before a [`Toast`] is built, so
-//! it never leaves the app.
+//! The core sends every notification the push rules produce, always with a short preview. This
+//! module decides what to show, folds bursts and builds the text. Names and previews are
+//! sanitised before they reach the OS, and with "Show message content" off the preview is dropped
+//! before a [`Toast`] is built.
 
 use std::collections::{HashMap, VecDeque};
 use std::convert::identity;
@@ -27,52 +18,40 @@ use twicecat_core::api::{
 use crate::state::Message;
 use crate::text_safety::one_line_capped;
 
-/// Notifications for one room within this long of the first one are folded
-/// into that notification (plan Q10).
+/// Counted from the first notification of a burst.
 pub const FOLD_WINDOW: Duration = Duration::from_secs(3);
 
-/// How many rooms the folding state remembers.
 pub const MAX_FOLDED_ROOMS: usize = 64;
 
-/// Longest title (room or sender name), in characters.
+/// In characters.
 pub const MAX_TITLE_CHARS: usize = 80;
 
-/// Longest sender name inside a body, in characters.
+/// Inside a body, in characters.
 pub const MAX_SENDER_CHARS: usize = 48;
 
-/// Longest preview, in characters. The core already caps it at 120.
+/// In characters; the core already caps it at 120.
 pub const MAX_PREVIEW_CHARS: usize = 120;
 
-/// Body without message content.
 pub const BODY_NEW_MESSAGE: &str = "New message";
-/// Body of a mention without message content.
 pub const BODY_MENTIONED: &str = "Mentioned you";
-/// Body of an invitation without message content.
 pub const BODY_INVITED: &str = "Invited you";
-/// Body of a ringing call without message content.
 pub const BODY_CALLING: &str = "Incoming call";
-/// Body of a group call's quiet notification without message content.
+/// The quiet notification of a group call.
 pub const BODY_CALL_STARTED: &str = "A call started";
 
-/// Whether a notification may be shown now: desktop notifications are on and
-/// the window is **not** focused. A focused window never shows one, which
-/// covers the selected room too; an unfocused window shows the selected
-/// room's as well, since nobody is looking at it.
+/// A focused window never shows one. An unfocused window also notifies for the selected room, as
+/// nobody is looking at it.
 pub fn should_show(window_focused: bool, settings: &UiSettings) -> bool {
     settings.desktop_notifications && !window_focused
 }
 
-/// How the next notification of a room is delivered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
-    /// A new notification.
     New,
-    /// Update the room's notification: `count` messages so far. `replace` is
-    /// the OS ID of the shown notification, when it is known yet.
     Fold {
         /// Messages in the window, this one included (at least 2).
         count: u32,
-        /// The notification to replace.
+        /// The OS ID of the shown notification, when it is known yet.
         replace: Option<u32>,
     },
 }
@@ -84,15 +63,13 @@ struct Fold {
     shown: Option<u32>,
 }
 
-/// Per-room folding of bursts (plan Q10): at most one new notification per
-/// room every [`FOLD_WINDOW`].
+/// At most one new notification per room every [`FOLD_WINDOW`].
 #[derive(Debug, Default)]
 pub struct Folding {
     rooms: HashMap<RoomId, Fold>,
 }
 
 impl Folding {
-    /// Records a notification for `room` at `now` and says how to deliver it.
     pub fn admit(&mut self, room: &RoomId, now: Instant) -> Delivery {
         if let Some(fold) = self.rooms.get_mut(room)
             && now.saturating_duration_since(fold.started) < FOLD_WINDOW
@@ -121,41 +98,34 @@ impl Folding {
         Delivery::New
     }
 
-    /// The OS gave the room's current notification this ID.
     pub fn shown(&mut self, room: &RoomId, id: u32) {
         if let Some(fold) = self.rooms.get_mut(room) {
             fold.shown = Some(id);
         }
     }
 
-    /// Forgets the room's fold, so its next notification is a new one. Used
-    /// when the room is read: the shown notification is gone.
+    /// Called when the room is read: the shown notification is gone, so the next one is new.
     pub fn forget(&mut self, room: &RoomId) {
         self.rooms.remove(room);
     }
 
-    /// Forgets everything (a new session).
     pub fn clear(&mut self) {
         self.rooms.clear();
     }
 }
 
-/// How many OS notification IDs [`Shown`] keeps per room.
 pub const MAX_IDS_PER_ROOM: usize = 4;
 
-/// The OS IDs of the notifications shown for each room, so that reading a
-/// room can close them. Bounded like [`Folding`]: past [`MAX_FOLDED_ROOMS`]
-/// rooms the oldest room is forgotten, and its notifications are simply not
-/// closed.
+/// The OS IDs of the notifications shown for each room, so that reading a room can close them.
+/// Past [`MAX_FOLDED_ROOMS`] rooms the oldest is forgotten and its notifications stay open.
 #[derive(Debug, Default)]
 pub struct Shown {
     rooms: HashMap<RoomId, Vec<u32>>,
-    /// Rooms in the order they first appeared, oldest first.
+    /// In the order they first appeared, oldest first.
     order: VecDeque<RoomId>,
 }
 
 impl Shown {
-    /// The OS gave a notification of `room` this ID.
     pub fn record(&mut self, room: &RoomId, id: u32) {
         if let Some(ids) = self.rooms.get_mut(room) {
             if !ids.contains(&id) {
@@ -177,33 +147,28 @@ impl Shown {
         self.order.push_back(room.clone());
     }
 
-    /// The IDs shown for `room`, forgotten as they are returned.
     pub fn take(&mut self, room: &RoomId) -> Vec<u32> {
         self.order.retain(|r| r != room);
         self.rooms.remove(room).unwrap_or_default()
     }
 
-    /// Every ID of every room, forgotten as they are returned.
     pub fn take_all(&mut self) -> Vec<u32> {
         self.order.clear();
         self.rooms.drain().flat_map(|(_, ids)| ids).collect()
     }
 
-    /// The rooms that have tracked notifications.
     pub fn rooms(&self) -> impl Iterator<Item = &RoomId> {
         self.rooms.keys()
     }
 
-    /// Forgets everything without returning it (a new session).
     pub fn clear(&mut self) {
         self.rooms.clear();
         self.order.clear();
     }
 }
 
-/// Close requests for the notifications whose threads are waiting for a click
-/// (Linux). Each waiting thread registers the OS ID of its notification and
-/// selects between the click and the request.
+/// Close requests for notifications whose threads wait for a click (Linux). Each thread selects
+/// between the click and the request.
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 #[derive(Debug, Default)]
 pub struct Closers {
@@ -213,10 +178,8 @@ pub struct Closers {
 
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 impl Closers {
-    /// Registers a waiter for notification `id`. A second registration for
-    /// the same ID (a fold replaces a notification and reuses its ID) replaces
-    /// the first, whose receiver then resolves as cancelled. Returns the
-    /// registration's generation for [`Closers::finish`].
+    /// A fold reuses an ID: the second registration replaces the first, whose receiver then
+    /// resolves as cancelled. Returns the generation for [`Closers::finish`].
     pub fn register(&mut self, id: u32) -> (u64, iced::futures::channel::oneshot::Receiver<()>) {
         let (tx, rx) = iced::futures::channel::oneshot::channel();
         self.next_generation += 1;
@@ -225,7 +188,6 @@ impl Closers {
         (generation, rx)
     }
 
-    /// Asks the waiters of these notifications to close them.
     pub fn close(&mut self, ids: &[u32]) {
         for id in ids {
             if let Some((_, tx)) = self.entries.remove(id) {
@@ -234,8 +196,7 @@ impl Closers {
         }
     }
 
-    /// The waiter of registration `generation` is done: removes its entry,
-    /// unless a later registration took the ID over.
+    /// Removes the entry, unless a later registration took the ID over.
     pub fn finish(&mut self, id: u32, generation: u64) {
         if self.entries.get(&id).is_some_and(|(g, _)| *g == generation) {
             self.entries.remove(&id);
@@ -243,7 +204,7 @@ impl Closers {
     }
 }
 
-/// The text of one notification. `Debug` hides it.
+/// `Debug` hides the text.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Toast {
     /// One plain line.
@@ -258,8 +219,8 @@ impl fmt::Debug for Toast {
     }
 }
 
-/// Escapes `&`, `<` and `>`: a notification server may read the body as
-/// markup (links, images), and the text is someone else's.
+/// A notification server may read the body as markup (links, images), and the text is someone
+/// else's.
 pub fn escape_markup(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
@@ -273,7 +234,7 @@ pub fn escape_markup(text: &str) -> String {
     out
 }
 
-/// `text` as one capped line, or `None` when nothing visible is left.
+/// `None` when nothing visible is left.
 fn visible_line(text: &str, max_chars: usize) -> Option<String> {
     let clean = one_line_capped(text, max_chars);
     let blank = clean
@@ -282,7 +243,6 @@ fn visible_line(text: &str, max_chars: usize) -> Option<String> {
     (!blank).then_some(clean)
 }
 
-/// The sender as shown: the display name, else the user ID, sanitised.
 fn sender_label(view: &NotificationView, max_chars: usize) -> String {
     view.sender_name
         .as_deref()
@@ -291,12 +251,8 @@ fn sender_label(view: &NotificationView, max_chars: usize) -> String {
         .unwrap_or_else(|| "Someone".to_owned())
 }
 
-/// Builds the notification text. `show_content` is the "Show message content"
-/// setting: when off, neither the preview nor the sender is used in the body.
-/// `folded` is the number of messages when the notification stands for a
-/// burst (2 or more).
-///
-/// The title is the room's name; a direct message uses the sender's name.
+/// With `show_content` off the body has neither the preview nor the sender. `folded` is the number
+/// of messages of a burst (2 or more).
 pub fn build_toast(view: &NotificationView, show_content: bool, folded: Option<u32>) -> Toast {
     let title = if view.is_dm && show_content {
         sender_label(view, MAX_TITLE_CHARS)
@@ -315,9 +271,7 @@ pub fn build_toast(view: &NotificationView, show_content: bool, folded: Option<u
     }
 }
 
-/// The notification of an incoming call (`IncomingCall`): the room's name
-/// as the title; the caller in the body only with "Show message content" on,
-/// as for messages.
+/// The caller is named only with `show_content` on.
 pub fn call_toast(
     room_name: Option<&str>,
     caller: &twicecat_core::api::UserId,
@@ -372,41 +326,26 @@ fn content_body(view: &NotificationView) -> String {
     }
 }
 
-/// What to hand to the operating system.
 #[derive(Clone, Debug)]
 pub struct Request {
-    /// The room a click opens.
     pub room_id: RoomId,
-    /// The text.
     pub toast: Toast,
     /// The shown notification to update instead of adding one.
     pub replace: Option<u32>,
 }
 
-/// Shows desktop notifications. The real one talks to the desktop's
-/// notification service from a worker thread; tests use a fake.
 pub trait Notifier: Send {
-    /// A task that shows the notification. It yields
-    /// [`Message::NotificationShown`] with the OS ID, and (on Linux) a
+    /// Yields [`Message::NotificationShown`] with the OS ID and, on Linux, a
     /// [`Message::OpenRoomFromNotification`] when the user clicks it.
     fn show(&self, request: Request) -> Task<Message>;
 
-    /// Closes the notifications with these OS IDs, as far as the platform
-    /// allows. It does not block.
-    ///
-    /// Known limits, on every platform: a notification of a room that is not
-    /// in the app's room list when it is read (hidden by the search, tab or
-    /// space filter, or not loaded yet) is not closed; a
-    /// [`Message::NotificationShown`] that arrives just after this device's
-    /// read receipt is not closed; an ID evicted from the tracker
-    /// ([`MAX_FOLDED_ROOMS`] rooms, [`MAX_IDS_PER_ROOM`] IDs per room) is not
-    /// closed. On Linux a notification shown while 16 others are already
-    /// waiting cannot be closed either; on macOS nothing is closed.
+    /// Does not block. Not closed: anything on macOS; a room missing from the room list when it is
+    /// read; an ID that arrives just after the read receipt or was evicted from the tracker; on
+    /// Linux, a notification shown while 16 others are already waiting.
     fn dismiss(&self, ids: &[u32]);
 }
 
-/// A notifier that shows nothing: the default until the real one is
-/// installed.
+/// The default until the real one is installed.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoNotifier;
 
@@ -418,19 +357,15 @@ impl Notifier for NoNotifier {
     fn dismiss(&self, _ids: &[u32]) {}
 }
 
-/// The desktop's notification service through `notify-rust`.
-///
-/// Linux and Windows close notifications; Windows shows them through WinRT
-/// with a tag and a group, macOS through notify-rust and shows only (see
-/// [`Notifier::dismiss`] for the limits).
+/// Through `notify-rust` on Linux and macOS, WinRT on Windows. See [`Notifier::dismiss`] for the
+/// limits.
 #[derive(Debug, Clone, Default)]
 pub struct SystemNotifier {
     #[cfg(all(unix, not(target_os = "macos")))]
     closers: std::sync::Arc<std::sync::Mutex<Closers>>,
 }
 
-/// Most notifications whose click is awaited at once; each waits on its own
-/// thread until the notification is closed.
+/// Each awaited click holds a thread until the notification is closed.
 #[cfg(all(unix, not(target_os = "macos")))]
 const MAX_WAITING: usize = 16;
 
@@ -442,8 +377,7 @@ impl Notifier for SystemNotifier {
         let (tx, rx) = mpsc::unbounded_channel();
         #[cfg(all(unix, not(target_os = "macos")))]
         let closers = self.closers.clone();
-        // If the thread cannot start, `tx` is dropped with the closure and
-        // the stream below ends at once.
+        // If the thread cannot start, `tx` drops with the closure and the stream below ends.
         let _ = std::thread::Builder::new()
             .name("notification".into())
             .spawn(move || {
@@ -470,8 +404,7 @@ impl Notifier for SystemNotifier {
         #[cfg(windows)]
         if !ids.is_empty() {
             let ids = ids.to_vec();
-            // WinRT is never waited on from the UI thread. If the thread
-            // cannot start, nothing is dismissed.
+            // WinRT is never waited on from the UI thread.
             let _ = std::thread::Builder::new()
                 .name("notification".into())
                 .spawn(move || remove_toasts(&ids));
@@ -508,19 +441,17 @@ fn deliver(
     if let Some(id) = replace {
         notification.id(id);
     }
-    // No service, or a refusal: nothing to tell the user about.
     let Ok(handle) = notification.show() else {
         return;
     };
     let id = handle.id();
     if WAITING.fetch_add(1, Ordering::AcqRel) >= MAX_WAITING {
         WAITING.fetch_sub(1, Ordering::AcqRel);
-        // Nobody waits on it, so it cannot be closed (a known limit).
+        // Nobody waits on it, so it cannot be closed.
         let _ = tx.send(Message::NotificationShown { room_id, id });
         return;
     }
-    // Registered before the app learns the ID, so that a close request for
-    // it always finds the waiter.
+    // Registered before the app learns the ID, so a close request always finds the waiter.
     let (generation, close_rx) = closers
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -537,9 +468,7 @@ fn deliver(
                 let _ = tx.send(Message::OpenRoomFromNotification(room_id));
             }
         }));
-        // Only a close request closes it; a click or a sender dropped by a
-        // newer registration just ends the wait. `_wait` binds the wait
-        // future so that it stays alive, unpolled, until after `close_async`.
+        // `_wait` keeps the wait future alive, unpolled, until after `close_async`.
         if let Either::Right((Ok(()), _wait)) = select(wait, close_rx).await {
             handle.close_async().await;
         }
@@ -551,8 +480,7 @@ fn deliver(
     WAITING.fetch_sub(1, Ordering::AcqRel);
 }
 
-/// macOS: show only; a click raises the OS default behaviour (plan Q10, not
-/// tested). Notifications are not closed by the app.
+/// Show only: a click does what the OS does by default, and the app closes nothing.
 #[cfg(target_os = "macos")]
 fn deliver(request: Request, _tx: &mpsc::UnboundedSender<Message>) {
     let mut notification = notify_rust::Notification::new();
@@ -563,23 +491,18 @@ fn deliver(request: Request, _tx: &mpsc::UnboundedSender<Message>) {
     let _ = notification.show();
 }
 
-/// The group every Windows toast of the app belongs to. A toast is addressed
-/// by tag (its numeric ID) and group; both are limited to 64 characters, so
-/// the group is a constant and never a room ID.
+/// A toast is addressed by tag (its numeric ID) and group, both limited to 64 characters, so this
+/// is a constant and never a room ID.
 #[cfg(windows)]
 const GROUP: &str = "twicecat";
 
-/// The application user model ID the toasts come from: the one notify-rust
-/// uses when no `app_id` is set, i.e. `Toast::POWERSHELL_APP_ID`
-/// (tauri-winrt-notification 0.8.1 `src/lib.rs:328-329`, notify-rust 4.19.0
-/// `src/windows.rs:76-79`). A real one needs a Start-menu shortcut from the
-/// installer (a known limit).
+/// `Toast::POWERSHELL_APP_ID`, which notify-rust uses when no `app_id` is set. A real one needs a
+/// Start-menu shortcut from the installer.
 #[cfg(windows)]
 const WINDOWS_APP_ID: &str =
     "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
 
-/// `text` without the characters XML 1.0 does not allow, so that `LoadXml`
-/// cannot fail on message text.
+/// Drops the characters XML 1.0 does not allow, so that `LoadXml` cannot fail on message text.
 #[cfg(any(windows, test))]
 fn xml_safe(text: &str) -> String {
     text.chars()
@@ -592,10 +515,8 @@ fn xml_safe(text: &str) -> String {
         .collect()
 }
 
-/// The toast document: title, an empty subtitle and the body, short, silent.
-/// `title` is plain text and is escaped here; `body` is already
-/// [`escape_markup`] output (valid XML character data), so the XML parser
-/// decodes it and `&` shows as `&`. Message text never reaches an attribute.
+/// `title` is plain text and is escaped here; `body` is already [`escape_markup`] output. Message
+/// text never reaches an attribute.
 #[cfg(any(windows, test))]
 fn toast_xml(title: &str, body: &str) -> String {
     format!(
@@ -607,7 +528,7 @@ fn toast_xml(title: &str, body: &str) -> String {
     )
 }
 
-/// The next toast ID from `counter`; never 0.
+/// Never 0.
 #[cfg(any(windows, test))]
 fn next_toast_id(counter: &std::sync::atomic::AtomicU32) -> u32 {
     loop {
@@ -618,9 +539,8 @@ fn next_toast_id(counter: &std::sync::atomic::AtomicU32) -> u32 {
     }
 }
 
-/// Windows: the toast is shown through WinRT with the ID as its tag, so that
-/// a fold replaces it and [`SystemNotifier::dismiss`] can remove it. A click
-/// does what the OS does by default (it does not open the room).
+/// The ID is the toast's tag, so that a fold replaces it and [`SystemNotifier::dismiss`] can
+/// remove it. A click does what the OS does by default.
 #[cfg(windows)]
 fn deliver(request: Request, tx: &mpsc::UnboundedSender<Message>) {
     use std::sync::atomic::AtomicU32;
@@ -646,14 +566,12 @@ fn deliver(request: Request, tx: &mpsc::UnboundedSender<Message>) {
         ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(WINDOWS_APP_ID))?
             .Show(&notification)
     };
-    // No service, or a refusal: nothing to tell the user about.
     if show().is_ok() {
         let _ = tx.send(Message::NotificationShown { room_id, id });
     }
 }
 
-/// Windows: removes the toasts with these IDs from the screen and the action
-/// centre. Errors are ignored.
+/// Also from the action centre. Errors are ignored.
 #[cfg(windows)]
 fn remove_toasts(ids: &[u32]) {
     use windows::UI::Notifications::ToastNotificationManager;
@@ -669,21 +587,15 @@ fn remove_toasts(ids: &[u32]) {
     }
 }
 
-/// The choices of the room header's notification menu (plan Q11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModeChoice {
-    /// The account's default for this kind of room.
     Default,
-    /// Every message notifies.
     AllMessages,
-    /// Only mentions and keywords notify.
     MentionsAndKeywords,
-    /// Nothing notifies.
     Mute,
 }
 
 impl ModeChoice {
-    /// All choices, in menu order.
     pub const ALL: [Self; 4] = [
         Self::AllMessages,
         Self::MentionsAndKeywords,
@@ -691,7 +603,7 @@ impl ModeChoice {
         Self::Default,
     ];
 
-    /// The choice that stands for a room's mode (`None` is the default).
+    /// `None` is the default.
     pub fn from_mode(mode: Option<RoomNotificationModeView>) -> Self {
         match mode {
             None => Self::Default,
@@ -701,7 +613,7 @@ impl ModeChoice {
         }
     }
 
-    /// The mode to send; `None` goes back to the default.
+    /// `None` goes back to the default.
     pub fn mode(self) -> Option<RoomNotificationModeView> {
         match self {
             Self::Default => None,
@@ -723,14 +635,11 @@ impl fmt::Display for ModeChoice {
     }
 }
 
-/// A [`ModeChoice`] as the room header's menu shows it: with the words
-/// "Notifications: " in front, so the closed menu says what it sets. It
-/// still stands for the same choice.
+/// A [`ModeChoice`] with "Notifications: " in front, so the closed menu says what it sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeaderMode(pub ModeChoice);
 
 impl HeaderMode {
-    /// All choices, in menu order.
     pub const ALL: [Self; 4] = [
         Self(ModeChoice::ALL[0]),
         Self(ModeChoice::ALL[1]),
@@ -745,7 +654,6 @@ impl fmt::Display for HeaderMode {
     }
 }
 
-/// The mark a muted room shows in the list.
 pub fn muted_mark(mode: Option<RoomNotificationModeView>) -> Option<&'static str> {
     (mode == Some(RoomNotificationModeView::Mute)).then_some("Muted")
 }

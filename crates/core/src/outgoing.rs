@@ -1,7 +1,5 @@
-//! Building the content of an outgoing message: markdown to HTML, mentions
-//! and the plain-text body.
-//!
-//! The message text is user content: nothing here logs it.
+//! Building the content of an outgoing message: markdown to HTML, mentions and
+//! the plain-text body. Never log the text: it is user content.
 
 use std::ops::Range;
 
@@ -14,33 +12,30 @@ use matrix_sdk::ruma::html::SanitizerConfig;
 
 use crate::api::{MentionRef, MessageKind, OutgoingMessage, TextFormat};
 
-/// Most start tags (`<` followed by a letter) a formatted body may hold. The
-/// sanitizer here and the receive mapper (`rich_text::from_html`) parse the
-/// body into a tree whose recursive `Drop` overflowed a 2 MiB debug stack at
-/// about 6,000 nested elements. A tree is never deeper than its element count,
-/// so counting tags in the generated HTML (not in the source: markdown nests
-/// with `>` and list markers alone) keeps both far from that. Above it the
-/// message is sent as plain text.
+/// Most start tags a formatted body may hold; above it the message is sent as
+/// plain text. The HTML tree's recursive `Drop` overflows a 2 MiB debug stack
+/// at about 6,000 nested elements, and a tree is never deeper than its element
+/// count. Counted in the generated HTML, because markdown nests with `>` and
+/// list markers alone.
 const MAX_TAGS: usize = 1500;
 
-/// Elements removed together with their content. The sanitizer's spec list
-/// would drop the others' tags and keep their text.
+/// Removed together with their content; the sanitizer alone would keep their
+/// text.
 const REMOVED_ELEMENTS: [&str; 3] = ["img", "script", "style"];
 
-/// Builds the event content for `message`:
-/// - each mention label is linked at its first free occurrence in the text;
-/// - the text goes through markdown, and the HTML is sanitized and bounded;
-/// - the `body` is the text as typed, and `m.mentions` lists the users whose
-///   label was found and survives in the formatted body.
+/// The `body` is the text as typed. In markdown, `m.mentions` lists only the
+/// users whose link survives in the formatted body: a label inside code, or in
+/// a body sent as plain text, shows no pill and notifies nobody.
+///
+/// The other formats follow Element's `/plain`, `/html`, `/spoiler` and
+/// `/rainbow`: no pills, but every picked mention goes to `m.mentions`, and
+/// `/spoiler` wraps the source unescaped.
 pub(crate) fn outgoing_content(
     message: &OutgoingMessage,
 ) -> RoomMessageEventContentWithoutRelation {
     let text = message.text.expose();
     match message.format {
         TextFormat::Markdown => {}
-        // As Element's `/plain` and `/html`: no markdown and no pills, but the
-        // picked mentions still go to `m.mentions` (element-web
-        // `utils/messages.ts` `attachMentions`).
         TextFormat::Plain => {
             let content = match message.kind {
                 MessageKind::Text => RoomMessageEventContentWithoutRelation::text_plain(text),
@@ -50,9 +45,6 @@ pub(crate) fn outgoing_content(
             return with_picked_mentions(content, &message.mentions);
         }
         TextFormat::Html | TextFormat::Spoiler | TextFormat::Rainbow => {
-            // Element: `/html` sends the source twice, `/spoiler` wraps it
-            // unescaped (`makeHtmlMessage(message, <span data-mx-spoiler>…)`),
-            // `/rainbow` colours each character (`textToHtmlRainbow`).
             let html = match message.format {
                 TextFormat::Spoiler => format!("<span data-mx-spoiler>{text}</span>"),
                 TextFormat::Rainbow => rainbow_html(text),
@@ -101,8 +93,6 @@ pub(crate) fn outgoing_content(
         }
         html = formatted.as_ref().map(|f| f.body.as_str());
     }
-    // Only a user whose link is in the body that is sent is notified: a label
-    // inside code, or in a body sent as plain text, shows no pill.
     let mentioned: Vec<OwnedUserId> = mentioned
         .into_iter()
         .filter(|user| html.is_some_and(|h| h.contains(&mention_href(user))))
@@ -114,15 +104,9 @@ pub(crate) fn outgoing_content(
     }
 }
 
-/// Makes the markdown-made formatted body safe: always, because markdown
-/// itself makes links (`javascript:`, `data:`) and images, not only raw HTML.
-///
-/// `matrix-sdk`'s markdown (pulldown-cmark) passes HTML events through
-/// unchanged. The Matrix-spec sanitizer allow-lists the tags and attributes
-/// (`href` schemes: http, https, ftp, mailto, magnet, matrix; `img` `src`:
-/// mxc), and `img`, `script` and `style` go with their content. Code spans
-/// are unaffected: markdown has already escaped their `<`. A body with more
-/// than [`MAX_TAGS`] start tags is dropped before it is parsed.
+/// Sanitizes a formatted body with the Matrix-spec allow-list, or drops it when
+/// it has more than [`MAX_TAGS`] start tags. Needed for markdown too: it passes
+/// raw HTML through and itself makes links (`javascript:`, `data:`) and images.
 fn sanitize_formatted(formatted: &mut Option<FormattedBody>) {
     let Some(f) = formatted else {
         return;
@@ -136,8 +120,8 @@ fn sanitize_formatted(formatted: &mut Option<FormattedBody>) {
     f.body = html.to_string();
 }
 
-/// Whether `html` has more than [`MAX_TAGS`] start-tag candidates (`<`
-/// followed by an ASCII letter). Over-counts, which is the safe side.
+/// Counts every `<` followed by an ASCII letter. Over-counts, which is the safe
+/// side.
 fn too_many_tags(html: &str) -> bool {
     html.as_bytes()
         .windows(2)
@@ -146,11 +130,10 @@ fn too_many_tags(html: &str) -> bool {
         .is_some()
 }
 
-/// Element's `textToHtmlRainbow` (element-web v1.12.30 `utils/colour.ts`):
-/// each character in a `data-mx-color` span, the hue turning once over the
-/// text at CIELAB lightness 75; spaces stay bare. Unlike Element, characters
-/// are HTML-escaped. The step uses the UTF-16 length, as JavaScript's
-/// `str.length` does.
+/// Element's `textToHtmlRainbow` (element-web `utils/colour.ts`): the hue turns
+/// once over the text at CIELAB lightness 75, and spaces stay bare. Unlike
+/// Element, characters are HTML-escaped. The step uses the UTF-16 length, as
+/// JavaScript's `str.length` does.
 pub(crate) fn rainbow_html(text: &str) -> String {
     let units = text.encode_utf16().count();
     if units == 0 {
@@ -184,10 +167,9 @@ pub(crate) fn rainbow_html(text: &str) -> String {
     html
 }
 
-/// The text cut into what Element's lodash `split(str, "")` keeps whole, as
-/// near as possible without a grapheme table: combining marks, variation
-/// selectors, emoji modifiers and tags stay with the character before them,
-/// and a zero-width joiner glues the next character on.
+/// Approximates lodash's `split(str, "")` without a grapheme table: combining
+/// marks, variation selectors, emoji modifiers and tags stay with the character
+/// before them, and a zero-width joiner glues the next character on.
 fn rainbow_chunks(text: &str) -> Vec<&str> {
     let joins_previous = |c: char| {
         matches!(c,
@@ -233,7 +215,6 @@ fn lab_to_rgb(l: f64, a: f64, b: f64) -> (u8, u8, u8) {
         } else {
             1.055 * v.powf(1.0 / 2.4) - 0.055
         };
-        // Clamped to 0..=1 first, so the cast cannot truncate.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let byte = (corrected.clamp(0.0, 1.0) * 255.0).round() as u8;
         byte
@@ -248,8 +229,7 @@ fn lab_to_rgb(l: f64, a: f64, b: f64) -> (u8, u8, u8) {
     (adjust_rgb(red), adjust_rgb(green), adjust_rgb(blue))
 }
 
-/// Adds `m.mentions` for every picked mention with a valid user ID (none:
-/// the content unchanged).
+/// Adds `m.mentions` for every picked mention with a valid user ID.
 fn with_picked_mentions(
     content: RoomMessageEventContentWithoutRelation,
     mentions: &[MentionRef],
@@ -265,7 +245,7 @@ fn with_picked_mentions(
     }
 }
 
-/// The `href` attribute (as serialized) of a mention link.
+/// As serialized in the sanitized body.
 fn mention_href(user: &OwnedUserId) -> String {
     let mut href = String::from(r#"href="https://matrix.to/#/"#);
     percent_encode(user.as_str(), &mut href);
@@ -273,10 +253,9 @@ fn mention_href(user: &OwnedUserId) -> String {
     href
 }
 
-/// HTML for a text that has no markdown but several lines: the escaped lines
-/// joined by `<br />`, as markdown renders a line break. (The markdown
-/// wrapper leaves such a text unformatted, so clients that read only the
-/// formatted body would otherwise lose the breaks.)
+/// For a text with several lines but no markdown: the markdown wrapper leaves
+/// it unformatted, so clients that read only the formatted body would lose the
+/// breaks.
 fn line_breaks_html(text: &str) -> String {
     let mut html = String::with_capacity(text.len() + 16);
     for (i, line) in text.lines().enumerate() {
@@ -296,10 +275,9 @@ fn line_breaks_html(text: &str) -> String {
     html
 }
 
-/// The markdown source with every found mention label replaced by a link to
-/// the user, and the mentioned users (once each, in text order).
+/// Links each mention label at its first occurrence that no earlier mention
+/// covers; also returns the mentioned users, once each, in text order.
 fn markdown_with_mentions(text: &str, mentions: &[MentionRef]) -> (String, Vec<OwnedUserId>) {
-    // Each label takes its first occurrence that no earlier mention covers.
     let mut found: Vec<(Range<usize>, &MentionRef, OwnedUserId)> = Vec::new();
     for mention in mentions {
         let Ok(user_id) = OwnedUserId::try_from(mention.user_id.as_str()) else {
@@ -341,8 +319,8 @@ fn markdown_with_mentions(text: &str, mentions: &[MentionRef]) -> (String, Vec<O
     (source, users)
 }
 
-/// Backslash-escapes every ASCII punctuation character (always valid in
-/// CommonMark), so the label is shown as typed.
+/// Escapes every ASCII punctuation character, which CommonMark always allows,
+/// so the label is shown as typed.
 fn escape_markdown(label: &str, out: &mut String) {
     for c in label.chars() {
         if c.is_ascii_punctuation() {
@@ -352,7 +330,7 @@ fn escape_markdown(label: &str, out: &mut String) {
     }
 }
 
-/// Percent-encodes everything but the RFC 3986 unreserved characters.
+/// Encodes everything but the RFC 3986 unreserved characters.
 fn percent_encode(s: &str, out: &mut String) {
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {

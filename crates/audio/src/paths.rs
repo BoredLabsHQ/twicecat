@@ -1,18 +1,14 @@
-//! Where models and runtimes are: in the user cache, where the fetch scripts
-//! (`scripts/fetch-*.sh`, `scripts/export-*.sh`) put them, or in the package
-//! that installed Twicecat, which carries the models and, on Linux, the
-//! "any GPU" pack (Phase 7 plan Q3, Q10). Both use the same layout under
-//! their root. Each location also has its own variable, which wins.
-//!
-//! The cache comes first, so a runtime the user fetched (CUDA) is used over
-//! the bundled CPU build.
+//! Where models and runtimes are: the user cache, where `scripts/fetch-*.sh`
+//! and `scripts/export-*.sh` put them, then the package that installed
+//! Twicecat, with the same layout. The cache comes first, so a runtime the user
+//! fetched (CUDA) is used over the bundled CPU build. Each location's own
+//! variable wins over both.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-/// The user cache: `$XDG_CACHE_HOME/twicecat`, else `~/.cache/twicecat`. On
-/// Windows, without `HOME` (it is set in Git Bash, where the scripts run),
-/// `%USERPROFILE%\.cache\twicecat`, the same folder.
+/// On Windows `HOME` is only set in Git Bash, where the scripts run;
+/// `USERPROFILE` is the same folder.
 pub(crate) fn cache_dir() -> Option<PathBuf> {
     cache_dir_from(
         std::env::var_os("XDG_CACHE_HOME"),
@@ -35,15 +31,9 @@ fn cache_dir_from(
         .map(|cache| cache.join("twicecat"))
 }
 
-/// The package's resource directory, from where the executable is: on Linux
-/// `<prefix>/bin/twicecat` gives `<prefix>/lib/twicecat` (a `.deb` or
-/// `.rpm` in `/usr`, the Flatpak in `/app`, the AppImage in `$APPDIR/usr`,
-/// the `.tar.zst` wherever it is unpacked). Not `<prefix>/share/twicecat`:
-/// with the `.tar.zst` unpacked into `~/.local`, that is the app's data
-/// directory, and the package would share it with the session store. On
-/// macOS `Contents/MacOS/` gives
-/// `Contents/Resources/`; on Windows, the executable's own folder. `None`
-/// for a development build, whose folder has no such directory.
+/// On Linux not `<prefix>/share/twicecat`: with the `.tar.zst` unpacked into
+/// `~/.local` that is the app's data directory. `None` when there is no such
+/// directory, as in a Linux or macOS development build.
 pub(crate) fn resource_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     resource_dir_from(&exe, std::env::consts::OS).filter(|dir| dir.is_dir())
@@ -58,14 +48,14 @@ fn resource_dir_from(exe: &Path, os: &str) -> Option<PathBuf> {
     }
 }
 
-/// The roots searched, in order: the user cache, then the package.
+/// In search order.
 pub(crate) fn roots() -> Vec<PathBuf> {
     cache_dir().into_iter().chain(resource_dir()).collect()
 }
 
-/// The path in `variable` when set; else `relative` under the first root
-/// where it exists; else under the cache, so that a caller that reports a
-/// missing file names where the scripts would put it.
+/// The path in `variable`, else `relative` under the first root that has it,
+/// else under the cache, so that a missing file is reported where the scripts
+/// would put it.
 pub(crate) fn from_env_or_cache(variable: &str, relative: &str) -> Option<PathBuf> {
     locate(std::env::var_os(variable), relative, &roots(), |path| {
         path.exists()

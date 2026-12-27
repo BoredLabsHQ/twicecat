@@ -1,7 +1,6 @@
 //! WebGPU with graph capture: the state stays in GPU buffers and each call
-//! replays the graph captured on the first one, the copies made with the
-//! providers' own data transfer. Runs only through `crate::onnx::webgpu`'s
-//! device guard (one thread at a time).
+//! replays the graph captured on the first one. Runs only through
+//! `crate::onnx::webgpu`'s device guard (one thread at a time).
 
 use std::ops::Range;
 use std::path::Path;
@@ -13,11 +12,10 @@ use ort::value::Tensor;
 use super::{LoopSpec, session_config, state_len};
 use crate::onnx::{Accelerator, open_session};
 
-/// A value's raw pointer, for [`copy_tensors`].
 type OrtValuePointer = dyn ort::AsPointer<Sys = ort::sys::OrtValue>;
 
-/// Copies each of `pairs` (source, target) with the providers' own data
-/// transfer (ONNX Runtime's `CopyTensors`), and returns when they are done.
+/// Copies each (source, target) with ONNX Runtime's `CopyTensors`; done when it
+/// returns.
 fn copy_tensors(pairs: &[(&OrtValuePointer, &OrtValuePointer)]) -> Result<(), String> {
     let env = crate::onnx::environment()?;
     let env_ptr = ort::AsPointer::ptr(env).cast_mut();
@@ -39,21 +37,20 @@ fn copy_tensors(pairs: &[(&OrtValuePointer, &OrtValuePointer)]) -> Result<(), St
     unsafe { ort::Error::result_from_status(status) }.map_err(|e| e.to_string())
 }
 
-/// WebGPU: the state stays in GPU buffers and each call replays the graph
-/// captured on the first one (`enableGraphCapture`): recording ~240 small
-/// dispatches cost about 6 µs of CPU each per call, 1.4 ms in all.
+/// Replaying avoids recording ~240 small dispatches per call, which cost 1.4 ms
+/// of CPU.
 pub(super) struct WebGpuLoop {
     binding: IoBinding,
     no_wait: RunOptions,
-    /// Host staging tensors: the input, the output, zeros for a reset, the
-    /// state for a reset of some rows.
+    /// Host staging tensors; the last two are for resets, of every row and of
+    /// some.
     host_input: Tensor<f32>,
     host_output: Tensor<f32>,
     zeros: Tensor<f32>,
     host_state: Tensor<f32>,
     rows: usize,
-    /// Device buffers: the input and the state; the binding owns the output
-    /// and the next state, which each run returns.
+    /// Device buffers; the binding owns the output and the next state, which
+    /// each run returns.
     input: Tensor<f32>,
     state: Tensor<f32>,
     /// The output's and the next state's names.
@@ -155,8 +152,8 @@ impl WebGpuLoop {
         Ok(())
     }
 
-    /// The providers' copies take whole tensors: resetting some rows reads
-    /// the state back, zeroes them and writes it again (rare: a new voice).
+    /// The providers' copies take whole tensors, so resetting some rows goes
+    /// through the host (rare: a new voice).
     pub(super) fn reset(&mut self, rows: Range<usize>) -> Result<(), String> {
         if rows.len() == self.rows {
             return copy_tensors(&[(&self.zeros, &self.state)]);

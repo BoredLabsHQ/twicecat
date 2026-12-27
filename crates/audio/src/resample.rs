@@ -1,6 +1,6 @@
 //! Rate conversion between a device's rate and the internal 48 kHz, on the
-//! processing thread (never in a device callback). A device that already runs
-//! at 48 kHz, the usual case with PipeWire, passes through untouched.
+//! processing thread. A device that already runs at 48 kHz passes through
+//! untouched.
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{
@@ -11,7 +11,7 @@ use rubato::{
 use crate::AudioError;
 use crate::frame::{FRAME_LEN, Frame, SAMPLE_RATE};
 
-/// Room for the ratio to be adjusted later (clock drift), relative.
+/// Room to adjust the ratio for clock drift, which nothing does yet.
 const MAX_RATIO_RELATIVE: f64 = 1.1;
 
 fn sinc(ratio: f64, fixed: FixedAsync) -> Result<Async<f32>, AudioError> {
@@ -22,7 +22,7 @@ fn sinc(ratio: f64, fixed: FixedAsync) -> Result<Async<f32>, AudioError> {
         .map_err(|_| AudioError::Resampler)
 }
 
-/// Device rate → 48 kHz frames (capture side).
+/// Device rate → 48 kHz.
 pub(crate) struct ToInternal {
     inner: Option<Async<f32>>,
 }
@@ -40,22 +40,21 @@ impl ToInternal {
         Ok(Self { inner })
     }
 
-    /// Device-rate samples the next [`process`](Self::process) needs.
+    /// What the next [`process`](Self::process) needs, at the device rate.
     pub(crate) fn input_frames_next(&self) -> usize {
         self.inner
             .as_ref()
             .map_or(FRAME_LEN, Resampler::input_frames_next)
     }
 
-    /// Most device-rate samples any call can need.
     pub(crate) fn input_frames_max(&self) -> usize {
         self.inner
             .as_ref()
             .map_or(FRAME_LEN, Resampler::input_frames_max)
     }
 
-    /// Converts exactly [`input_frames_next`](Self::input_frames_next)
-    /// samples into one frame.
+    /// `input` must hold exactly [`input_frames_next`](Self::input_frames_next)
+    /// samples.
     pub(crate) fn process(&mut self, input: &[f32], out: &mut Frame) -> Result<(), AudioError> {
         let Some(rs) = self.inner.as_mut() else {
             out.copy_from_slice(input);
@@ -71,7 +70,7 @@ impl ToInternal {
     }
 }
 
-/// 48 kHz frames → device rate (playback side).
+/// 48 kHz → device rate.
 pub(crate) struct FromInternal {
     inner: Option<Async<f32>>,
     out: Vec<f32>,
@@ -96,7 +95,6 @@ impl FromInternal {
         })
     }
 
-    /// Converts one frame; returns the device-rate samples.
     pub(crate) fn process(&mut self, frame: &Frame) -> Result<&[f32], AudioError> {
         let Some(rs) = self.inner.as_mut() else {
             self.out.copy_from_slice(frame);

@@ -1,29 +1,14 @@
-//! The call cues (call sounds plan, Task 2): short, quiet sounds for three
-//! moments of a call. They are made here, in code, so there is no sound
-//! file or licence to ship.
+//! The call cues, synthesised here so there is no sound file or licence to
+//! ship: a rising chime when this device joins, the same notes falling when the
+//! user leaves, a softer blip when someone else joins.
 //!
-//! - [`Cue::Joined`]: a rising two-note chime (E5, then A5) when this device
-//!   joins or starts a call.
-//! - [`Cue::Left`]: the same notes falling (A5, then E5) when the user leaves.
-//! - [`Cue::OtherJoined`]: one softer G5 blip when another person joins.
+//! The engine plays the join cue only after a successful join (not a repeat
+//! join or a reconnect) and the leave cue only for `Command::LeaveCall`.
 //!
-//! Where each one is played (exactly one call site per cue) is decided in the
-//! engine: the join cue in `join_call`'s success branch only (not on a repeat
-//! join, a reconnect or a failure), the leave cue only for `Command::LeaveCall`
-//! with a call (not on a failed call, a room switch, shutdown or logout).
-//!
-//! A cue is played by the call's voice engine, mixed into the call's
-//! playback: on the call's own output device, and part of the echo
-//! canceller's reference, whatever mute, push-to-talk or deafen say. Echo
-//! cancellation therefore removes a cue from the microphone like any remote
-//! voice. Two risks remain: with "Echo cancellation" off, speakers (not
-//! headphones) let the microphone pick the cue up and send it to the room;
-//! and with it on, a faint trace of the join cue can leak at the very start
-//! of a call, before the canceller has converged. The cues are short and
-//! quiet (about -24 dBFS at the default 60 %) to keep both small.
-//!
-//! Each note has a 5 ms attack, an exponential decay (time constant 50 ms)
-//! and a 15 ms fade to exact zero, so there is no click.
+//! Cues are mixed into the call's playback, so they are part of the echo
+//! canceller's reference. The microphone can still pick one up from speakers
+//! when echo cancellation is off, or faintly before it has converged; the cues
+//! are short and quiet (about -24 dBFS at the default 60 %) to keep that small.
 
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
@@ -32,19 +17,17 @@ use twicecat_audio::SAMPLE_RATE;
 
 use crate::api::CallSounds;
 
-/// One of the call cues.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Cue {
-    /// This device joined (or started) a call.
+    /// This device joined or started a call.
     Joined,
-    /// The user left the call.
+    /// The user left, as opposed to a call that ended or failed.
     Left,
-    /// Another person joined the call.
     OtherJoined,
 }
 
 impl Cue {
-    /// A name for logs (a cue logs nothing else).
+    /// For logs.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Joined => "joined",
@@ -54,12 +37,11 @@ impl Cue {
     }
 }
 
-/// E5, A5 and G5, Hz. All clear of the 1 kHz tone the call tests send.
+/// Hz. All clear of the 1 kHz tone the call tests send.
 const E5: f32 = 659.25;
 const A5: f32 = 880.0;
 const G5: f32 = 784.0;
 
-/// One note of a cue.
 const CHIME_NOTE_MS: u32 = 120;
 const BLIP_MS: u32 = 90;
 /// Peaks at 100 % volume: -20 dBFS for the chimes, -26 dBFS for the blip.
@@ -69,7 +51,6 @@ const ATTACK_MS: f32 = 5.0;
 const DECAY_TAU_MS: f32 = 50.0;
 const FADE_MS: u32 = 15;
 
-/// The three cues' samples, made once.
 struct Cues {
     joined: Vec<f32>,
     left: Vec<f32>,
@@ -80,7 +61,8 @@ fn samples_for_ms(ms: u32) -> usize {
     (SAMPLE_RATE as usize * ms as usize) / 1000
 }
 
-/// One note: `hz` for `ms`, peaking at `peak`.
+/// A note with an exponential decay and a fade to exactly zero at the last
+/// sample, so there is no click.
 fn note(hz: f32, ms: u32, peak: f32) -> Vec<f32> {
     let rate = SAMPLE_RATE as f32;
     let len = samples_for_ms(ms);
@@ -92,7 +74,6 @@ fn note(hz: f32, ms: u32, peak: f32) -> Vec<f32> {
             let t = i as f32;
             let rise = (t / attack).min(1.0);
             let decay = (-(t - attack).max(0.0) / tau).exp();
-            // Reaches exactly 0 at the last sample.
             let left = (len - 1 - i) as f32;
             let fall = (left / fade as f32).min(1.0);
             peak * rise * decay * fall * (TAU * hz * t / rate).sin()
@@ -115,8 +96,7 @@ fn cues() -> &'static Cues {
     })
 }
 
-/// The cue's samples at 100 % volume, 48 kHz mono, made on first use. The
-/// same slice is returned every time: the audio thread only reads it.
+/// The cue at 100 % volume, 48 kHz mono, made on first use.
 pub(crate) fn samples(cue: Cue) -> &'static [f32] {
     let cues = cues();
     match cue {
@@ -126,8 +106,7 @@ pub(crate) fn samples(cue: Cue) -> &'static [f32] {
     }
 }
 
-/// The volume to play `cue` at, or `None` when the settings say it stays
-/// silent.
+/// `None` when the settings say the cue stays silent.
 pub(crate) fn volume(sounds: &CallSounds, cue: Cue) -> Option<u16> {
     let wanted = sounds.enabled
         && match cue {
@@ -138,9 +117,7 @@ pub(crate) fn volume(sounds: &CallSounds, cue: Cue) -> Option<u16> {
     wanted.then_some(sounds.volume_percent)
 }
 
-/// The volume to queue `cue` at: [`volume`], and 0 % is silent too. The
-/// engine path reads `Engine::audio_settings` and the call path reads the
-/// watch fed from it, so both see the same settings.
+/// [`volume`], with 0 % counted as silent too.
 pub(crate) fn playable_volume(sounds: &CallSounds, cue: Cue) -> Option<u16> {
     volume(sounds, cue).filter(|v| *v > 0)
 }

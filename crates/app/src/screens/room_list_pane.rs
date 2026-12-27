@@ -1,14 +1,9 @@
-//! The room list pane: filter chips, search and the windowed list of rows (plan Q12).
+//! The room list pane: the header row and the windowed list, expanded or as a
+//! rail ([`RoomListChoice`]).
 //!
-//! Only the rows near the viewport are built, between two spacers that keep
-//! the scrollable's content `len * row height` tall (the row height is the
-//! density's, or the rail's fixed 56 px). Names and previews come from other
-//! people, so they pass through [`crate::text_safety`] first (see
-//! [`row_name`] and [`preview_line`]).
-//!
-//! The pane is either expanded or collapsed to a rail
-//! ([`RoomListChoice`]). The column is always `[actions, chips, search, list,
-//! call bar]` in both, so the list keeps its place when Ctrl+B switches.
+//! Only the rows near the viewport are built, between two spacers that keep the
+//! content's height. Names and previews come from other people, so they pass
+//! through [`crate::text_safety`] first.
 
 use chrono::{Local, TimeZone};
 use iced::widget::text::Wrapping;
@@ -50,20 +45,17 @@ use crate::ui::icons::{self, Icon};
 use crate::ui::kit;
 use crate::ui::tokens::{self, Density};
 
-/// Width of the collapsed room list, in logical pixels.
 pub const RAIL_WIDTH: f32 = 72.0;
 
-/// The id of the list's scrollable, so a change of row height can move it.
+/// A change of row height moves the list by this id.
 pub const LIST_SCROLL_ID: &str = "room-list";
 
-/// Room kept free at the right of the list for its scrollbar, so the bar
-/// never covers a count or the end of a preview (the bar is 10 px wide).
+/// Kept free at the right of the list, so the 10 px scrollbar never covers a
+/// count or the end of a preview.
 pub const SCROLLBAR_GUTTER: f32 = 12.0;
 
-/// Width of the accent bar at the left of the selected row.
 const ACCENT_BAR: f32 = 3.0;
 
-/// The width of the pane: 300 px expanded, 72 px as the rail.
 pub const fn pane_width(list: RoomListChoice) -> f32 {
     match list {
         RoomListChoice::Expanded => main_view::LIST_PANE_WIDTH,
@@ -71,28 +63,21 @@ pub const fn pane_width(list: RoomListChoice) -> f32 {
     }
 }
 
-/// Whether a row has a second line with the preview: Compact rows are one
-/// line.
+/// Compact rows are one line.
 pub const fn shows_preview(density: Density) -> bool {
     matches!(density, Density::Comfortable)
 }
 
-/// An entry of the "+" card of the room list header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AddAction {
-    /// **New room**.
     NewRoom,
-    /// **Direct message**.
     DirectMessage,
-    /// **Join a room**.
     Join,
 }
 
 impl AddAction {
-    /// The card's entries, in order.
     pub const ALL: [Self; 3] = [Self::NewRoom, Self::DirectMessage, Self::Join];
 
-    /// The message the entry sends: what the three old buttons sent.
     pub fn message(self) -> Message {
         Message::Rooms(match self {
             Self::NewRoom => RoomsMessage::OpenCreate,
@@ -112,9 +97,7 @@ impl std::fmt::Display for AddAction {
     }
 }
 
-/// The "+" card: New room, Direct message and Join a room. It follows the
-/// Sort card: a [`kit::dialog`] with a close button. Every choice sends
-/// [`SidebarMenuMessage::Add`], which closes the card first.
+/// Every choice sends [`SidebarMenuMessage::Add`], which closes the card first.
 pub fn add_card(window_height: f32) -> Element<'static, Message> {
     let close = || Message::SidebarMenu(SidebarMenuMessage::Close);
     let body = Column::with_children(AddAction::ALL.into_iter().map(|action| {
@@ -137,8 +120,7 @@ pub fn add_card(window_height: f32) -> Element<'static, Message> {
     )
 }
 
-/// The same three actions as icons in a column, for the rail. Each has a
-/// tooltip with its words.
+/// The choices of [`add_card`] as icons in a column, for the rail.
 fn rail_actions<'a>() -> Element<'a, Message> {
     let action = |icon: Icon, label: &'static str, message: RoomsMessage| {
         kit::tip(
@@ -162,7 +144,6 @@ fn rail_actions<'a>() -> Element<'a, Message> {
     .into()
 }
 
-/// The filter chips, left to right (plan Q11).
 pub const TABS: [RoomListTab; 9] = [
     RoomListTab::All,
     RoomListTab::Unreads,
@@ -175,12 +156,9 @@ pub const TABS: [RoomListTab; 9] = [
     RoomListTab::Spaces,
 ];
 
-/// Side of the round avatar left of each row.
 pub const AVATAR_SLOT: f32 = 40.0;
-/// Side of the round avatar of a Compact row.
 pub const COMPACT_AVATAR_SLOT: f32 = 28.0;
 
-/// The label of a tab.
 pub fn tab_label(tab: RoomListTab) -> &'static str {
     match tab {
         RoomListTab::All => "All",
@@ -210,24 +188,21 @@ pub fn count_label(count: u64) -> String {
     }
 }
 
-/// The mark of an unencrypted room, in the list row. Its words ("Not
-/// encrypted") are the row's tooltip, never the glyph alone.
+/// Its words ("Not encrypted") are the row's tooltip, never the glyph alone.
 pub const UNENCRYPTED_MARK: &str = Icon::LockOpen.glyph();
 /// The word at the right of the Starred header: the stars are the user's own.
 pub const PERSONAL_LABEL: &str = "personal";
-/// The tag of a voice room (MSC3417 call room).
+/// The tag of an MSC3417 call room.
 pub const VOICE_TAG: &str = "Voice";
 
-/// The open lock of `room`, only when it is known to be unencrypted. An
-/// encrypted room is the normal case and draws nothing, and neither does a
-/// room whose encryption the SDK does not know yet: the app never claims a
-/// room is unencrypted without proof.
+/// Only for a room known to be unencrypted: encrypted is the normal case, and
+/// the app never claims a room is unencrypted without proof.
 pub fn unencrypted_mark(room: &RoomSummary) -> Option<&'static str> {
     (room.encryption == RoomEncryption::NotEncrypted).then_some(UNENCRYPTED_MARK)
 }
 
-/// The time shown on a row: the clock for a message of today, else the day
-/// ("Yesterday", a weekday, `2 October`).
+/// The clock for a message of today, else the day ("Yesterday", a weekday, `2
+/// October`).
 pub fn row_time<Tz: TimeZone>(timestamp_ms: u64, now_ms: u64, tz: &Tz) -> String {
     let day = day_label(timestamp_ms, now_ms, tz);
     if day == "Today" {
@@ -237,8 +212,7 @@ pub fn row_time<Tz: TimeZone>(timestamp_ms: u64, now_ms: u64, tz: &Tz) -> String
     }
 }
 
-/// What the rail's tooltip says about a room: its name, then the words for
-/// the dots on its avatar (unread, mentions, call) and the muted mark.
+/// The room's name, then the words for the dots and marks on its avatar.
 pub fn rail_tip(
     name: &str,
     badge: Badge,
@@ -262,19 +236,16 @@ pub fn rail_tip(
     parts.join(", ")
 }
 
-/// A mark a rail row draws on its avatar besides the dots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RailMark {
-    /// An invitation to join.
     Invite,
-    /// A voice room (MSC3417 call room).
+    /// An MSC3417 call room.
     Voice,
-    /// A room known to be unencrypted.
+    /// Only for a room known to be unencrypted.
     NotEncrypted,
 }
 
 impl RailMark {
-    /// The words of the mark, for the row's tooltip.
     pub const fn words(self) -> &'static str {
         match self {
             Self::Invite => "invite",
@@ -283,7 +254,6 @@ impl RailMark {
         }
     }
 
-    /// The icon drawn on the avatar.
     pub const fn icon(self) -> Icon {
         match self {
             Self::Invite => Icon::Plus,
@@ -293,7 +263,6 @@ impl RailMark {
     }
 }
 
-/// The marks of a rail row, Invite first.
 pub fn rail_marks(room: &RoomSummary) -> Vec<RailMark> {
     let mut marks = Vec::new();
     if room.is_invite {
@@ -308,8 +277,8 @@ pub fn rail_marks(room: &RoomSummary) -> Vec<RailMark> {
     marks
 }
 
-/// The words of the call pill: the number of devices in the call, or what
-/// the call is when nobody is counted.
+/// The number of devices in the call, or what the call is when nobody is
+/// counted.
 fn call_label(call: CallPill) -> String {
     if call.count > 0 {
         call.count.to_string()
@@ -320,9 +289,8 @@ fn call_label(call: CallPill) -> String {
     }
 }
 
-/// What an empty list adds to its title: one line per chip. With a search
-/// (`label` is "No match") it asks for another one. The Mentions hint does not
-/// say that rooms marked unread are left out: the SDK lists them there too.
+/// What an empty list adds to its title. The Mentions hint does not say that
+/// rooms marked unread are left out: the SDK lists them there too.
 pub fn empty_hint(tab: RoomListTab, label: &str) -> &'static str {
     if label == "No match" {
         return "Try another search";
@@ -339,12 +307,10 @@ pub fn empty_hint(tab: RoomListTab, label: &str) -> &'static str {
     }
 }
 
-/// A filter as an entry of the header's drop-down.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TabChoice(pub RoomListTab);
 
 impl TabChoice {
-    /// Every filter, in [`TABS`] order.
     pub const ALL: [Self; 9] = [
         Self(TABS[0]),
         Self(TABS[1]),
@@ -357,7 +323,6 @@ impl TabChoice {
         Self(TABS[8]),
     ];
 
-    /// What choosing the entry sends: what clicking its chip did.
     pub const fn message(self) -> Message {
         Message::TabChosen(self.0)
     }
@@ -369,8 +334,8 @@ impl std::fmt::Display for TabChoice {
     }
 }
 
-/// The filter as a drop-down, a single choice. It goes through
-/// [`kit::menu`], so Ctrl + wheel (the zoom gesture) cannot change it.
+/// Goes through [`kit::menu`], so Ctrl + wheel (the zoom gesture) cannot change
+/// the filter.
 fn filter_menu<'a>(active: RoomListTab) -> Element<'a, Message> {
     kit::menu(
         pick_list(TabChoice::ALL, Some(TabChoice(active)), TabChoice::message)
@@ -380,14 +345,11 @@ fn filter_menu<'a>(active: RoomListTab) -> Element<'a, Message> {
     )
 }
 
-/// The words under the Sort card's choices: which rooms the sort leaves
-/// alone.
+/// Which rooms the sort leaves alone.
 pub const SORT_NOTE: &str = "Starred rooms and the sections you made keep your own order.";
 
-/// The Sort card (plan L2): the order of the rooms, and "Unreads first". The
-/// list is a `pick_list` inside [`kit::menu`], so Ctrl + wheel (the zoom
-/// gesture) cannot change the sort. Every choice is kept at once; the card
-/// stays open for the next one.
+/// The order of the rooms, and "Unreads first". Every choice is kept at once;
+/// the card stays open for the next one.
 pub fn sort_card(app: &App, window_height: f32) -> Element<'_, Message> {
     let close = || Message::SidebarMenu(SidebarMenuMessage::Close);
     let body = column![
@@ -425,9 +387,8 @@ pub fn sort_card(app: &App, window_height: f32) -> Element<'_, Message> {
     )
 }
 
-/// The header row of the expanded list: the filter drop-down, the search
-/// field with a clear button once there is text (a space while empty, so the
-/// field keeps its place and its focus), **Sort**, and the "+" button.
+/// The header row of the expanded list. The clear button is a space while the
+/// field is empty, so the field keeps its place and its focus.
 fn header_row(app: &App) -> Element<'_, Message> {
     let clear: Element<'_, Message> = if app.search_input.is_empty() {
         space().width(0).into()
@@ -460,7 +421,6 @@ fn header_row(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// **Sort**, which opens the Sort card.
 fn sort_button<'a>() -> Element<'a, Message> {
     button(text("Sort").size(tokens::CAPTION).wrapping(Wrapping::None))
         .on_press(Message::SidebarMenu(SidebarMenuMessage::OpenSort))
@@ -469,7 +429,7 @@ fn sort_button<'a>() -> Element<'a, Message> {
         .into()
 }
 
-/// The rail's search: a button that expands the list, where the field is.
+/// The rail has no field: the button expands the list.
 fn rail_search<'a>() -> Element<'a, Message> {
     container(kit::tip(
         button(icons::icon(Icon::Search))
@@ -484,11 +444,10 @@ fn rail_search<'a>() -> Element<'a, Message> {
     .into()
 }
 
-/// What an empty list says.
 fn empty_view(app: &App, rail: bool) -> Element<'_, Message> {
     let label = empty_label(app.query.tab, &app.query.search);
     if rail {
-        // 56 px wide: the title in small type, no hint.
+        // The rail has only 56 px: the title in small type, no hint.
         return container(
             text(label)
                 .size(tokens::CAPTION)
@@ -502,7 +461,7 @@ fn empty_view(app: &App, rail: bool) -> Element<'_, Message> {
     kit::empty_state(label, empty_hint(app.query.tab, label))
 }
 
-/// The pane: the header row, then the list or an empty-state line.
+/// The header row, then the list or an empty-state line.
 pub fn view(app: &App) -> Element<'_, Message> {
     let rail = app.pane_layout().list == RoomListChoice::Rail;
     let density = app.density();
@@ -511,8 +470,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     } else {
         windowed_list(app)
     };
-    // The chips slot is an empty space in both modes; the expanded list's
-    // header row is in the first slot and its search slot is empty.
+    // The second slot is always empty; the expanded list's search field is in
+    // the header row.
     let (actions, search, dock) = if rail {
         (rail_actions(), rail_search(), call::rail_dock(app))
     } else {
@@ -521,7 +480,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let chips_slot: Element<'_, Message> = space().height(0).into();
     // The call bar is last, so the list keeps its place when a call starts.
     // `from_vec` keeps the empty slots (`push` drops a zero-sized child), so
-    // the five slots stay put between the expanded list and the rail.
+    // the list keeps its place in the rail too.
     let slots = Column::from_vec(vec![actions, chips_slot, search, list, dock])
         .spacing(density.gap())
         .width(Fill)
@@ -533,15 +492,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// What a row needs besides its room.
 struct RowEnv<'a> {
     avatars: &'a Avatars,
     density: Density,
-    /// The clock, for the time of the last message.
     now_ms: u64,
 }
 
-/// The scrollable with only the rows near the viewport built.
 fn windowed_list(app: &App) -> Element<'_, Message> {
     if let Some(lines) = app.section_lines() {
         return sectioned_list(app, &lines);
@@ -562,7 +518,7 @@ fn windowed_list(app: &App) -> Element<'_, Message> {
         density: app.density(),
         now_ms: u64::try_from(Local::now().timestamp_millis()).unwrap_or(0),
     };
-    // The rows as shown: in the sort's order.
+    // In the sort's order.
     let order = app.flat_order();
     let rows = range.map(|at| &app.rooms[order.as_ref().map_or(at, |order| order[at])]);
     let rows = rows.map(|room| {
@@ -578,11 +534,9 @@ fn windowed_list(app: &App) -> Element<'_, Message> {
     scroller(top, rows, bottom, None)
 }
 
-/// A row of the flat list with its options: a right-click opens the room's
-/// card (the tags). The area asks for nothing else, so the row's button keeps
-/// the left press and the scrollable keeps the wheel: iced's `mouse_area`
-/// updates its content first and only looks at the right button, and a button
-/// takes only the left one.
+/// A row of the flat list whose right-click opens the room's card. The area
+/// takes nothing else: the row's button keeps the left press and the scrollable
+/// keeps the wheel.
 fn flat_room_row<'a>(row_view: Element<'a, Message>, room: &RoomSummary) -> Element<'a, Message> {
     mouse_area(row_view)
         .on_right_press(Message::SidebarMenu(SidebarMenuMessage::OpenFlatRoom(
@@ -592,7 +546,7 @@ fn flat_room_row<'a>(row_view: Element<'a, Message>, room: &RoomSummary) -> Elem
 }
 
 /// The scrollable of both lists: `rows` between two spacers that keep its
-/// content as tall as the whole list, with room for the scrollbar.
+/// content as tall as the whole list.
 fn scroller<'a>(
     top: f32,
     rows: impl IntoIterator<Item = Element<'a, Message>>,
@@ -617,19 +571,15 @@ fn scroller<'a>(
         .into()
 }
 
-/// How tall the free space under the last line of the sectioned list is: the
-/// rest of the viewport when the lines are shorter than it, and at least one
-/// row, so there is always some to right-click.
+/// The free space under the sectioned list: the rest of the viewport, and at
+/// least one row, so there is always some to right-click.
 pub fn filler_height(content: f32, viewport: f32, row: f32) -> f32 {
     (viewport - content).max(row)
 }
 
-/// The free space under the sectioned list: a right-click on it asks for the
-/// card with "New section". It is below the spacer, so it never stands for a
-/// line; it takes no left press and is no drop target, and a wheel turn is not
-/// taken by it. A row, a header and their buttons are inside their own areas,
-/// which take the right-click first (iced's `mouse_area` lets its content
-/// capture before it acts).
+/// A right-click on the free space opens the card with "New section". It takes
+/// no left press, no wheel turn and no drop. Rows and headers are inside their
+/// own areas, which take the right-click first.
 fn list_filler<'a>(content: f32, viewport: f32, row: f32) -> Element<'a, Message> {
     mouse_area(
         space()
@@ -640,9 +590,8 @@ fn list_filler<'a>(content: f32, viewport: f32, row: f32) -> Element<'a, Message
     .into()
 }
 
-/// The sectioned list (a space is selected): headers, rooms and hints, each
-/// at its own height, with only the lines near the viewport built. A channel
-/// is drawn by [`channel_row`]; a DM keeps today's row.
+/// The list of a selected space: headers, rooms and hints, each at its own
+/// height, with only the lines near the viewport built.
 fn sectioned_list<'a>(app: &'a App, lines: &[Line<'a>]) -> Element<'a, Message> {
     let density = app.density();
     let offsets = line_offsets(lines, density);
@@ -669,8 +618,8 @@ fn sectioned_list<'a>(app: &'a App, lines: &[Line<'a>]) -> Element<'a, Message> 
                 hovered: cue.hovered,
                 dragged: cue.dragged,
             };
-            // A DM keeps its avatar and today's row; any other room is a
-            // channel of its category (plan C2).
+            // A DM keeps the flat list's row; any other room is a channel of
+            // its category.
             let row_view = if room.is_dm {
                 room_row_in(room, &env, selected, mode, call, pointer)
             } else {
@@ -689,8 +638,8 @@ fn sectioned_list<'a>(app: &'a App, lines: &[Line<'a>]) -> Element<'a, Message> 
                 .padding([0.0, tokens::S])
                 .center_y(Length::Fixed(height))
                 .style(move |t: &iced::Theme| mark_style(t, cue.mark, false));
-            // A drop target only: a press on the hint does nothing, and the
-            // section's own header is what clicks and drags.
+            // A drop target only: the section's own header is what clicks and
+            // drags.
             let mut area = mouse_area(hint)
                 .on_enter(Message::Spaces(SpacesMessage::ListEnter(target.clone())))
                 .on_exit(Message::Spaces(SpacesMessage::ListExit(target.clone())));
@@ -714,16 +663,14 @@ fn sectioned_list<'a>(app: &'a App, lines: &[Line<'a>]) -> Element<'a, Message> 
     scroller(top, rows, bottom, Some(filler))
 }
 
-/// Thickness of the line that shows where a drop would put the dragged item.
 const DROP_LINE: f32 = 3.0;
 
-/// Width of the ring around a header that takes a drop, or refuses it.
+/// The ring around a header that takes a drop, or refuses it.
 const MARK_RING: f32 = 2.0;
 
 /// What dragging shows on one row or header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
-    /// Nothing.
     None,
     /// A line above: a drop would put the item before this one.
     Before,
@@ -731,30 +678,26 @@ enum Mark {
     After,
     /// A ring: a drop would put the item into this section.
     Into,
-    /// A red ring and the words "Not allowed": the item may not go here.
+    /// The item may not go here.
     Refused,
 }
 
-/// What dragging shows on and does to one row or header.
+/// What the pointer and a drag do to one row or header.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ListCue {
     /// Where a drop here would land, while a drag runs.
     mark: Mark,
-    /// The cursor: `Grab` for what can be dragged, `Grabbing` during a drag,
-    /// `NotAllowed` over a refused place.
+    /// `Grab` for what can be dragged, `Grabbing` during a drag, `NotAllowed`
+    /// over a refused place.
     cursor: mouse::Interaction,
-    /// A drag runs: the area reports the pointer's place in it.
     dragging: bool,
-    /// The pointer is over it, and no drag runs.
     hovered: bool,
-    /// It is the one being dragged.
     dragged: bool,
-    /// The button is down on it and no drag has started: the area reports
-    /// where the pointer is in it once, for the ghost's grab offset.
+    /// The button is down and no drag has started: the area reports the
+    /// pointer's place in it once, for the ghost's grab offset.
     pressed: bool,
 }
 
-/// The cue of the row or header `key`.
 fn list_cue(app: &App, key: &ListKey) -> ListCue {
     let dragging = app.list_drag.is_dragging();
     let may_drag = matches!(
@@ -791,9 +734,8 @@ fn list_cue(app: &App, key: &ListKey) -> ListCue {
     }
 }
 
-/// The look of a row or header under the pointer or a drag. The colours are
-/// the theme's: the selection, the hover and the focus ring of a target, the
-/// danger colour of a refused place.
+/// The colours are the theme's: the selection, the hover, the focus ring of a
+/// target and the danger colour of a refused place.
 fn mark_style(t: &iced::Theme, mark: Mark, hovered: bool) -> container::Style {
     let sem = theme::semantic(t);
     match mark {
@@ -819,22 +761,15 @@ fn mark_style(t: &iced::Theme, mark: Mark, hovered: bool) -> container::Style {
     }
 }
 
-/// What `with_mark` lays over a line for a mark.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Overlay {
-    /// Nothing.
     Nothing,
-    /// The line over the top edge.
     LineAbove,
-    /// The line over the bottom edge.
     LineBelow,
-    /// The ring of a target around the whole line.
     Ring,
-    /// The red ring and the words of a refusal around the whole line.
     RefusedRing,
 }
 
-/// The overlay of `mark`.
 fn overlay_of(mark: Mark) -> Overlay {
     match mark {
         Mark::None => Overlay::Nothing,
@@ -845,10 +780,8 @@ fn overlay_of(mark: Mark) -> Overlay {
     }
 }
 
-/// The mark a header hands to `list_area`: the line of a before or after
-/// (nothing else draws it), and nothing for a ring or a refusal, which the
-/// header draws itself (`mark_style` and its "Not allowed" words), so there
-/// is no second ring over it.
+/// The mark a header hands to `list_area`: only the line of a before or after.
+/// A header draws its own ring and refusal, so there is no second ring over it.
 fn header_mark(mark: Mark) -> Mark {
     match mark {
         Mark::Before | Mark::After => mark,
@@ -856,9 +789,8 @@ fn header_mark(mark: Mark) -> Mark {
     }
 }
 
-/// `content`, `height` tall, with the line of a before or after mark over its
-/// top or bottom edge. Always a stack, so the widget tree keeps its shape
-/// when a mark comes and goes.
+/// `content` with the overlay of `mark`. Always a stack, so the widget tree
+/// keeps its shape when a mark comes and goes.
 fn with_mark<'a>(content: Element<'a, Message>, mark: Mark, height: f32) -> Element<'a, Message> {
     let line = |top: bool| -> Element<'a, Message> {
         let bar = container(space().width(Fill).height(DROP_LINE)).style(|t: &iced::Theme| {
@@ -882,8 +814,8 @@ fn with_mark<'a>(content: Element<'a, Message>, mark: Mark, height: f32) -> Elem
             layer.align_bottom(Length::Fixed(height)).into()
         }
     };
-    // A ring over the whole row: a row of a section that is not the user's
-    // own is a target like its header (it takes the room into the section).
+    // A row of a section that is not the user's own is a target like its
+    // header: it takes the room into the section.
     let ring = |refused: bool| -> Element<'a, Message> {
         let outline = container(space().width(Fill).height(Fill))
             .width(Fill)
@@ -927,10 +859,8 @@ fn with_mark<'a>(content: Element<'a, Message>, mark: Mark, height: f32) -> Elem
     layers.into()
 }
 
-/// The area that makes a row or header a click and a drag: one press that is
-/// a click if the pointer stays and a drag if it goes (`drag.rs`), a
-/// right-click for the options card, and while a drag runs the pointer's
-/// place in it.
+/// The area that makes a row or header a click and a drag: a press is a click
+/// if the pointer stays and a drag if it goes (see `drag.rs`).
 fn list_area<'a>(
     content: Element<'a, Message>,
     key: ListKey,
@@ -959,9 +889,8 @@ fn list_area<'a>(
     area.into()
 }
 
-/// A room row of the sectioned list with its options: a right-click opens the
-/// room's card, and the selected row also has the "⋯" button at its right. A
-/// click opens the room and a drag moves it (see [`list_area`]).
+/// A room row of the sectioned list. The selected row also has a "⋯" button,
+/// which opens the room's card like a right-click.
 fn sectioned_room_row<'a>(
     row_view: Element<'a, Message>,
     room: &RoomSummary,
@@ -989,10 +918,7 @@ fn sectioned_room_row<'a>(
     )
 }
 
-/// The header of a section: a chevron, the name, "personal" on Starred, the
-/// rolled-up badge while it is collapsed, and the "⋯" button. A click on
-/// the name collapses or expands it; a right-click or the button opens the
-/// section's card.
+/// The header of a section, with the rolled-up badge while it is collapsed.
 fn section_header<'a>(app: &App, header: &Header<'a>, density: Density) -> Element<'a, Message> {
     let key = ListKey::Header(header.key.clone());
     let cue = list_cue(app, &key);
@@ -1001,8 +927,7 @@ fn section_header<'a>(app: &App, header: &Header<'a>, density: Density) -> Eleme
     } else {
         Icon::SectionOpen
     };
-    // The name is in capitals and turns to the text colour under the pointer
-    // (plan C1); a drag over it counts as the pointer.
+    // A drag over the name counts as the pointer.
     let lit = cue.hovered || cue.dragged;
     let name_style = move |t: &iced::Theme| text::Style {
         color: Some(header_name_color(t, lit)),
@@ -1048,7 +973,6 @@ fn section_header<'a>(app: &App, header: &Header<'a>, density: Density) -> Eleme
     let height = line_height(&Line::Header(header.clone()), density);
     let open = Message::SidebarMenu(SidebarMenuMessage::OpenSection(header.key.clone()));
     let (mark, hovered) = (cue.mark, cue.hovered || cue.dragged);
-    // A click on the name collapses or expands it; a drag moves the section.
     // No button: it would swallow the press (see `list_area`).
     let toggle = container(content)
         .width(Fill)
@@ -1062,8 +986,7 @@ fn section_header<'a>(app: &App, header: &Header<'a>, density: Density) -> Eleme
     ]
     .align_y(iced::Center)
     .height(Length::Fixed(height));
-    // The header draws its own ring above: `list_area` adds no ring over it,
-    // only the line of a before or after mark.
+    // The header draws its own ring (see [`header_mark`]).
     let cue = ListCue {
         mark: header_mark(cue.mark),
         ..cue
@@ -1071,21 +994,17 @@ fn section_header<'a>(app: &App, header: &Header<'a>, density: Density) -> Eleme
     list_area(line.into(), key, cue, height, open)
 }
 
-/// Width of a person's picture under a voice room.
 pub const PERSON_AVATAR: f32 = 20.0;
 
-/// How far a person's line is moved in, so it sits under the room's name.
 const PERSON_INDENT: f32 = ACCENT_BAR + tokens::S + tokens::XL;
 
-/// The words of the "and N more" line.
 pub fn more_label(hidden: usize) -> String {
     format!("and {hidden} more")
 }
 
-/// A person in a voice room's call: a 20 px picture (ringed while they
-/// speak), the name and, when muted, the muted icon in the danger colour. A
-/// click opens the voice room. Speaking and muted are known only for the call
-/// this device is in, so the other rooms' people carry neither mark.
+/// A person in a voice room's call; a click opens the room. Speaking and muted
+/// are known only for the call this device is in, so the people of other rooms
+/// carry neither mark.
 fn person_line<'a>(app: &App, person: &Person<'a>, density: Density) -> Element<'a, Message> {
     let name = person.name.clone();
     let picture = kit::speaking_ring_sized(
@@ -1127,7 +1046,7 @@ fn more_line<'a>(more: &More<'a>, density: Density) -> Element<'a, Message> {
     person_button(content.into(), more.room, density)
 }
 
-/// A line under a voice room: indented, quiet, and a click selects the room.
+/// A line under a voice room; a click selects the room.
 fn person_button<'a>(
     content: Element<'a, Message>,
     room: &RoomId,
@@ -1152,11 +1071,10 @@ fn person_button<'a>(
         .into()
 }
 
-/// What a refused header says, besides its red ring.
 pub const NOT_ALLOWED: &str = "Not allowed";
 
-/// The 3 px bar at the left of a row: the accent colour while selected,
-/// clear otherwise, so the row keeps its shape.
+/// The accent colour while selected, clear otherwise, so the row keeps its
+/// shape.
 fn accent_bar<'a>(selected: bool) -> Element<'a, Message> {
     container(space().width(ACCENT_BAR).height(Fill))
         .style(move |t: &iced::Theme| container::Style {
@@ -1166,8 +1084,7 @@ fn accent_bar<'a>(selected: bool) -> Element<'a, Message> {
         .into()
 }
 
-/// The style of a row's button: quiet, with the selection colour while the
-/// room is open.
+/// Quiet, with the selection colour while the room is open.
 fn row_style(selected: bool) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
     move |t, status| {
         let base = kit::ghost_style(t, status);
@@ -1182,10 +1099,8 @@ fn row_style(selected: bool) -> impl Fn(&iced::Theme, button::Status) -> button:
     }
 }
 
-/// One fixed-height row: avatar, name, time, the lock, the preview (not in
-/// Compact), the Voice, Invite and Muted tags, the call pill and the count.
-/// `mode` is the room's notification mode as the app knows it; `call` the
-/// room's call, if any.
+/// A room row of the flat list. `mode` is the notification mode as the app
+/// knows it, which may be ahead of the core's.
 fn room_row<'a>(
     room: &'a RoomSummary,
     env: &RowEnv<'_>,
@@ -1199,14 +1114,11 @@ fn room_row<'a>(
 /// How a row takes the pointer.
 #[derive(Debug, Clone, Copy)]
 enum Pointer {
-    /// A button: a click opens the room. The flat list, where nothing drags.
     Button,
-    /// A plain box inside the sectioned list's `mouse_area`, which decides
-    /// between a click and a drag. A button would swallow the press.
+    /// A plain box inside the sectioned list's `mouse_area`, which tells a
+    /// click from a drag. A button would swallow the press.
     Area {
-        /// The pointer is over it.
         hovered: bool,
-        /// It is being dragged.
         dragged: bool,
     },
 }
@@ -1232,9 +1144,8 @@ fn room_row_in<'a>(
             COMPACT_AVATAR_SLOT
         },
     );
-    // Text that does not wrap is drawn past its box, so the box clips it:
-    // the end of a long name never lands under the lock, the time, the tags
-    // or the scrollbar.
+    // Text that does not wrap is drawn past its box, so the box clips it: the
+    // end of a long name never lands under what is right of it.
     let mut title = row![
         container(text(name).size(tokens::BODY).wrapping(Wrapping::None))
             .width(Fill)
@@ -1317,12 +1228,8 @@ fn room_row_in<'a>(
         .into()
 }
 
-/// The colour of a channel row's name (plan C2): the text colour when
-/// unread; the muted colour when read, pulled toward the background only as
-/// far as needed for it never to outshine the text colour on any background a
-/// row has (the muted colour of a theme with grey text is brighter than its
-/// text); and, in Mute mode, that colour dimmed further, as far as it keeps
-/// 3:1 on every background a row has.
+/// The text colour when unread, [`read_color`] when read, and that colour
+/// dimmed in Mute mode as far as it stays readable.
 pub(crate) fn channel_name_color(theme: &iced::Theme, emphasis: Emphasis) -> Color {
     match emphasis {
         Emphasis::Unread => theme.palette().text,
@@ -1331,8 +1238,7 @@ pub(crate) fn channel_name_color(theme: &iced::Theme, emphasis: Emphasis) -> Col
     }
 }
 
-/// The backgrounds a row's name can sit on: the list's, the hover and the
-/// selection.
+/// The backgrounds a row's name can sit on.
 fn row_grounds(theme: &iced::Theme) -> [Color; 3] {
     let sem = theme::semantic(theme);
     [theme.palette().background, sem.message_hover, sem.selection]
@@ -1348,8 +1254,9 @@ fn toward_background(theme: &iced::Theme, color: Color, t: f32) -> Color {
     )
 }
 
-/// The muted colour, mixed toward the background in 5 % steps until its
-/// contrast on every row background is no more than the text colour's.
+/// The muted colour, pulled toward the background until it does not outshine
+/// the text colour on any row background: some themes have a muted colour
+/// brighter than their text.
 fn read_color(theme: &iced::Theme) -> Color {
     let muted = theme::semantic(theme).muted;
     let text = theme.palette().text;
@@ -1364,15 +1271,13 @@ fn read_color(theme: &iced::Theme) -> Color {
         .unwrap_or(muted)
 }
 
-/// The words of a category header: the name in capitals, then cleaned and
-/// capped, so what is drawn is within the cap and the combining-mark limit
-/// whatever the capitals did to the length (plan C1).
+/// Capitals can lengthen a name, so it is cleaned and capped after they are
+/// applied.
 pub(crate) fn header_label(name: &str) -> String {
     row_name(&name.to_uppercase())
 }
 
-/// The colour of a category header's name: muted, the text colour under the
-/// pointer (plan C1).
+/// Muted, and the text colour under the pointer.
 pub(crate) fn header_name_color(theme: &iced::Theme, hovered: bool) -> Color {
     if hovered {
         theme.palette().text
@@ -1381,9 +1286,9 @@ pub(crate) fn header_name_color(theme: &iced::Theme, hovered: bool) -> Color {
     }
 }
 
-/// `color` mixed toward the list's background in 5 % steps up to 40 %, the
-/// furthest that still reads at [`DIM_CONTRAST`] on the list, the hover and
-/// the selection. `color` itself when no step does.
+/// `color` mixed toward the background in 5 % steps up to 40 %, the furthest
+/// that keeps [`DIM_CONTRAST`] on every row background. `color` itself when no
+/// step does.
 fn dimmed(theme: &iced::Theme, color: Color) -> Color {
     let grounds = row_grounds(theme);
     (1..=8u8)
@@ -1397,24 +1302,19 @@ fn dimmed(theme: &iced::Theme, color: Color) -> Color {
         .unwrap_or(color)
 }
 
-/// The least contrast a dimmed (muted-mode) name keeps: the 3:1 that a read
-/// name must reach, so the dimming never turns a name unreadable.
+/// The 3:1 that a read name must reach, so dimming never turns a name
+/// unreadable.
 const DIM_CONTRAST: f32 = 3.0;
 
-/// What a channel row shows at its right, besides the name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChannelMarks {
-    /// The badge: always [`badge_for`]'s.
     pub badge: Badge,
-    /// The room is an invite.
     pub invite: bool,
     /// "Muted", while the room is in Mute mode.
     pub muted: Option<&'static str>,
-    /// The open lock, when the room is known to be unencrypted.
     pub unencrypted: Option<&'static str>,
 }
 
-/// The marks of the channel row of `room`.
 pub(crate) fn channel_marks(
     room: &RoomSummary,
     mode: Option<RoomNotificationModeView>,
@@ -1427,12 +1327,11 @@ pub(crate) fn channel_marks(
     }
 }
 
-/// Width of the slot at a channel row's left edge: the unread pill, or the
-/// selection's accent bar.
+/// The slot at a channel row's left edge: the unread pill, or the selection's
+/// accent bar.
 const CHANNEL_EDGE: f32 = 4.0;
 
-/// The size of a channel row's avatar: the flat list's slot in each density,
-/// so a room looks the same in both lists.
+/// The flat list's sizes, so a room looks the same in both lists.
 pub const fn channel_avatar_size(density: Density) -> f32 {
     if shows_preview(density) {
         AVATAR_SLOT
@@ -1441,12 +1340,10 @@ pub const fn channel_avatar_size(density: Density) -> f32 {
     }
 }
 
-/// The side of the speaker badge on a voice room's avatar.
 const fn voice_badge_size(density: Density) -> f32 {
     if shows_preview(density) { 16.0 } else { 14.0 }
 }
 
-/// `color` at `alpha` of its own opacity.
 fn with_alpha(color: Color, alpha: f32) -> Color {
     Color {
         a: color.a * alpha,
@@ -1454,20 +1351,16 @@ fn with_alpha(color: Color, alpha: f32) -> Color {
     }
 }
 
-/// What the row behind a channel's avatar looks like: selected, under the
-/// pointer, or plain.
+/// What the row behind a channel's avatar looks like.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Lit {
-    /// The list's own background.
     Plain,
-    /// The pointer is over the row (or it is dragged).
     Hovered,
-    /// The room is open.
     Selected,
 }
 
-/// The fill of the speaker badge's circle: the colour of the row behind it
-/// (as [`row_box_style`] paints it), so the circle never shows as a disc.
+/// The colour of the row behind the badge (as [`row_box_style`] paints it), so
+/// the circle never shows as a disc.
 fn badge_fill(theme: &iced::Theme, lit: Lit) -> Color {
     let sem = theme::semantic(theme);
     match lit {
@@ -1477,11 +1370,9 @@ fn badge_fill(theme: &iced::Theme, lit: Lit) -> Color {
     }
 }
 
-/// A room's avatar (its image, or its first letter) and, for a voice room,
-/// the small speaker at its bottom right corner: a filled circle in the
-/// list's background colour behind the icon, so it reads on an image and on a
-/// letter alike. The badge sits inside the avatar's square, so the slot and
-/// the row height do not change.
+/// A room's avatar and, for a voice room, a small speaker on a filled circle,
+/// which reads on an image and on a letter alike. The badge is inside the
+/// avatar's square, so the row height does not change.
 fn channel_avatar<'a>(
     room: &RoomSummary,
     name: &str,
@@ -1519,9 +1410,8 @@ fn channel_avatar<'a>(
     stack![avatar, corner].width(size).height(size).into()
 }
 
-/// The 4 x 8 px pill at the list's left edge of an unread channel, or the
-/// 3 px accent bar of the selected one, in a slot that is always the same
-/// width so the row keeps its shape.
+/// The pill of an unread channel, or the accent bar of the selected one, in a
+/// slot of a fixed width so the row keeps its shape.
 fn channel_edge<'a>(selected: bool, emphasis: Emphasis) -> Element<'a, Message> {
     let slot = container(accent_bar(selected))
         .width(CHANNEL_EDGE)
@@ -1544,12 +1434,8 @@ fn channel_edge<'a>(selected: bool, emphasis: Emphasis) -> Element<'a, Message> 
     .into()
 }
 
-/// One row of a space's list: the room's avatar (its first letter without an
-/// image; a voice room has a small speaker at its corner), the name, and the
-/// marks. No preview and no time. An
-/// unread room's name is semibold in the text colour with the pill at the
-/// left edge, a read one's is muted, and a muted room's is dimmed. The row is
-/// as tall as [`room_row`], so the windowing is the same (plan C2).
+/// One row of a space's list: no preview and no time. It is as tall as
+/// [`room_row`], so the windowing is the same.
 fn channel_row<'a>(
     room: &'a RoomSummary,
     env: &RowEnv<'_>,
@@ -1617,17 +1503,13 @@ fn channel_row<'a>(
         .into()
 }
 
-/// How opaque the ghost tile of a dragged row or header is.
 pub const GHOST_ALPHA: f32 = 0.7;
 
-/// The width of a room's ghost tile: a row of the list, less the scrollbar's
-/// gutter.
+/// A row of the list, less the scrollbar's gutter.
 pub const GHOST_ROOM_WIDTH: f32 = main_view::LIST_PANE_WIDTH - SCROLLBAR_GUTTER;
 
-/// The width of a header's ghost tile.
 pub const GHOST_HEADER_WIDTH: f32 = 180.0;
 
-/// The size of the ghost tile of `item` in `density`: the row's own height.
 pub fn ghost_size(item: &GhostItem<'_>, density: Density) -> iced::Size {
     match item {
         GhostItem::Room(_) => iced::Size::new(GHOST_ROOM_WIDTH, row_height(density)),
@@ -1638,11 +1520,9 @@ pub fn ghost_size(item: &GhostItem<'_>, density: Density) -> iced::Size {
     }
 }
 
-/// The ghost tile of a dragged row or header: a copy at [`GHOST_ALPHA`] on
-/// the raised surface with the quiet border, so it reads in every theme. A
-/// room shows its avatar (with the speaker on a voice room) and its name; a
-/// header its name in capitals. It holds no widget that takes the pointer, so
-/// whatever is under it still gets every pointer event.
+/// A copy of the dragged row or header on the raised surface. It holds no
+/// widget that takes the pointer, so whatever is under it still gets every
+/// pointer event.
 pub fn ghost_tile<'a>(
     app: &'a App,
     item: &GhostItem<'a>,
@@ -1713,10 +1593,8 @@ pub fn ghost_tile<'a>(
         .into()
 }
 
-/// `base` with the ghost tile of the dragged row or header over it, or with
-/// nothing over it: always a stack of two, so the widget tree keeps its shape
-/// when the ghost comes and goes. The layer is the window, holds nothing that
-/// takes the pointer, and is below every card and dialog (those wrap this).
+/// `base` with the ghost tile over it: always a stack of two, so the widget
+/// tree keeps its shape. It is below every card and dialog (those wrap this).
 pub fn ghost_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
     let top: Element<'a, Message> = match app.ghost() {
         None => space().into(),
@@ -1724,7 +1602,8 @@ pub fn ghost_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, 
             let density = app.density();
             let tile = ghost_tile(app, &ghost.item, density);
             let size = ghost_size(&ghost.item, density);
-            // The grab is kept on the tile (a header's is narrower than its row).
+            // The grab is kept on the tile: a header's is narrower than its
+            // row.
             let grab = crate::drag::ghost_grab(ghost.grab, size);
             let at = crate::drag::ghost_position(ghost.pointer, grab, size, window);
             iced::widget::pin(tile).x(at.x).y(at.y).into()
@@ -1734,8 +1613,8 @@ pub fn ghost_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, 
     stack([base, top]).into()
 }
 
-/// A channel row on its own, for the layout tests: no pointer cue, no
-/// avatars loaded.
+/// A channel row on its own, for the layout tests: no pointer cue, no avatars
+/// loaded.
 pub fn channel_row_alone<'a>(
     room: &'a RoomSummary,
     density: Density,
@@ -1759,8 +1638,7 @@ pub fn channel_row_alone<'a>(
     channel_row(room, &env, selected, mode, None, cue)
 }
 
-/// The look of a row that is a box, not a button: the selection colour while
-/// the room is open, the hover colour under the pointer (as [`row_style`]).
+/// The look of a row that is a box, not a button (as [`row_style`]).
 fn row_box_style(selected: bool, hovered: bool) -> impl Fn(&iced::Theme) -> container::Style {
     move |t| {
         let sem = theme::semantic(t);
@@ -1780,8 +1658,8 @@ fn row_box_style(selected: bool, hovered: bool) -> impl Fn(&iced::Theme) -> cont
     }
 }
 
-/// One row of the rail: the avatar with an unread dot and, in a call, a
-/// speaker dot, and a tooltip with the room's name and what the dots say.
+/// One row of the rail: the avatar with its marks, and a tooltip that says
+/// them.
 fn rail_row<'a>(
     room: &'a RoomSummary,
     avatars: &Avatars,
@@ -1826,9 +1704,8 @@ fn rail_row<'a>(
     .into()
 }
 
-/// The unread dot on a rail avatar: the highlight colour for mentions, the
-/// badge colour for other unread messages, an outline for a muted room, and
-/// nothing when all is read.
+/// The highlight colour for mentions, the badge colour for other unread
+/// messages, an outline for a muted room, and nothing when all is read.
 fn unread_dot<'a>(badge: Badge, muted: bool) -> Element<'a, Message> {
     let size = 12.0;
     match badge {
@@ -1851,13 +1728,12 @@ fn unread_dot<'a>(badge: Badge, muted: bool) -> Element<'a, Message> {
     }
 }
 
-/// Side of a mark or call chip on a rail avatar. Two chips along the bottom
-/// left and the call chip at the bottom right must fit the 40 px avatar with
-/// room between them: 12 + 1 + 12 and 12 leave 3 px.
+/// Side of a mark or call chip on a rail avatar. Two at the bottom left and one
+/// at the bottom right must fit the 40 px avatar: 12 + 1 + 12 and 12 leave 3
+/// px.
 const CHIP: f32 = 12.0;
 
-/// The marks of a rail row on the avatar: Invite at the top left, the voice
-/// and open-lock marks along the bottom left.
+/// Invite at the top left, the voice and open-lock marks along the bottom left.
 fn rail_mark_layer<'a>(marks: &[RailMark]) -> Element<'a, Message> {
     let chip = |mark: RailMark| -> Element<'a, Message> {
         let invite = mark == RailMark::Invite;
@@ -1905,8 +1781,7 @@ fn rail_mark_layer<'a>(marks: &[RailMark]) -> Element<'a, Message> {
     .into()
 }
 
-/// The speaker dot on a rail avatar while the room has a call: the highlight
-/// colour while it rings, the badge colour otherwise.
+/// The highlight colour while the call rings, the badge colour otherwise.
 fn speaker_dot<'a>(call: Option<CallPill>) -> Element<'a, Message> {
     let Some(call) = call else {
         return space().width(0).into();
@@ -1937,10 +1812,9 @@ fn speaker_dot<'a>(call: Option<CallPill>) -> Element<'a, Message> {
     .into()
 }
 
-/// The room's avatar, `size` wide: the decoded image once it arrived,
-/// otherwise (and when it is unavailable) a round placeholder with the
-/// initials of the already sanitised `name`. `alpha` is its opacity (1.0, or
-/// the ghost's).
+/// The decoded image once it arrived, otherwise a placeholder with the initials
+/// of `name`, which must be sanitised already. `alpha` is the opacity, for the
+/// ghost.
 fn avatar_view_alpha<'a>(
     room: &RoomSummary,
     name: &str,
@@ -2007,8 +1881,7 @@ pub(crate) fn avatar_view<'a>(
     avatar_view_alpha(room, name, avatars, size, 1.0)
 }
 
-/// The call pill: the speaker and how many devices are in the room's call,
-/// in the highlight colour while the room rings. An empty space without a
+/// The speaker and how many devices are in the call. An empty space without a
 /// call, so a row keeps its widget types.
 pub(crate) fn call_pill<'a>(call: Option<CallPill>) -> Element<'a, Message> {
     match call {
@@ -2017,8 +1890,7 @@ pub(crate) fn call_pill<'a>(call: Option<CallPill>) -> Element<'a, Message> {
     }
 }
 
-/// The badge at the right of a row. A muted room's count is drawn as an
-/// outline in the muted text colour instead of a filled badge; mentions keep
+/// A muted room's count is an outline instead of a filled badge; mentions keep
 /// their highlight.
 pub(crate) fn badge_view<'a>(badge: Badge, muted: bool) -> Element<'a, Message> {
     match badge {
@@ -2039,14 +1911,11 @@ pub(crate) fn badge_view<'a>(badge: Badge, muted: bool) -> Element<'a, Message> 
 /// How a count badge is drawn when it is not the plain [`kit::count_badge`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tone {
-    /// Mentions.
     Highlight,
-    /// Unread notifications of a muted room.
     Muted,
 }
 
-/// A rounded badge with a count; the highlight colour for mentions, an
-/// outline for a muted room.
+/// A rounded badge with a count.
 fn pill<'a>(label: String, tone: Tone) -> Element<'a, Message> {
     container(text(label).size(tokens::CAPTION))
         .padding([1.0, 7.0])

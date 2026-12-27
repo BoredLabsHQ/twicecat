@@ -1,11 +1,9 @@
 //! The global-hotkey source: macOS, and X11 or Windows when the key cannot
-//! be watched (see `keys`). The key is grabbed: while it is bound, other
-//! applications do not receive it.
+//! be watched (see `keys`). It grabs the key: other applications do not
+//! receive it while it is bound.
 //!
-//! global-hotkey's own threading rules apply to whoever starts the service:
-//! on macOS the manager must be created on the main thread, and on Windows
-//! on a thread that runs a message loop (the app's event loop thread).
-//! Release is detected by polling every 50 ms on Windows and X11.
+//! Start it on the main thread on macOS, and on a thread that runs a message
+//! loop on Windows.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,7 +19,6 @@ use crate::{PttEvent, Shared, Source};
 /// How often the forwarding thread checks for a stop request.
 const POLL: Duration = Duration::from_millis(200);
 
-/// A registered hotkey and the thread forwarding its events.
 pub(crate) struct Hotkeys {
     manager: GlobalHotKeyManager,
     hotkey: HotKey,
@@ -30,7 +27,6 @@ pub(crate) struct Hotkeys {
 }
 
 impl Hotkeys {
-    /// Registers `key`; reports `Ready` or `Unavailable`.
     pub(crate) fn start(key: KeyBinding, shared: Arc<Shared>) -> Option<Self> {
         let hotkey = key.hotkey();
         let registered = GlobalHotKeyManager::new().and_then(|manager| {

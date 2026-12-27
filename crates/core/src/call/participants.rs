@@ -1,8 +1,6 @@
-//! Who is in the call: the active memberships in the room state, reported
-//! as `CallParticipants` with what the media layer knows of each (speaking,
-//! muted, cleaned), and handed to the SFU manager (who publishes where), the
-//! key distribution (whom to send our key) and the video tracks (whose are
-//! shown).
+//! Who is in the call: the active memberships in the room state, reported as
+//! `CallParticipants` and handed to the SFU manager, the key distribution and
+//! the video tracks.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -26,11 +24,10 @@ use crate::api::{
 };
 use crate::call_sounds::Cue;
 
-/// How often participants are re-read even without a state change, so that
+/// Participants are re-read this often even without a state change, so that
 /// expired memberships disappear.
 const PARTICIPANT_RECHECK: Duration = Duration::from_secs(5);
 
-/// Every membership in the room's state, active or not.
 async fn read_memberships(room: &Room) -> Vec<Membership> {
     let Ok(events) = room
         .get_state_events(StateEventType::from(CALL_MEMBER_EVENT))
@@ -53,7 +50,7 @@ async fn read_memberships(room: &Room) -> Vec<Membership> {
         .collect()
 }
 
-/// Active memberships, oldest first.
+/// Oldest first.
 pub(crate) async fn active_memberships(room: &Room) -> Vec<Membership> {
     let now = now_ms();
     let mut active: Vec<Membership> = read_memberships(room)
@@ -65,7 +62,6 @@ pub(crate) async fn active_memberships(room: &Room) -> Vec<Membership> {
     active
 }
 
-/// Active memberships (oldest first) as API participants.
 async fn participants(
     room: &Room,
     active: &[Membership],
@@ -122,76 +118,56 @@ async fn participants(
     out
 }
 
-/// Our side, for the participant watcher.
 pub(super) struct Ours {
     pub(super) identity: String,
     pub(super) service: String,
-    /// Who to play on which SFU, for `manage_sfus`.
     pub(super) expected: watch::Sender<Expected>,
-    /// The other members' devices, for our key (`distribute_keys`).
     pub(super) recipients: watch::Sender<Vec<Recipient>>,
     /// Told when our membership, once seen, is gone (`keep_membership`).
     pub(super) gone: Arc<Notify>,
-    /// Plays the cue for another person's arrival.
     pub(super) cues: CueHandle,
 }
 
-/// How long a member that left counts as still being there: its return in
-/// that time (a reconnect, a re-announced or refreshed membership) is not an
-/// arrival.
+/// A member that returns within this time (a reconnect, a re-announced
+/// membership) is not an arrival.
 const REJOIN_QUIET: Duration = Duration::from_secs(60);
 
 /// Arrivals within this time of a cue are folded into it.
 const CUE_WINDOW: Duration = Duration::from_secs(3);
 
-/// The most devices, departed devices and remembered users the detector
-/// keeps. Membership lists come from other users, so the memory they can cost
-/// is bounded: at most `MAX_TRACKED` devices of a list are looked at (after
-/// the filtering and the per-user bound below), and when too many have left or
-/// are remembered, the ones seen longest ago are forgotten.
+/// Bounds the memory that other users' membership lists can cost, for the
+/// present and departed devices and the remembered users alike. The ones seen
+/// longest ago are forgotten first.
 const MAX_TRACKED: usize = 256;
 
-/// The most devices of one user the detector looks at, so that one user (who
-/// can publish any number of memberships) cannot use up the whole budget.
+/// So that one user, who can publish any number of memberships, cannot use up
+/// the whole budget.
 const MAX_PER_USER: usize = 8;
 
-/// Tells when another person's arrival is worth a cue. Pure: the caller
-/// passes the clock.
+/// Tells when another person's arrival is worth a cue. Pure: the caller passes
+/// the clock.
 ///
-/// - The first update is the baseline: whoever is there makes no sound.
-/// - Nothing sounds before our own membership has been seen (`own_seen`);
-///   arrivals before then are taken into the baseline.
+/// - The first update is the baseline, and so are arrivals before our own
+///   membership has been seen (`own_seen`).
 /// - Our own user's devices never sound.
-/// - A device that left less than [`REJOIN_QUIET`] ago and comes back does
-///   not sound; a device that stays but is refreshed (a new `joined_ms`) is
-///   not an arrival.
-/// - A user who was there, or already caused a cue, less than
-///   [`REJOIN_QUIET`] ago and shows up on a new device does not sound: at
-///   most one cue per user per minute, whatever device IDs they use.
+/// - A device back within [`REJOIN_QUIET`], or refreshed (a new `joined_ms`),
+///   is not an arrival.
+/// - At most one cue per user per [`REJOIN_QUIET`], whatever device IDs they
+///   use: the sender chooses the device part of `backend_identity` and can
+///   rotate it at will.
 /// - Arrivals within [`CUE_WINDOW`] of the last cue are folded into it.
 ///
-/// Devices are told apart by `backend_identity` (`sender:device`), not by
-/// `membershipID`. The user part is fixed by the server, but the device part
-/// is chosen by the sender, who can rotate it at will; that is why the
-/// per-user rule exists.
-///
-/// What is looked at: empty user IDs and our own user are dropped first, then
-/// at most [`MAX_PER_USER`] devices per user, then at most [`MAX_TRACKED`]
-/// devices in all, always the first in `(user, device)` order (independent of
-/// the list's order and of any timestamp the sender sets). In a call of more
-/// than `MAX_TRACKED` such devices, the users sorting last are not seen; one
-/// of them may cue when it comes into view after more than [`REJOIN_QUIET`].
+/// Devices are looked at in `(user, device)` order up to the bounds,
+/// independent of the list's order and of any timestamp the sender sets. In a
+/// call larger than [`MAX_TRACKED`] the users sorting last are not seen, and
+/// may cue when they come into view.
 #[derive(Debug, Default)]
 pub(super) struct Arrivals {
-    /// The first update has been seen.
     baselined: bool,
-    /// The devices present at the last update.
     present: BTreeSet<String>,
-    /// Devices that left, and when.
     left: BTreeMap<String, Instant>,
-    /// Users, and when they were last present or last caused a cue.
+    /// When each user was last present or last caused a cue.
     users: BTreeMap<String, Instant>,
-    /// When the last cue was due.
     last_cue: Option<Instant>,
 }
 
@@ -204,9 +180,6 @@ impl Arrivals {
         own_seen: bool,
         now: Instant,
     ) -> bool {
-        // Who is there now: filter first (nobody, our own user), then bound
-        // per user, then in total; a sorted order, so the choice is the same
-        // whatever the order of the list.
         let candidates: BTreeSet<(&str, &str)> = active
             .iter()
             .filter(|m| !m.user_id.is_empty() && m.user_id != own_user)
@@ -243,7 +216,6 @@ impl Arrivals {
             self.left.insert(gone.clone(), now);
         }
         while self.left.len() > MAX_TRACKED {
-            // Forget whoever left longest ago.
             let Some(oldest) = self
                 .left
                 .iter()
@@ -269,12 +241,10 @@ impl Arrivals {
                 self.users.insert((*user).to_owned(), now);
             }
         }
-        // Whoever is there now was seen now.
         for user in current.values() {
             self.users.insert((*user).to_owned(), now);
         }
         while self.users.len() > MAX_TRACKED {
-            // Forget whoever was seen longest ago.
             let Some(oldest) = self
                 .users
                 .iter()
@@ -300,8 +270,8 @@ impl Arrivals {
     }
 }
 
-/// Emits `CallParticipants` (a full reset) whenever the active set changes,
-/// and tells the SFU manager who publishes where.
+/// Reports the participants (a full reset) whenever they change, and tells the
+/// SFU manager, the key distribution and the videos who is there.
 pub(super) async fn watch_participants(
     room: Room,
     room_id: RoomId,

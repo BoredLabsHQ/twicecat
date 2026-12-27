@@ -1,14 +1,8 @@
-//! Screen sharing through the ScreenCast portal (plan Task 8, Q9): the
-//! system's own picker, then the chosen monitor or window as a PipeWire
-//! stream ([`super::pw_video`]) on the remote the portal opens for us.
+//! Screen sharing through the ScreenCast portal: the system's own picker, then the
+//! chosen monitor or window as a PipeWire stream ([`super::pw_video`]).
 //!
-//! The steps (create a session, say what may be picked, start, which shows
-//! the picker, open the remote) are a small state machine over
-//! [`Portal`], so it is tested with a fake portal. The cursor is embedded
-//! in the frames when the portal offers it. "Remember this choice" is
-//! opt-in: only then is the portal asked to persist the choice, and the
-//! restore token it hands back is given to the caller to keep (it is a
-//! credential for that choice: never logged).
+//! The portal's steps run over the [`Portal`] trait, so they are tested with a
+//! fake. The restore token is a credential for the person's choice: never logged.
 
 use std::fmt;
 use std::os::fd::OwnedFd;
@@ -21,15 +15,14 @@ use ashpd::desktop::{PersistMode, ResponseError, Session};
 use super::pw_video::{self, Offer, StreamOptions, Target, VideoStream};
 use super::{CaptureError, FrameSink};
 
-/// What the person may pick and how the stream is recorded.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ShareRequest {
-    /// Ask the portal to remember the choice; with a `restore_token`,
-    /// share that choice again without showing the picker.
+    /// Ask the portal to remember the choice; with a `restore_token`, share that
+    /// choice again without the picker.
     pub remember: bool,
-    /// A token from an earlier share that was remembered.
+    /// From an earlier share that was remembered.
     pub restore_token: Option<String>,
-    /// Frames larger than this are scaled down to fit.
+    /// Larger frames are scaled down to fit (GPU path only).
     pub max_size: (u32, u32),
     /// Frames beyond this rate are dropped.
     pub max_fps: u32,
@@ -49,29 +42,25 @@ impl fmt::Debug for ShareRequest {
     }
 }
 
-/// What `select_sources` asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Selection {
-    /// Monitors and windows.
+    /// Windows as well as monitors.
     pub windows: bool,
-    /// The cursor drawn into the frames (else left out).
+    /// Drawn into the frames, else left out.
     pub embed_cursor: bool,
-    /// Ask the portal to keep the choice until revoked.
+    /// Keep the choice until it is revoked.
     pub persist: bool,
-    /// Reuse an earlier choice.
     pub restore_token: Option<String>,
 }
 
-/// One stream the portal started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Started {
     pub node: u32,
-    /// Its size in physical pixels, when the portal says.
+    /// In physical pixels, when the portal says.
     pub size: Option<(u32, u32)>,
 }
 
-/// The portal calls the state machine makes; the real one is
-/// [`DesktopPortal`].
+/// The real one is [`DesktopPortal`].
 pub(crate) trait Portal {
     type Session;
     async fn embedded_cursor(&self) -> bool;
@@ -81,7 +70,7 @@ pub(crate) trait Portal {
         session: &Self::Session,
         selection: Selection,
     ) -> Result<(), CaptureError>;
-    /// Shows the picker; the streams and a restore token.
+    /// Shows the picker; returns the streams and a restore token.
     async fn start(
         &self,
         session: &Self::Session,
@@ -90,7 +79,6 @@ pub(crate) trait Portal {
     async fn close(&self, session: &Self::Session);
 }
 
-/// What a successful negotiation gives.
 pub(crate) struct Negotiated<S> {
     pub session: S,
     pub stream: Started,
@@ -99,8 +87,7 @@ pub(crate) struct Negotiated<S> {
     pub restore_token: Option<String>,
 }
 
-/// Runs the portal's steps. The session is closed again on every failure
-/// after it was made.
+/// The session is closed again on every failure after it was made.
 pub(crate) async fn negotiate<P: Portal>(
     portal: &P,
     request: &ShareRequest,
@@ -155,7 +142,6 @@ fn portal_error(e: ashpd::Error) -> CaptureError {
     }
 }
 
-/// The desktop's ScreenCast portal over D-Bus.
 pub(crate) struct DesktopPortal(Screencast);
 
 impl DesktopPortal {
@@ -246,9 +232,8 @@ impl Portal for DesktopPortal {
     }
 }
 
-/// A screen share from the portal: its session and its stream. Dropping
-/// it stops the frames; [`ScreenShare::close`] also ends the portal session
-/// (the compositor's "sharing" indicator goes away).
+/// Dropping it stops the frames; [`ScreenShare::close`] also ends the portal
+/// session, so the compositor's "sharing" indicator goes away.
 pub struct ScreenShare {
     portal: DesktopPortal,
     session: Session<Screencast>,
@@ -267,13 +252,8 @@ impl fmt::Debug for ScreenShare {
 
 impl ScreenShare {
     /// Shows the system's picker (or reuses a remembered choice) and starts
-    /// capturing what was picked; frames go to `sink`. Must run inside a
-    /// Tokio runtime (the portal is reached over D-Bus).
-    ///
-    /// # Errors
-    /// [`CaptureError::Cancelled`] when the person closes the picker,
-    /// [`CaptureError::Unavailable`] without a ScreenCast portal,
-    /// [`CaptureError::Failed`] for the rest.
+    /// capturing. Must run inside a Tokio runtime. [`CaptureError::Cancelled`]
+    /// when the person closes the picker.
     pub async fn start(
         request: &ShareRequest,
         sink: Box<dyn FrameSink>,
@@ -303,21 +283,18 @@ impl ScreenShare {
         })
     }
 
-    /// The shared monitor's or window's size in physical pixels, when the
-    /// portal said.
+    /// In physical pixels, when the portal said.
     pub fn size(&self) -> Option<(u32, u32)> {
         self.size
     }
 
-    /// The token that shares the same choice again without the picker,
-    /// when remembering was asked for and the portal gave one.
+    /// `None` unless remembering was asked for and the portal gave one.
     pub fn restore_token(&self) -> Option<&str> {
         self.restore_token.as_deref()
     }
 
-    /// Stops the frames (joining the capture thread: call it off the async
-    /// threads' hot path, it takes up to a frame) and closes the portal
-    /// session.
+    /// Joins the capture thread, which takes up to a frame, then closes the
+    /// portal session.
     pub async fn close(mut self) {
         drop(self.stream.take());
         self.portal.close(&self.session).await;

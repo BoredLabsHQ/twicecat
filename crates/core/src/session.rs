@@ -1,8 +1,6 @@
-//! The persisted session record: everything needed to restore a login.
-//!
-//! The record holds secrets (access and refresh tokens, the store
-//! passphrase). It lives only in the secret store, and its `Debug` output is
-//! redacted. This module is private, so it may name SDK types.
+//! The persisted session record: everything needed to restore a login. It holds
+//! secrets (tokens and the store passphrase), so it lives only in the secret
+//! store and its `Debug` output is redacted.
 
 use std::fmt;
 
@@ -14,22 +12,19 @@ use zeroize::Zeroizing;
 use crate::api::CoreError;
 use crate::paths::validate_session_id;
 
-/// Current record format version.
 pub(crate) const RECORD_VERSION: u32 = 1;
 
-/// Windows Credential Manager limits a credential blob to 2560 bytes.
+/// Windows Credential Manager limits a credential blob to this.
 pub(crate) const MAX_RECORD_BYTES: usize = 2560;
 
-/// How the session was authenticated.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) enum SessionAuth {
-    /// Classic Matrix password login.
+    /// Password login.
     Matrix(MatrixSession),
     /// OAuth 2.0 / MAS login.
     OAuth {
-        /// The client ID obtained at registration.
+        /// Obtained at registration.
         client_id: String,
-        /// The user session with its tokens.
         user: UserSession,
     },
 }
@@ -44,7 +39,6 @@ impl fmt::Debug for SessionAuth {
 }
 
 impl SessionAuth {
-    /// The SDK session to hand to `Client::restore_session`.
     pub(crate) fn to_auth_session(&self) -> matrix_sdk::AuthSession {
         match self {
             Self::Matrix(session) => matrix_sdk::AuthSession::Matrix(session.clone()),
@@ -57,8 +51,7 @@ impl SessionAuth {
         }
     }
 
-    /// The record form of a live client session; `None` for a future session
-    /// kind this code does not know.
+    /// `None` for a future session kind this code does not know.
     pub(crate) fn from_auth_session(session: matrix_sdk::AuthSession) -> Option<Self> {
         match session {
             matrix_sdk::AuthSession::Matrix(s) => Some(Self::Matrix(s)),
@@ -71,20 +64,17 @@ impl SessionAuth {
     }
 }
 
-/// A restorable session, stored as JSON in the secret store.
+/// Stored as JSON in the secret store.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct SessionRecord {
-    /// Format version, always [`RECORD_VERSION`] when written.
     pub version: u32,
-    /// The account's user ID.
     pub user_id: String,
-    /// The homeserver URL the session was created against.
+    /// The one the session was created against.
     pub homeserver_url: String,
     /// The store directory name under `<data>/sessions/`.
     pub session_id: String,
-    /// Passphrase of the encrypted SQLite store.
+    /// Of the encrypted SQLite store.
     pub store_passphrase: Zeroizing<String>,
-    /// Tokens.
     pub auth: SessionAuth,
 }
 
@@ -102,9 +92,8 @@ impl fmt::Debug for SessionRecord {
 }
 
 impl SessionRecord {
-    /// Serializes the record, refusing to exceed [`MAX_RECORD_BYTES`].
-    ///
-    /// Errors carry no record content: serde messages can quote values.
+    /// Refuses to exceed [`MAX_RECORD_BYTES`]. Errors carry no record content:
+    /// serde messages can quote values.
     pub(crate) fn to_bytes(&self) -> Result<Zeroizing<Vec<u8>>, CoreError> {
         let bytes = serde_json::to_vec(self)
             .map(Zeroizing::new)
@@ -118,7 +107,6 @@ impl SessionRecord {
         Ok(bytes)
     }
 
-    /// Parses a record written by [`SessionRecord::to_bytes`].
     pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, CoreError> {
         let record: Self = serde_json::from_slice(bytes)
             .map_err(|_| CoreError::Storage("stored session record is unreadable".into()))?;
@@ -144,8 +132,7 @@ impl SessionRecord {
     }
 }
 
-/// Accepts `https` URLs, and `http` only for loopback hosts (the local test
-/// homeserver). Errors carry no part of the URL.
+/// Errors carry no part of the URL.
 fn validate_homeserver_url(raw: &str) -> Result<(), CoreError> {
     if is_allowed_homeserver_url(raw) {
         Ok(())
@@ -157,7 +144,8 @@ fn validate_homeserver_url(raw: &str) -> Result<(), CoreError> {
 }
 
 /// The homeserver transport policy, shared by restore and login: `https`, or
-/// `http` only for `localhost` and loopback addresses.
+/// `http` only for `localhost` and loopback addresses (the local test
+/// homeserver).
 pub(crate) fn is_allowed_homeserver_url(raw: &str) -> bool {
     let Ok(url) = url::Url::parse(raw) else {
         return false;
@@ -171,8 +159,8 @@ pub(crate) fn is_allowed_homeserver_url(raw: &str) -> bool {
     }
 }
 
-/// Generates a random store directory name: 16 random bytes, hex encoded
-/// (32 characters, valid per [`validate_session_id`]). Not secret.
+/// A random store directory name, valid per [`validate_session_id`]. Not
+/// secret.
 pub(crate) fn generate_session_id() -> String {
     use std::fmt::Write as _;
 
@@ -181,26 +169,22 @@ pub(crate) fn generate_session_id() -> String {
     bytes
         .iter()
         .fold(String::with_capacity(32), |mut out, byte| {
-            // Writing to a String cannot fail.
             let _ = write!(out, "{byte:02x}");
             out
         })
 }
 
-/// Generates a store passphrase: 32 random bytes from the OS-seeded CSPRNG,
-/// hex encoded (64 characters).
+/// 32 random bytes, hex encoded.
 pub(crate) fn generate_store_passphrase() -> Zeroizing<String> {
     use std::fmt::Write as _;
 
     let mut bytes = Zeroizing::new([0u8; 32]);
-    // `rand::fill` uses the thread-local ChaCha CSPRNG, seeded from the OS.
+    // A CSPRNG seeded from the OS.
     rand::fill(&mut bytes[..]);
     let mut out = Zeroizing::new(String::with_capacity(64));
     for byte in bytes.iter() {
-        // Writing to a String cannot fail.
         let _ = write!(out, "{byte:02x}");
     }
-    // `bytes` is zeroized on drop here.
     out
 }
 

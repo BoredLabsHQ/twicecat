@@ -1,12 +1,10 @@
-//! The processing-thread side of audio I/O, independent of cpal so tests can
-//! drive it with plain rings.
+//! The processing-thread side of audio I/O, independent of the backends so
+//! tests can drive it with plain rings.
 //!
-//! Device callbacks only move samples between the device buffers and two
-//! lock-free SPSC rings (mono, at the device rate). This thread pulls capture
-//! samples, resamples them to 48 kHz frames, runs the [`FrameProcessor`] once
-//! per 10 ms frame, and pushes the playback frame back towards the device.
-//! The capture clock paces processing; without a microphone a 10 ms timer
-//! does.
+//! Device callbacks only move samples between the device buffers and lock-free
+//! rings (mono, at the device rate). This thread resamples, runs the
+//! [`FrameProcessor`] once per 10 ms frame and queues the playback. The capture
+//! clock paces it; without a microphone a 10 ms timer does.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -17,17 +15,16 @@ use crate::AudioError;
 use crate::frame::{FRAME_LEN, Frame, SILENCE};
 use crate::resample::{FromInternal, ToInternal};
 
-/// Work done every 10 ms on the processing thread. Implementations must not
-/// block; allocation should be avoided in the steady state.
+/// Runs every 10 ms on the processing thread: must not block, and should not
+/// allocate in the steady state.
 pub trait FrameProcessor: Send + 'static {
-    /// `capture` is the microphone frame (silence without a microphone);
-    /// `playback` starts silent and is what the speakers will play.
+    /// `capture` is silence without a microphone; `playback` starts silent.
     fn process(&mut self, capture: &Frame, playback: &mut Frame);
 
-    /// What the output device played in this frame, all applications
-    /// included, when an echo reference stream runs
-    /// ([`crate::IoConfig::echo_reference`]); called right before
-    /// [`process`](Self::process). Silence when the stream had nothing.
+    /// What the output device played in this frame, all applications included,
+    /// when an echo reference stream runs
+    /// ([`crate::IoConfig::echo_reference`]). Called right before
+    /// [`process`](Self::process).
     fn echo_reference(&mut self, _played: &Frame) {}
 }
 
@@ -40,70 +37,58 @@ where
     }
 }
 
-/// Counters shared between device callbacks, the processing thread and the
-/// owner. All relaxed: they are diagnostics.
+/// All relaxed: they are diagnostics.
 #[derive(Debug, Default)]
 pub struct IoCounters {
-    /// 10 ms frames processed.
     pub frames: AtomicU64,
-    /// Capture samples dropped because the capture ring was full.
+    /// Samples dropped because the capture ring was full.
     pub capture_overruns: AtomicU64,
-    /// Playback samples the device wanted but the ring did not have.
+    /// Samples the device wanted but the ring did not have.
     pub playback_underruns: AtomicU64,
-    /// Playback frames dropped: ring full, or ahead of the device clock.
+    /// Frames dropped: ring full, or ahead of the device clock.
     pub playback_drops: AtomicU64,
-    /// Times the processing thread woke to captured audio and ran frames.
+    /// Times captured audio woke the processing thread.
     pub wakes: AtomicU64,
     /// Of those, the ones that started more than 1 ms after the audio came.
     pub late_wakes: AtomicU64,
-    /// The longest time from captured audio to processing it, nanoseconds.
+    /// The longest time from captured audio to processing it.
     pub max_wake_ns: AtomicU64,
-    /// The same since the owner last read it
-    /// ([`take_recent_max_wake_us`](Self::take_recent_max_wake_us)).
+    /// The same since the last
+    /// [`take_recent_max_wake_us`](Self::take_recent_max_wake_us).
     recent_max_wake_ns: AtomicU64,
-    /// When the capture callback completed the oldest frame not yet
-    /// processed ([`now_ns`]; 0: none waiting).
+    /// When the oldest frame not yet processed was complete ([`now_ns`]; 0:
+    /// none waiting).
     captured_at_ns: AtomicU64,
-    /// Capture samples (at the device rate) the next frame needs, set by
-    /// the processing thread: the callback stamps the time a frame is
-    /// complete, not when part of one comes (device quanta are often not
-    /// 10 ms: 256 samples in the test daemon).
+    /// Capture samples (at the device rate) the next frame needs. The callback
+    /// stamps the time a frame is complete, not when part of one comes: device
+    /// quanta are often not 10 ms.
     frame_need: AtomicUsize,
-    /// The processing thread, woken by the capture callback.
+    /// Woken by the capture callback.
     processing: OnceLock<Thread>,
 }
 
-/// Nanoseconds on a clock shared by the callbacks and the processing thread.
+/// On a clock shared by the callbacks and the processing thread.
 fn now_ns() -> u64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     let nanos = EPOCH.get_or_init(Instant::now).elapsed().as_nanos();
     u64::try_from(nanos).unwrap_or(u64::MAX)
 }
 
-/// A wake that starts this long after the audio came counts as late.
 const LATE_WAKE_NS: u64 = 1_000_000;
 
 /// A copy of [`IoCounters`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct IoStats {
-    /// See [`IoCounters::frames`].
     pub frames: u64,
-    /// See [`IoCounters::capture_overruns`].
     pub capture_overruns: u64,
-    /// See [`IoCounters::playback_underruns`].
     pub playback_underruns: u64,
-    /// See [`IoCounters::playback_drops`].
     pub playback_drops: u64,
-    /// See [`IoCounters::wakes`].
     pub wakes: u64,
-    /// See [`IoCounters::late_wakes`].
     pub late_wakes: u64,
-    /// See [`IoCounters::max_wake_ns`], in microseconds.
     pub max_wake_us: u64,
 }
 
 impl IoCounters {
-    /// Reads every counter.
     pub fn snapshot(&self) -> IoStats {
         IoStats {
             frames: self.frames.load(Ordering::Relaxed),
@@ -116,17 +101,14 @@ impl IoCounters {
         }
     }
 
-    /// The longest time from captured audio to processing it since the
-    /// previous call, microseconds (0: no wake since).
+    /// Since the previous call; 0: no wake since.
     pub fn take_recent_max_wake_us(&self) -> u64 {
         self.recent_max_wake_ns.swap(0, Ordering::Relaxed) / 1000
     }
 
-    /// Called by the capture callback after it delivered audio, with the
-    /// ring's fill: notes the time when that completes a frame (unless an
-    /// older one is still waiting) and wakes the processing thread.
-    /// Real-time safe: atomics and, if the thread sleeps, one futex wake (no
-    /// allocation, no lock).
+    /// For the capture callback, with the ring's fill: stamps a completed frame
+    /// (unless an older one is waiting) and wakes the processing thread.
+    /// Real-time safe: atomics and at most one futex wake.
     pub(crate) fn captured(&self, filled: usize) {
         if filled < self.frame_need.load(Ordering::Relaxed) {
             return;
@@ -142,7 +124,7 @@ impl IoCounters {
         }
     }
 
-    /// Wakes the processing thread (to see a stop).
+    /// To see a stop.
     pub(crate) fn wake(&self) {
         if let Some(thread) = self.processing.get() {
             thread.unpark();
@@ -154,10 +136,9 @@ impl IoCounters {
         let _ = self.processing.set(std::thread::current());
     }
 
-    /// The processing thread woke at `woke_ns` and ran every frame waiting:
-    /// how long after the oldest of that audio came. (Audio delivered while
-    /// it ran may lose its stamp here: that wake then goes uncounted, never
-    /// counted wrong.)
+    /// `woke_ns` is when the wake that ran every waiting frame began. Audio
+    /// delivered while it ran may lose its stamp here: that wake then goes
+    /// uncounted, never counted wrong.
     fn note_wake(&self, woke_ns: u64) {
         let at = self.captured_at_ns.swap(0, Ordering::Relaxed);
         if at == 0 {
@@ -173,19 +154,19 @@ impl IoCounters {
     }
 }
 
-/// Capture ring capacity: 200 ms at the device rate.
+/// 200 ms.
 pub(crate) fn capture_ring_len(device_rate: u32) -> usize {
     device_rate as usize / 5
 }
 
-/// Playback ring capacity: 200 ms at the device rate.
+/// 200 ms.
 pub(crate) fn playback_ring_len(device_rate: u32) -> usize {
     device_rate as usize / 5
 }
 
-/// Above this fill (60 ms) the playback side is ahead of the device clock
-/// (the capture and playback devices drift apart), so a frame is dropped to
-/// keep latency bounded.
+/// 60 ms. Above it playback is ahead of the device clock (the capture and
+/// playback devices drift apart), so a frame is dropped to keep latency
+/// bounded.
 fn playback_high_water(device_rate: u32) -> usize {
     device_rate as usize * 6 / 100
 }
@@ -220,8 +201,8 @@ impl PlaybackSide {
     }
 }
 
-/// The most echo reference left queued after a frame, in frames (30 ms):
-/// a loopback stream's bursts fit, drift beyond it is dropped.
+/// The most left queued after a frame (30 ms): a loopback stream's bursts fit,
+/// drift beyond it is dropped.
 const REFERENCE_BACKLOG_FRAMES: usize = 3;
 
 pub(crate) struct Pipeline<P> {
@@ -259,8 +240,8 @@ impl<P: FrameProcessor> Pipeline<P> {
         }
     }
 
-    /// Adds the echo reference stream (what the output device plays): our
-    /// PipeWire client's sink monitor, or WASAPI's loopback on Windows.
+    /// What the output device plays: our PipeWire client's sink monitor, or
+    /// WASAPI's loopback.
     pub(crate) fn set_echo_reference(&mut self, reference: Option<CaptureSide>) {
         if let Some(r) = &reference {
             let need = r.converter.input_frames_max();
@@ -271,9 +252,8 @@ impl<P: FrameProcessor> Pipeline<P> {
         self.reference = reference;
     }
 
-    /// Swaps the capture side (a stream reopened on another device), or
-    /// removes it (no microphone left: [`tick`](Self::tick) paces then).
-    /// What the old ring still held is dropped.
+    /// `None` when no microphone is left: [`tick`](Self::tick) paces then. What
+    /// the old ring still held is dropped.
     pub(crate) fn replace_capture(&mut self, capture: Option<CaptureSide>) {
         if let Some(c) = &capture {
             let need = c.converter.input_frames_max();
@@ -284,8 +264,6 @@ impl<P: FrameProcessor> Pipeline<P> {
         self.capture = capture;
     }
 
-    /// Swaps the playback side (a stream reopened on another device), or
-    /// removes it.
     pub(crate) fn replace_playback(&mut self, playback: Option<PlaybackSide>) {
         self.playback = playback;
     }
@@ -294,9 +272,8 @@ impl<P: FrameProcessor> Pipeline<P> {
         self.capture.is_some()
     }
 
-    /// Runs one frame for every 10 ms of captured audio available; returns
-    /// how many ran. Without a capture side it runs nothing (see
-    /// [`tick`](Self::tick)).
+    /// Runs one frame for every 10 ms of captured audio available, none without
+    /// a capture side; returns how many ran.
     pub(crate) fn pump(&mut self) -> Result<usize, AudioError> {
         let woke = now_ns();
         let mut ran = 0;
@@ -325,12 +302,9 @@ impl<P: FrameProcessor> Pipeline<P> {
     }
 
     /// Hands the processor one frame of the echo reference, silence when the
-    /// stream has none yet. On PipeWire it runs on the same graph clock as
-    /// capture; WASAPI's loopback runs on the output device's clock, which
-    /// drifts from the microphone's, so a backlog beyond
-    /// [`REFERENCE_BACKLOG_FRAMES`] is dropped: the reference stays within
-    /// echo cancellation's delay range instead of falling ever further
-    /// behind.
+    /// stream has none. WASAPI's loopback runs on the output device's clock,
+    /// which drifts from the microphone's: a backlog is dropped, so the
+    /// reference stays within echo cancellation's delay range.
     fn pull_reference(&mut self) -> Result<(), AudioError> {
         let Some(reference) = self.reference.as_mut() else {
             return Ok(());
@@ -345,7 +319,7 @@ impl<P: FrameProcessor> Pipeline<P> {
             reference.converter.process(input, &mut self.frame_ref)?;
             let backlog = reference.ring.slots();
             if backlog > need * REFERENCE_BACKLOG_FRAMES {
-                // Keep one frame's worth: the next frame's.
+                // Keep the next frame's worth.
                 if let Ok(chunk) = reference.ring.read_chunk(backlog - need) {
                     chunk.commit_all();
                 }
@@ -357,8 +331,7 @@ impl<P: FrameProcessor> Pipeline<P> {
         Ok(())
     }
 
-    /// Runs one frame of silence through the processor (no microphone; the
-    /// caller paces this every 10 ms), with the echo reference if one runs.
+    /// Runs one frame without a microphone; the caller paces this every 10 ms.
     pub(crate) fn tick(&mut self) -> Result<(), AudioError> {
         self.frame_in = SILENCE;
         self.pull_reference()?;

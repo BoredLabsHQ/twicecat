@@ -1,19 +1,13 @@
 //! The global key source on Windows (a low-level keyboard hook) and X11
-//! (XInput 2 raw key events): the bound key with its modifiers, seen over
-//! any application but not taken from it, so a letter still types in the
-//! chat and elsewhere while it also talks, as Discord does (issue #49, human
-//! decision 2026-11-12). global-hotkey grabbed the key, and no application
-//! (Twicecat's own window included) received it while it was bound. macOS
-//! keeps global-hotkey's grab: watching keys there needs the Input
-//! Monitoring permission.
+//! (XInput 2 raw events). It watches the key without taking it, so a letter
+//! still types while it talks. macOS keeps global-hotkey's grab: watching keys
+//! there needs the Input Monitoring permission.
 //!
-//! Keys are named as winit names them (`KeyQ`, `Digit5`, `ShiftLeft`), from
-//! the system's scancode, which are the names Twicecat's window gives the
-//! bindings. The matching ([`KeyWatch`]) is pure and tested everywhere.
+//! Keys have winit's names (`KeyQ`, `ShiftLeft`), from the scancode, as the
+//! bindings do.
 
 use crate::binding::{Held, KeyBinding};
 
-/// Which modifier a key is, by its winit name (`None`: not a modifier).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Modifier {
     Ctrl,
@@ -22,6 +16,7 @@ enum Modifier {
     Logo,
 }
 
+/// The modifier, and whether it is the right one; `None` for any other key.
 fn modifier(name: &str) -> Option<(Modifier, bool)> {
     Some(match name {
         "ControlLeft" => (Modifier::Ctrl, false),
@@ -36,12 +31,11 @@ fn modifier(name: &str) -> Option<(Modifier, bool)> {
     })
 }
 
-/// The bound key seen through every key event of the system: it presses
-/// when it goes down with exactly the binding's modifiers, and lets go when
-/// it goes up (whatever the modifiers then, as in Twicecat's window).
+/// Presses when the bound key goes down with exactly the binding's modifiers,
+/// and lets go when it goes up, whatever the modifiers then.
 pub(crate) struct KeyWatch {
     binding: KeyBinding,
-    /// Each modifier held, left and right apart.
+    /// `[left, right]` for each [`Modifier`].
     held: [[bool; 2]; 4],
     pressed: bool,
 }
@@ -65,8 +59,8 @@ impl KeyWatch {
         }
     }
 
-    /// One key went down or up (`name` as winit names it). Returns the new
-    /// transmit state when it changes. Repeats of a held key change nothing.
+    /// Returns the new transmit state when it changes. `name` is winit's;
+    /// repeats of a held key change nothing.
     pub(crate) fn key(&mut self, name: &str, down: bool) -> Option<bool> {
         if let Some((m, right)) = modifier(name) {
             self.held[m as usize][usize::from(right)] = down;
@@ -86,24 +80,22 @@ impl KeyWatch {
         None
     }
 
-    /// Sets which modifiers are held, `[ctrl, alt, shift, logo]`, each
-    /// `[left, right]`, from the system's own key state. On Windows the hook
-    /// sees nothing while the secure desktop is up (Win+L, Ctrl+Alt+Del, an
-    /// elevation prompt), so a modifier let go there would stay held.
+    /// Replaces the held modifiers, `[left, right]` for ctrl, alt, shift and
+    /// logo, with the system's own state. Windows shows the hook nothing while
+    /// the secure desktop is up (Win+L, an elevation prompt), so a modifier
+    /// let go there would stay held.
     #[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
     pub(crate) fn set_held(&mut self, held: [[bool; 2]; 4]) {
         self.held = held;
     }
 
-    /// Whether the key is held now (to let go when the source stops).
     pub(crate) fn pressed(&self) -> bool {
         self.pressed
     }
 }
 
-/// A key's winit name from the system's scancode (Windows: the scancode,
-/// `0xE0` prefix for extended keys in the high byte; X11: the keycode less
-/// 8). `None` for a scancode winit does not know.
+/// Windows: the scancode, with the `0xE0` prefix of extended keys in the high
+/// byte. X11: the keycode less 8.
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 fn key_name(scancode: u32) -> Option<String> {
     use winit::keyboard::PhysicalKey;
@@ -141,8 +133,7 @@ mod windows {
     use crate::binding::KeyBinding;
     use crate::{PttEvent, Shared, Source};
 
-    /// What the hook procedure matches and reports to, on the hook's thread
-    /// (the procedure runs there, from its message loop).
+    /// Lives on the hook's thread, where the hook procedure runs.
     struct Watch {
         keys: KeyWatch,
         shared: Arc<Shared>,
@@ -152,15 +143,13 @@ mod windows {
         static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
     }
 
-    /// The hook's thread. Dropping it ends the thread's message loop.
     pub(crate) struct Listener {
         thread_id: u32,
         thread: Option<JoinHandle<()>>,
     }
 
     impl Listener {
-        /// Hooks the keyboard on a thread of its own and reports `Ready`;
-        /// `Err` with the reason when the hook is refused (nothing reported).
+        /// `Err` (and nothing reported) when the hook is refused.
         pub(crate) fn start(key: KeyBinding, shared: Arc<Shared>) -> Result<Self, String> {
             let (started, thread_id) = mpsc::channel();
             let events = shared.clone();
@@ -235,8 +224,7 @@ mod windows {
         });
         // SAFETY: a plain call.
         let _ = started.send(Ok(unsafe { GetCurrentThreadId() }));
-        // The hook procedure runs from here, until WM_QUIT (0) or an error
-        // (-1).
+        // The hook procedure runs from here, until WM_QUIT (0) or an error (-1).
         // SAFETY: `msg` is a valid MSG to write into.
         while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {}
         // SAFETY: the hook this thread set.
@@ -247,7 +235,7 @@ mod windows {
         }
     }
 
-    /// The modifiers held now, as Windows sees them (`KeyWatch::set_held`).
+    /// In the layout of `KeyWatch::set_held`.
     fn modifiers_held() -> [[bool; 2]; 4] {
         // SAFETY: a plain call; the high bit is set while the key is down.
         let down = |vk: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
@@ -259,9 +247,8 @@ mod windows {
         ]
     }
 
-    /// The low-level keyboard hook procedure. Short: Windows drops a hook
-    /// that keeps the keyboard waiting. The key always goes on to the
-    /// application that has the focus.
+    /// Must stay short: Windows drops a hook that keeps the keyboard waiting.
+    /// The key always goes on to the focused application.
     unsafe extern "system" fn on_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code == HC_ACTION as i32 && lparam != 0 {
             // SAFETY: for WH_KEYBOARD_LL with HC_ACTION, `lparam` points to
@@ -309,7 +296,6 @@ mod x11 {
     use crate::binding::KeyBinding;
     use crate::{PttEvent, Shared, Source};
 
-    /// The X11 connection and the thread reading its raw key events.
     /// Dropping it wakes the thread with a message to `window` and joins it.
     pub(crate) struct Listener {
         conn: Arc<RustConnection>,
@@ -318,8 +304,7 @@ mod x11 {
     }
 
     impl Listener {
-        /// Listens to every keyboard's raw key events and reports `Ready`;
-        /// `Err` with the reason when that cannot be (nothing reported).
+        /// `Err` (and nothing reported) when the keys cannot be watched.
         pub(crate) fn start(key: KeyBinding, shared: Arc<Shared>) -> Result<Self, String> {
             let (conn, window) = listen()?;
             let conn = Arc::new(conn);
@@ -360,9 +345,8 @@ mod x11 {
         }
     }
 
-    /// Connects, checks for XInput 2.1 (raw events reach every client only
-    /// from 2.1), makes the window `Drop` wakes the thread through, and asks
-    /// for the master keyboards' raw key events on the root window.
+    /// Needs XInput 2.1: before it, raw events do not reach every client. The
+    /// window is the one `Drop` wakes the thread through.
     fn listen() -> Result<(RustConnection, xproto::Window), String> {
         let text = |e: &dyn std::fmt::Display| e.to_string();
         let (conn, screen) = x11rb::connect(None).map_err(|e| text(&e))?;

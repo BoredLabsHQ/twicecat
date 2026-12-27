@@ -1,8 +1,3 @@
-//! The tray icon (plan Q12): two icons drawn in code, the tooltip, and the
-//! model that creates the tray once and updates it only when something
-//! changed. The desktop part sits behind [`TrayFactory`] and [`TrayHandle`],
-//! so tests use fakes.
-
 use std::fmt;
 
 use iced::Subscription;
@@ -13,19 +8,17 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 
 use crate::state::Message;
 
-/// Side of the icon, in pixels.
+/// In pixels.
 pub const ICON_SIZE: u32 = 64;
 
-/// Colour of the unread dot.
 pub const DOT_RED: [u8; 4] = [220, 38, 38, 255];
 
 const FOREGROUND: [u8; 4] = [255, 255, 255, 255];
 
-/// The app icon rendered at [`ICON_SIZE`] by `scripts/make-icons.sh`.
+/// Rendered at [`ICON_SIZE`] by `scripts/make-icons.sh`.
 const BASE_PNG: &[u8] =
     include_bytes!("../../../packaging/icons/hicolor/64x64/apps/io.github.ga_lep.Twicecat.png");
 
-/// The tooltip for `unread` unread notifications.
 pub fn tray_tooltip(unread: u64) -> String {
     match unread {
         0 => "Twicecat".to_owned(),
@@ -34,15 +27,12 @@ pub fn tray_tooltip(unread: u64) -> String {
     }
 }
 
-/// Where the red dot is centred, for an icon of `size` pixels.
 pub fn dot_center(size: u32) -> (u32, u32) {
     (size * 3 / 4, size / 4)
 }
 
-/// The icon as `ICON_SIZE * ICON_SIZE` RGBA pixels: the app icon, and with
-/// `badge` a red dot with a white ring at [`dot_center`]. `None` if the
-/// embedded PNG does not decode to that size, so the tray fails instead of
-/// showing nothing.
+/// RGBA pixels; `badge` adds a red dot with a white ring. `None` if the embedded PNG does not
+/// decode to [`ICON_SIZE`], so the tray fails instead of showing nothing.
 pub fn icon_rgba(badge: bool) -> Option<Vec<u8>> {
     let size = ICON_SIZE;
     let pixels = image::load_from_memory_with_format(BASE_PNG, image::ImageFormat::Png)
@@ -80,18 +70,13 @@ fn distance_squared(a: (u32, u32), b: (u32, u32)) -> u32 {
     dx * dx + dy * dy
 }
 
-/// What the tray looks like.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Look {
-    /// The icon has the red dot.
     pub badge: bool,
-    /// The tooltip text.
     pub tooltip: String,
 }
 
 impl Look {
-    /// The look for `unread` notifications; with the badge setting off the
-    /// tray stays plain.
     pub fn for_unread(unread: u64, badge_enabled: bool) -> Self {
         let shown = if badge_enabled { unread } else { 0 };
         Self {
@@ -101,39 +86,31 @@ impl Look {
     }
 }
 
-/// A tray that exists.
 pub trait TrayHandle {
-    /// Switches between the plain icon and the one with the dot.
     fn set_badge(&mut self, badge: bool);
-    /// Replaces the tooltip.
     fn set_tooltip(&mut self, tooltip: &str);
 }
 
-/// Creates the tray. Called on the main thread with the event loop running
-/// (a macOS rule).
+/// Called on the main thread with the event loop running (a macOS rule).
 pub trait TrayFactory {
-    /// Creates the tray with `look`, or fails (no tray host, no D-Bus).
+    /// Fails when there is no tray host or no D-Bus.
     fn create(&self, look: &Look) -> Result<Box<dyn TrayHandle>, TrayError>;
 }
 
-/// The tray could not be created. The reason is not kept: the app runs
-/// without a tray.
+/// The app runs without a tray.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrayError;
 
 enum State {
-    /// Not tried yet.
     Waiting,
-    /// Tried and failed; never tried again.
+    /// Never tried again.
     Failed,
-    /// Running.
     Active {
         handle: Box<dyn TrayHandle>,
         look: Look,
     },
 }
 
-/// The tray and the unread count it shows.
 pub struct TrayModel {
     factory: Box<dyn TrayFactory>,
     state: State,
@@ -155,7 +132,6 @@ impl fmt::Debug for TrayModel {
 }
 
 impl TrayModel {
-    /// A model that creates its tray with `factory` on [`TrayModel::ensure`].
     pub fn new(factory: Box<dyn TrayFactory>) -> Self {
         Self {
             factory,
@@ -164,8 +140,8 @@ impl TrayModel {
         }
     }
 
-    /// Creates the tray the first time; later calls do nothing, also after a
-    /// failure. Returns whether this call failed.
+    /// Creates the tray the first time; later calls do nothing, also after a failure. Returns
+    /// whether this call failed.
     pub fn ensure(&mut self, badge_enabled: bool) -> bool {
         if !matches!(self.state, State::Waiting) {
             return false;
@@ -183,8 +159,7 @@ impl TrayModel {
         }
     }
 
-    /// Records the unread count and updates the tray: the icon only when the
-    /// variant changed, the tooltip only when the text changed.
+    /// Touches the icon and the tooltip only when they changed.
     pub fn set_unread(&mut self, unread: u64, badge_enabled: bool) {
         self.unread = unread;
         let wanted = Look::for_unread(unread, badge_enabled);
@@ -199,32 +174,25 @@ impl TrayModel {
         }
     }
 
-    /// Redraws the tray for the last unread count after the badge setting
-    /// changed; like [`TrayModel::set_unread`], only what differs is touched.
     pub fn refresh(&mut self, badge_enabled: bool) {
         self.set_unread(self.unread, badge_enabled);
     }
 
-    /// Whether a tray is running.
     pub fn is_active(&self) -> bool {
         matches!(self.state, State::Active { .. })
     }
 }
 
-/// What a click in the tray asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayAction {
-    /// **Show Twicecat**, or a click on the icon.
     Show,
-    /// **Quit**.
     Quit,
 }
 
 const SHOW_ID: &str = "twicecat-show";
 const QUIT_ID: &str = "twicecat-quit";
 
-/// A factory that never makes a tray: the default until the real one is
-/// installed.
+/// The default until the real one is installed.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoTrayFactory;
 
@@ -234,7 +202,7 @@ impl TrayFactory for NoTrayFactory {
     }
 }
 
-/// The real tray through `tray-icon` (the KSNI backend on Linux).
+/// Through `tray-icon` (the KSNI backend on Linux).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemTrayFactory;
 
@@ -277,7 +245,6 @@ impl TrayHandle for SystemTray {
     }
 }
 
-/// The action a menu item or a tray event stands for, if any.
 fn menu_action(event: &MenuEvent) -> Option<TrayAction> {
     if event.id == SHOW_ID {
         Some(TrayAction::Show)
@@ -299,8 +266,8 @@ fn click_action(event: &TrayIconEvent) -> Option<TrayAction> {
     }
 }
 
-/// Tray and menu events as a stream. Two small threads move the events from
-/// the `tray-icon` receivers into the stream; they end with the process.
+/// Two small threads move the events from the `tray-icon` receivers into the stream; they end with
+/// the process.
 fn events() -> impl iced::futures::Stream<Item = TrayAction> {
     let (tx, rx) = mpsc::unbounded_channel();
     let menu_tx = tx.clone();
@@ -332,7 +299,6 @@ fn events() -> impl iced::futures::Stream<Item = TrayAction> {
     })
 }
 
-/// The tray's menu and click events as messages.
 pub fn subscription() -> Subscription<Message> {
     Subscription::run(events).map(Message::Tray)
 }

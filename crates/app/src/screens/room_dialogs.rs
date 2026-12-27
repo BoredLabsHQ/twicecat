@@ -1,15 +1,6 @@
-//! The room dialogs (plan Q13, Q14, Task 12; restyled in UI/UX rework
-//! Task 15): **New room**, **Direct message**, **Join a room**, the user card
-//! of a clicked pill, and the layer that holds them. The room's members and
-//! settings are tabs of the room panel (`room_panel.rs`), not layers.
-//!
-//! Every dialog is a [`kit::dialog`]: a header with a close button, a body that
-//! scrolls when the window is short, and a footer whose last action is the main
-//! one. The layer is always a stack of two (the base first), so opening a dialog
-//! keeps the timeline's scroll offset and the composer's focus. Names, IDs
-//! and topics are other people's text; the model keeps them raw and every
-//! draw goes through [`crate::text_safety`], with a break inside a word when it
-//! has none, so the end of an ID is never cut off.
+//! The room dialogs, the user card of a clicked pill, and the layer that holds
+//! them. Names, IDs and topics are other people's text: every draw goes through
+//! [`crate::text_safety`].
 
 use iced::widget::{Column, checkbox, column, responsive, row, space, stack, text_input};
 use iced::{Element, Fill};
@@ -28,40 +19,32 @@ use crate::ui::kit::{
 use crate::ui::tokens;
 use crate::verification::elide_middle;
 
-/// Widget ID of the new room's name field.
 pub const CREATE_NAME_ID: &str = "rooms-create-name";
-/// Widget ID of the direct message field.
 pub const DM_INPUT_ID: &str = "rooms-dm-input";
-/// Widget ID of the join field.
 pub const JOIN_INPUT_ID: &str = "rooms-join-input";
 
-/// Width of a dialog card.
 pub const CARD_WIDTH: f32 = 460.0;
-/// Characters of an ID on the join bar.
+/// Most characters of an ID on the join bar.
 const BAR_ID_CHARS: usize = 64;
 
 pub(crate) fn msg(message: RoomsMessage) -> Message {
     Message::Rooms(message)
 }
 
-/// The base with the dialog, card or panel on top, or nothing: always a
-/// stack of two.
+/// Always a stack of two, so opening a dialog keeps the timeline's scroll
+/// offset and the composer's focus.
 pub fn layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
     stack([base, top(app).unwrap_or_else(|| space().into())]).into()
 }
 
-/// What the room layer draws, topmost first. The order is the one Esc closes
-/// in (`App::escape` in `rooms.rs`): a screen is closed only when nothing
-/// above it is.
+/// What the room layer draws, topmost first: the order Esc closes in
+/// (`App::escape` in `rooms.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Top {
-    /// **New room**, **Direct message** or **Join a room**.
     Dialog,
-    /// The user card.
     Card,
 }
 
-/// The screen of the room features that is drawn on top, if any.
 pub fn topmost(ui: &crate::rooms::RoomsModel) -> Option<Top> {
     if ui.dialog.is_some() {
         Some(Top::Dialog)
@@ -72,7 +55,6 @@ pub fn topmost(ui: &crate::rooms::RoomsModel) -> Option<Top> {
     }
 }
 
-/// The topmost screen of the room features, if any.
 fn top(app: &App) -> Option<Element<'_, Message>> {
     let ui = &app.rooms_ui;
     match (topmost(ui)?, &ui.dialog, &ui.card) {
@@ -92,8 +74,7 @@ fn top(app: &App) -> Option<Element<'_, Message>> {
     }
 }
 
-/// A line under a form: the last failure in a bar of its own, or nothing (a
-/// slot that is always there).
+/// The last failure under a form, or an empty slot.
 pub(crate) fn error_line<'a>(line: Option<&'static str>) -> Element<'a, Message> {
     match line {
         Some(line) => banner(Severity::Danger, line),
@@ -101,8 +82,7 @@ pub(crate) fn error_line<'a>(line: Option<&'static str>) -> Element<'a, Message>
     }
 }
 
-/// The footer of a form: **Cancel**, then the main action, which reads
-/// "Working..." and does nothing while it waits.
+/// The main action reads "Working..." and does nothing while it waits.
 fn footer<'a>(
     cancel: RoomsMessage,
     cancel_label: &'a str,
@@ -149,8 +129,8 @@ fn create_dialog(dialog: &CreateDialog, window_height: f32) -> Element<'_, Messa
         RoomsMessage::CreateTopic,
         submit.clone(),
     );
-    // The address field has a slot of its own, there or not, so the fields
-    // under it keep their places (and their focus) when Public is toggled.
+    // A slot of its own, so the fields under it keep their focus when Public is
+    // toggled.
     let alias: Element<'_, Message> = if form.public {
         field(
             "Address",
@@ -218,7 +198,6 @@ fn create_dialog(dialog: &CreateDialog, window_height: f32) -> Element<'_, Messa
     )
 }
 
-/// A dialog of this module's width.
 fn dialog_of<'a>(
     title: &'a str,
     close: RoomsMessage,
@@ -235,7 +214,6 @@ fn dialog_of<'a>(
     )
 }
 
-/// What differs between the two one-field dialogs.
 struct Field<'a> {
     title: &'a str,
     note: &'a str,
@@ -313,9 +291,8 @@ fn join_dialog(dialog: &InputDialog, window_height: f32) -> Element<'_, Message>
     )
 }
 
-/// The words on the user card: the name of the card's target when the
-/// member list knows it, and the ID in full (cleaned and capped, not cut in
-/// the middle unless it is absurdly long).
+/// The name of the card's target when the member list knows it, and the whole
+/// ID, cleaned and capped.
 pub fn card_lines(app: &App, card: &UserCard) -> (Option<String>, String) {
     let name = app
         .known_members()
@@ -369,8 +346,7 @@ fn user_card<'a>(app: &'a App, card: &'a UserCard, window_height: f32) -> Elemen
     )
 }
 
-/// The bar above the composer that asks to join the room of a clicked pill.
-/// The question has the whole width; the buttons are on a row of their own.
+/// Asks to join the room of a clicked pill.
 pub fn join_bar(bar: &JoinBar) -> Element<'_, Message> {
     let question = format!("Join {}?", elide_middle(&bar.id, BAR_ID_CHARS));
     banner_with(

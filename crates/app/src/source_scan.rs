@@ -1,11 +1,5 @@
-//! Helpers for the tests that scan the app's own sources for a pattern (a
-//! widget built without the kit style, a theme built outside `theme.rs`).
-//! Test code only.
-//!
-//! The scans work on a *masked* copy of the code ([`mask`]): comments and the
-//! inside of string and character literals are blanked, so a `//` in
-//! `"https://"`, a `(` in a message or a `Theme::custom` in a doc comment is
-//! not mistaken for code.
+//! Test code only: helpers for the tests that scan the app's own sources for a pattern. The scans
+//! work on a masked copy ([`mask`]), so a `//` in `"https://"` is not mistaken for a comment.
 
 use std::path::{Path, PathBuf};
 
@@ -13,9 +7,8 @@ fn blank(c: char) -> char {
     if c == '\n' { '\n' } else { ' ' }
 }
 
-/// `code` with comments and the inside of string, raw string and character
-/// literals replaced by spaces (newlines kept), so every index and line number
-/// is the same as in `code`. The quotes themselves stay.
+/// `code` with comments and the inside of string and character literals replaced by spaces, so
+/// every index and line number stays the same. The quotes themselves stay.
 pub fn mask(code: &str) -> String {
     mask_chars(&code.chars().collect::<Vec<_>>())
         .into_iter()
@@ -99,8 +92,8 @@ fn mask_chars(chars: &[char]) -> Vec<char> {
     out
 }
 
-/// If a raw string (`r"`, `r#"`, `br##"`) starts at the `r` at `at`: its number
-/// of `#` and the index of the opening quote.
+/// For a raw string (`r"`, `r#"`, `br##"`) at `at`: its number of `#` and the index of the opening
+/// quote.
 fn raw_string_start(chars: &[char], at: usize) -> Option<(usize, usize)> {
     if at > 0
         && is_ident(chars[at - 1])
@@ -115,11 +108,8 @@ fn raw_string_start(chars: &[char], at: usize) -> Option<(usize, usize)> {
     (chars.get(j) == Some(&'"')).then_some((j - at - 1, j))
 }
 
-/// `source` without its test modules: each inline `#[cfg(test)] mod x { .. }`
-/// (after any further attributes) is blanked with spaces, newlines kept, so
-/// line numbers stay. What follows a test module is still production code and
-/// is kept. A `#[cfg(test)]` on a `use`, a statement, a function or an
-/// out-of-line `mod x;` hides nothing.
+/// Blanks each inline `#[cfg(test)] mod x { .. }` with spaces, so line numbers stay; what follows
+/// it is kept. A `#[cfg(test)]` on anything else, or on an out-of-line `mod x;`, hides nothing.
 pub fn production_part(source: &str) -> String {
     let chars: Vec<char> = source.chars().collect();
     let masked = mask_chars(&chars);
@@ -178,7 +168,6 @@ pub fn production_part(source: &str) -> String {
     out.into_iter().collect()
 }
 
-/// Every `.rs` file under the app's `src`, as its path and whole text.
 pub fn sources() -> Vec<(PathBuf, String)> {
     fn walk(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
         for entry in std::fs::read_dir(dir).expect("readable source dir") {
@@ -196,16 +185,14 @@ pub fn sources() -> Vec<(PathBuf, String)> {
     out
 }
 
-/// One call found by [`calls`].
 #[derive(Debug)]
 pub struct Call {
-    /// 1-based line of the call's name.
+    /// 1-based.
     pub line: usize,
     /// The call and the method chain that follows it, as written.
     pub chain: String,
-    /// The methods chained onto the call, in order, with the text of their
-    /// arguments (`("style", "kit::checkbox_style")`). Nested calls inside
-    /// the arguments are not listed.
+    /// The chained methods in order, each with the text of its arguments. Calls nested inside the
+    /// arguments are not listed.
     pub methods: Vec<(String, String)>,
 }
 
@@ -213,8 +200,7 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// The index just past the group that opens at `open` (a `(`, `[` or `{`) in
-/// masked code.
+/// The index just past the group that opens at `open`, in masked code.
 fn skip_group(masked: &[char], open: usize) -> usize {
     let mut depth = 0usize;
     for (i, &c) in masked.iter().enumerate().skip(open) {
@@ -232,11 +218,9 @@ fn skip_group(masked: &[char], open: usize) -> usize {
     masked.len()
 }
 
-/// The calls of the free function `name` in `code`: `name(...)` and every
-/// `.method(...)` chained onto it. A longer name that ends with `name`
-/// (`a_checkbox(`), a method (`.name(`) and a definition (`fn name(`) are not
-/// calls of it. Comments and string contents are ignored. The function under
-/// another name (`use .. as ..`) is not found: see [`renamed_imports`].
+/// Calls of the free function `name` and every `.method(...)` chained onto them. A longer name, a
+/// method and a definition are not calls of it. A renamed import (`use .. as ..`) is not found: see
+/// [`renamed_imports`].
 pub fn calls(code: &str, name: &str) -> Vec<Call> {
     let original: Vec<char> = code.chars().collect();
     let chars = mask_chars(&original);
@@ -293,9 +277,8 @@ pub fn calls(code: &str, name: &str) -> Vec<Call> {
     found
 }
 
-/// The `use` renames of any of `names` in `code`: `checkbox as cb`. A call
-/// through the new name would escape [`calls`], so a scan that must not miss
-/// one flags the rename itself. Each hit is the 1-based line and the name.
+/// `use` renames of any of `names` (`checkbox as cb`), which would escape [`calls`]: the 1-based
+/// line and the name.
 pub fn renamed_imports(code: &str, names: &[&str]) -> Vec<(usize, String)> {
     let chars = mask_chars(&code.chars().collect::<Vec<_>>());
     let mut hits = Vec::new();

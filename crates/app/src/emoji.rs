@@ -1,31 +1,25 @@
-//! Emoji shortcode lookups for the composer (plan Q18), on the `emojis` crate.
+//! Emoji lookups for the composer and the reaction picker.
 
-/// Most suggestions shown at once.
 pub const MAX_SUGGESTIONS: usize = 8;
 
-/// One emoji offered for a typed shortcode prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Suggestion {
-    /// The emoji itself.
     pub glyph: &'static str,
     /// The shortcode that matched, without colons.
     pub shortcode: &'static str,
 }
 
-/// Whether `c` may appear in a shortcode.
 pub fn is_shortcode_char(c: char) -> bool {
     matches!(c, 'a'..='z' | '0'..='9' | '_' | '+' | '-')
 }
 
-/// At most [`MAX_SUGGESTIONS`] emojis one of whose shortcodes starts with
-/// `query`, an exact shortcode first, then in CLDR order. Empty for an empty
-/// query or one with a character outside `[a-z0-9_+-]`.
+/// Emojis one of whose shortcodes starts with `query`: an exact shortcode first,
+/// then in CLDR order.
 pub fn suggest(query: &str) -> Vec<Suggestion> {
     if query.is_empty() || !query.chars().all(is_shortcode_char) {
         return Vec::new();
     }
     let mut found: Vec<Suggestion> = Vec::with_capacity(MAX_SUGGESTIONS);
-    // The exact match leads, whatever its place in the CLDR order.
     if let Some(emoji) = emojis::get_by_shortcode(query)
         && let Some(shortcode) = emoji.shortcodes().find(|code| *code == query)
     {
@@ -60,13 +54,11 @@ pub fn exact(token: &str) -> Option<&'static str> {
     emojis::get_by_shortcode(code).map(emojis::Emoji::as_str)
 }
 
-/// Most entries the reaction picker lists at once.
 pub const MAX_PICKER_RESULTS: usize = 64;
 
-/// Longest picker query that is matched; the rest is ignored.
+/// In characters; the rest of a longer query is ignored.
 const MAX_PICKER_QUERY: usize = 64;
 
-/// The quick row of the reaction picker (plan Q18).
 pub const QUICK_REACTIONS: [&str; 8] = [
     "\u{1F44D}",
     "\u{2764}\u{FE0F}",
@@ -78,12 +70,8 @@ pub const QUICK_REACTIONS: [&str; 8] = [
     "\u{2705}",
 ];
 
-/// What the reaction picker lists for `query`, at most
-/// [`MAX_PICKER_RESULTS`], each emoji once.
-///
-/// An empty (or blank) query gives the quick row followed by the first
-/// group. Otherwise an emoji matches when the query (trimmed, lowercase) is
-/// part of its name or of one of its shortcodes, in CLDR order.
+/// An empty query gives the quick row and the first group. Otherwise an emoji
+/// matches when the query is part of its name or of a shortcode, in CLDR order.
 pub fn picker_results(query: &str) -> Vec<&'static str> {
     let query: String = query
         .trim()

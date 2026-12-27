@@ -1,19 +1,12 @@
-//! Motion-JPEG from cameras (plan Task 9, Q10): each frame decoded by
-//! `zune-jpeg` to BGRA, then converted to NV12 (BT.709, limited range).
+//! Motion-JPEG from cameras, decoded by `zune-jpeg` to BGRA, then converted to
+//! NV12.
 //!
-//! A 4K frame takes one core about 27 ms to decode, more than a 60 fps
-//! frame's 16.7 ms, so [`MjpegPool`] keeps two frames in flight on two
-//! threads and hands them on in order. A frame that comes while both are
-//! busy is dropped: latency never builds up behind a slow decoder.
+//! A 4K frame takes one core about 27 ms to decode, more than a 60 fps frame's
+//! 16.7 ms, so [`MjpegPool`] decodes two at once and hands them on in order. A
+//! frame that comes while both decoders are busy is dropped, so latency never
+//! builds up.
 //!
-//! Many cameras leave the Huffman tables out of their frames, as Motion-JPEG
-//! allows (it fixes them to the JPEG standard's, Annex K.3). zune-jpeg fills
-//! those in only for frames marked as AVI Motion-JPEG (an `AVI1` APP0
-//! segment, `decoder.rs:583`, `misc.rs:291`), so a frame without tables is
-//! given that mark first ([`marked`]).
-//!
-//! JPEG data comes from the camera and is untrusted: a frame that does not
-//! decode is skipped (zune-jpeg is pure Rust; its limits are its own).
+//! JPEG data is untrusted: a frame that does not decode is skipped.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -29,24 +22,23 @@ use zune_jpeg::zune_core::options::DecoderOptions;
 
 use crate::{ColorSpace, CpuFrame, Matrix, PixelFormat, Plane, Range, VideoError, convert};
 
-/// What we send: BT.709, limited range.
+/// What we send.
 const SENT: ColorSpace = ColorSpace {
     matrix: Matrix::Bt709,
     range: Range::Limited,
 };
 
-/// Frames decoded at once.
 pub const WORKERS: usize = 2;
 
-/// The largest side we decode: 8K. A camera's header that claims more is
-/// refused before any buffer is made for it.
+/// 8K. A header that claims more is refused before any buffer is made for it.
 const MAX_SIDE: usize = 8192;
 
 /// The `AVI1` APP0 segment: marker, length 7 (with itself), `AVI1\0`.
 const AVI1: [u8; 9] = [0xFF, 0xE0, 0x00, 0x07, b'A', b'V', b'I', b'1', 0];
 
-/// `jpeg`, marked as AVI Motion-JPEG after its start when no Huffman table
-/// (DHT segment) comes before its scan, so the standard tables are used.
+/// Cameras may leave out the standard Huffman tables (JPEG Annex K.3), as
+/// Motion-JPEG allows, but zune-jpeg fills them in only for frames with an `AVI1`
+/// segment: adds one when no table (DHT) comes before the scan.
 fn marked(jpeg: &[u8]) -> Cow<'_, [u8]> {
     if jpeg.get(..2) != Some(&[0xFF, 0xD8]) {
         return Cow::Borrowed(jpeg);
@@ -54,9 +46,9 @@ fn marked(jpeg: &[u8]) -> Cow<'_, [u8]> {
     let mut i = 2;
     while let Some(&[0xFF, marker]) = jpeg.get(i..i + 2) {
         match marker {
-            // A table: nothing to do.
+            // DHT: a table.
             0xC4 => return Cow::Borrowed(jpeg),
-            // The scan: no table before it.
+            // SOS: the scan.
             0xDA => break,
             // Fill bytes before a marker.
             0xFF => i += 1,
@@ -77,11 +69,7 @@ fn marked(jpeg: &[u8]) -> Cow<'_, [u8]> {
     Cow::Owned(out)
 }
 
-/// Decodes one JPEG frame to NV12.
-///
-/// # Errors
-/// [`VideoError::InvalidBitstream`] for data that is not a JPEG image we
-/// can decode (or one larger than 8K).
+/// Decodes one frame to NV12. Refuses an image larger than 8K.
 pub fn decode(bytes: &[u8], timestamp: Duration) -> Result<CpuFrame, VideoError> {
     let options = DecoderOptions::default()
         .jpeg_set_out_colorspace(ZColorSpace::BGRA)
@@ -119,27 +107,25 @@ struct Job {
     timestamp: Duration,
 }
 
-/// Decoded frames waiting for the ones before them.
+/// Decoded frames waiting for the ones before them; `None` did not decode.
 struct Reorder {
     next: u64,
     done: BTreeMap<u64, Option<CpuFrame>>,
 }
 
-/// Where decoded frames go, in order.
+/// Takes decoded frames in the order they were submitted.
 pub(crate) type Deliver = Box<dyn FnMut(CpuFrame) + Send>;
 
-/// Two decoders and the order they hand frames on in.
 pub(crate) struct MjpegPool {
     jobs: Option<mpsc::Sender<Job>>,
     in_flight: Arc<AtomicUsize>,
     next_seq: u64,
     workers: Vec<JoinHandle<()>>,
-    /// Frames dropped because both decoders were busy.
+    /// Because both decoders were busy.
     dropped: u64,
 }
 
 impl MjpegPool {
-    /// Starts the decoders; frames go to `deliver`, in the order submitted.
     pub(crate) fn new(deliver: Deliver) -> Self {
         let (tx, rx) = mpsc::channel::<Job>();
         let rx = Arc::new(Mutex::new(rx));
@@ -171,8 +157,7 @@ impl MjpegPool {
         }
     }
 
-    /// Queues a frame; `false` when both decoders are busy and it is
-    /// dropped.
+    /// `false` when both decoders are busy and the frame is dropped.
     pub(crate) fn submit(&mut self, bytes: Vec<u8>, timestamp: Duration) -> bool {
         if self.workers.is_empty() || self.in_flight.load(Ordering::Acquire) >= self.workers.len() {
             self.dropped += 1;

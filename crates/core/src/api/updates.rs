@@ -1,33 +1,28 @@
-//! Update checks (Phase 7 plan Task 9, Q7): which mechanism this copy of
-//! Twicecat updates through, and when a check is due.
+//! Which mechanism this copy of Twicecat updates through, and when a check is
+//! due.
 
 #[cfg(any(target_os = "linux", test))]
 use std::path::Path;
 use std::time::Duration;
 
-/// How this copy of Twicecat gets new versions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateMechanism {
-    /// Windows, macOS, an unpacked `.tar.zst`, a build from source, and the
-    /// Linux packages nothing updates (a Flatpak bundle with no repository,
-    /// a `.deb` or `.rpm` installed from a downloaded file): an opt-in
-    /// check, once a day, that shows a link to the release page. Nothing is
-    /// downloaded or run.
+    /// Nothing updates this copy (Windows, macOS, a build from source, a
+    /// downloaded package): an opt-in daily check shows a link to the release
+    /// page.
     CheckAndLink,
-    /// An AppImage (`APPIMAGE` is set). Checked like `CheckAndLink` until it
-    /// can update itself.
+    /// Checked like `CheckAndLink`, and can install the update itself.
     AppImage,
-    /// A Flatpak installed from a repository: Flatpak updates it.
+    /// Installed from a repository, which Flatpak updates it from.
     Flatpak,
-    /// Installed under `/usr` with Twicecat's apt or dnf repository set up,
-    /// or from the AUR: the package manager updates it.
+    /// Installed under `/usr` with Twicecat's apt or dnf repository set up, or
+    /// from the AUR.
     PackageManager,
 }
 
-/// Whether this Flatpak comes from a repository that Flatpak updates it
-/// from: `TWICECAT_FLATPAK_REMOTE=1` at build time (`value`), set by the
-/// manifest once the bundle carries `--repo-url` (plan Q15). The sandbox
-/// cannot see its origin (`/.flatpak-info` has none), so the build says it.
+/// `value` is `TWICECAT_FLATPAK_REMOTE` at build time, set by the manifest of a
+/// Flatpak that comes from a repository. The sandbox cannot see its own origin,
+/// so the build says it.
 #[cfg(any(target_os = "linux", test))]
 fn flatpak_remote(value: Option<&str>) -> bool {
     value == Some("1")
@@ -37,22 +32,18 @@ fn flatpak_remote(value: Option<&str>) -> bool {
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Install<'a> {
-    /// `/.flatpak-info` exists: this is a Flatpak.
+    /// `/.flatpak-info` exists.
     pub flatpak: bool,
-    /// The Flatpak was built to come from a repository
-    /// (`TWICECAT_FLATPAK_REMOTE`).
+    /// Built with `TWICECAT_FLATPAK_REMOTE`.
     pub flatpak_remote: bool,
     /// `APPIMAGE` is set.
     pub appimage: bool,
-    /// The running binary.
     pub exe: &'a Path,
-    /// A package manager can update Twicecat: its apt or dnf repository
-    /// entry exists, or pacman installed it ([`package_repository`]).
+    /// See [`package_repository`].
     pub repository: bool,
 }
 
 impl UpdateMechanism {
-    /// The mechanism of the running copy.
     pub fn current() -> Self {
         #[cfg(target_os = "linux")]
         {
@@ -71,11 +62,9 @@ impl UpdateMechanism {
         }
     }
 
-    /// The Linux rules: a Flatpak from a repository, then an AppImage (its
-    /// files are mounted under `/tmp`), then a binary under `/usr` but not
-    /// `/usr/local` (where copies built by hand go) that a package manager
-    /// can update; anything else checks, including a Flatpak bundle and a
-    /// package installed from a downloaded file, which nothing updates.
+    /// `/usr/local` does not count as packaged: copies built by hand go there.
+    /// A Flatpak bundle or a package installed from a downloaded file has
+    /// nothing to update it, so it checks.
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn detect(install: Install<'_>) -> Self {
         let packaged = install.exe.starts_with("/usr") && !install.exe.starts_with("/usr/local");
@@ -94,16 +83,15 @@ impl UpdateMechanism {
         }
     }
 
-    /// Whether Twicecat checks for updates itself (when the user lets it).
+    /// When the user lets it.
     pub fn checks_itself(self) -> bool {
         matches!(self, Self::CheckAndLink | Self::AppImage)
     }
 }
 
-/// Whether a package manager updates Twicecat on the system under `root`:
-/// the apt or dnf repository entry the install instructions (plan Task 12)
-/// and the packages themselves (Q15) put in place, or pacman's record of the
-/// AUR package `twicecat-bin`, which AUR helpers update.
+/// Whether a package manager updates Twicecat on the system under `root`: its
+/// apt or dnf repository entry exists, or pacman's record of the AUR package
+/// `twicecat-bin`.
 #[cfg(any(target_os = "linux", test))]
 fn package_repository(root: &Path) -> bool {
     let entries = [
@@ -121,7 +109,6 @@ fn package_repository(root: &Path) -> bool {
         })
 }
 
-/// How often a check is due.
 pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Whether a check is due at `now` (seconds since the Unix epoch) after one
@@ -163,9 +150,8 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
     }
 }
 
-/// `(major, minor, patch, is_release)`: a release sorts after its
-/// pre-releases. Pre-releases of one version are not ordered among
-/// themselves (they compare equal).
+/// `(major, minor, patch, is_release)`: a release sorts after its pre-releases,
+/// which compare equal among themselves.
 fn parse_version(text: &str) -> Option<(u64, u64, u64, bool)> {
     let text = text.strip_prefix('v').unwrap_or(text);
     let (core, pre) = match text.split_once('-') {

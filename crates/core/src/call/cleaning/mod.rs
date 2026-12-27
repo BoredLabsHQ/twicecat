@@ -1,23 +1,12 @@
-//! Cleaning other people's voices (plan Task 16): which remote voices get a
-//! DeepFilterNet3 filter of their own on this device (at most
-//! `limits::CLEANING_FILTERS`), and each voice's status for the participant
-//! list. One per call, shared by its SFU connections (they feed one voice
-//! engine). The model is compiled once per call and each voice gets its own
-//! state; both are made off the audio thread. The engine runs the filters
-//! of voices that talk, at most `limits::CLEANED_VOICES` at once (voices set
-//! to always first, then the loudest), and rests those of quiet voices.
+//! Cleaning other people's voices: which remote voices get a DeepFilterNet3
+//! filter of their own on this device, and each voice's status for the
+//! participant list. One per call, shared by its SFU connections (they feed one
+//! voice engine).
 //!
-//! With the GPU setting the call loads one bank (a batched graph, one row
-//! per voice, `limits::CLEANING_FILTERS` rows) instead: every voice given a
-//! row is cleaned in one GPU call per frame while it talks, and the CPU
-//! filters take over for the rest of the call when no GPU starts or the bank
-//! gives up.
-//!
-//! Voices their sender's device already cleans are left alone
-//! ([`SkipCleaned`]): Twicecat announces its microphone's suppressor in a
-//! LiveKit data message ([`ANNOUNCE_KEY`]; older builds set a participant
-//! attribute, still read), and LiveKit's web and mobile clients flag their
-//! tracks (the browser's noise suppression, Krisp).
+//! The model is compiled once per call; models and filters are made off the
+//! audio thread. With the GPU setting the call loads one bank (a batched graph,
+//! one row per voice) instead, and the CPU filters take over for the rest of
+//! the call when no GPU starts or the bank gives up.
 
 mod policy;
 #[cfg(test)]
@@ -46,18 +35,13 @@ use crate::gpu_enhancement;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
-    /// No filter.
     Plain,
-    /// Waits for the model.
     AwaitingModel,
-    /// Its filter is being made.
     Creating,
-    /// Its filter runs.
     Cleaned,
     /// Cleaned in this row of the GPU bank.
     Row(usize),
-    /// Its filter failed (or could not be handed over); not retried in this
-    /// call.
+    /// Its filter failed or could not be handed over; not retried in this call.
     Failed,
 }
 
@@ -75,8 +59,8 @@ struct Entry {
     state: State,
     /// Told to the engine: cleaned first when too many talk at once.
     priority: bool,
-    /// When its filter was handed to the engine, which plugs it in on its
-    /// next frame: before that the flag is still down.
+    /// When its filter was handed to the engine, which plugs it in on its next
+    /// frame: before that the flag is still down.
     handed_over: Option<Instant>,
 }
 
@@ -91,9 +75,7 @@ enum Model {
     Missing,
 }
 
-/// The call's GPU bank, with the GPU setting.
 enum Gpu {
-    /// Not loaded (the setting is off, or no voice needed it yet).
     Absent,
     Loading,
     /// In the engine; `rows[r]`: row `r` is taken.
@@ -102,8 +84,8 @@ enum Gpu {
         status: DeepFilterStatus,
         rows: Vec<bool>,
     },
-    /// No GPU started (or it was too slow at warm-up, or the GPU parts are
-    /// missing): the CPU cleans.
+    /// No GPU started, it was too slow at warm-up, or the GPU parts are
+    /// missing: the CPU cleans.
     Unavailable,
     /// It gave up in this call (why): the CPU cleans.
     GaveUp(EnhancerBackend),
@@ -115,8 +97,8 @@ struct Inner {
     voice: Option<Voice>,
     model: Model,
     voices: BTreeMap<String, Entry>,
-    /// What senders say about their voice, by identity (absent: nothing),
-    /// kept while they are in the call, playing or not.
+    /// By identity (absent: nothing), kept while they are in the call, playing
+    /// or not.
     claims: HashMap<String, Claim>,
     next_joined: u64,
     flags: SharedFlags,
@@ -130,11 +112,9 @@ struct Inner {
 type BankLoader = Arc<dyn Fn(f32) -> Result<Option<gpu_enhancement::Bank>, String> + Send + Sync>;
 type ModelLoader = Arc<dyn Fn() -> Option<DeepFilterModel> + Send + Sync>;
 
-/// How the call gets its GPU bank and its CPU model (blocking): the real
-/// ones, or fakes in unit tests.
+/// Blocking. Replaced by fakes in unit tests.
 #[derive(Clone)]
 struct Loaders {
-    /// A bank of `limits::CLEANING_FILTERS` rows with the attenuation limit;
     /// `Ok(None)`: no GPU keeps up.
     bank: BankLoader,
     model: ModelLoader,
@@ -155,7 +135,6 @@ impl Loaders {
     }
 }
 
-/// See the module docs. Cheap to clone.
 #[derive(Clone)]
 pub(crate) struct Cleaning(Arc<Mutex<Inner>>);
 
@@ -170,8 +149,6 @@ impl Cleaning {
         Self::with_loaders(voice, settings, choices, flags, backend, Loaders::real())
     }
 
-    /// As [`new`](Self::new), with the loaders of the GPU bank and the CPU
-    /// model given (unit tests plug in fakes).
     fn with_loaders(
         voice: Option<Voice>,
         settings: RemoteCleaning,
@@ -203,7 +180,6 @@ impl Cleaning {
         self.0.lock().expect("cleaning lock")
     }
 
-    /// A remote voice started playing as `source`.
     pub(crate) fn add(&self, identity: &str, source: SourceId, flag: CleaningFlag) {
         {
             let mut inner = self.lock();
@@ -224,8 +200,8 @@ impl Cleaning {
         self.reconcile();
     }
 
-    /// A remote voice stopped (its source is removed, and with it its
-    /// filter); another may now fit under the limit.
+    /// The voice's source is removed, and its filter with it; another voice may
+    /// now fit under the limit.
     pub(crate) fn remove(&self, identity: &str) {
         let removed = {
             let mut inner = self.lock();
@@ -247,8 +223,7 @@ impl Cleaning {
         }
     }
 
-    /// What `identity`'s sender says about its voice now (`Claim::None` as
-    /// it leaves).
+    /// `Claim::None` as the sender leaves.
     pub(crate) fn set_claim(&self, identity: &str, claim: Claim) {
         let changed = {
             let mut inner = self.lock();
@@ -264,8 +239,8 @@ impl Cleaning {
         }
     }
 
-    /// New settings: a new attenuation limit goes to the running filters,
-    /// the rest decides again which voices are cleaned.
+    /// A new attenuation limit goes to the running filters; the rest decides
+    /// again which voices are cleaned.
     pub(crate) fn set_settings(
         &self,
         settings: RemoteCleaning,
@@ -462,8 +437,8 @@ impl Cleaning {
         });
     }
 
-    /// Plugs a loaded bank into the engine if the GPU is still wanted;
-    /// returns it otherwise.
+    /// Plugs a loaded bank into the engine if the GPU is still wanted; returns
+    /// it otherwise.
     fn hand_over_bank(
         &self,
         loaded: Result<Option<gpu_enhancement::Bank>, String>,
@@ -571,10 +546,10 @@ impl Cleaning {
         None
     }
 
-    /// About once a second while any filter is plugged in: notices filters
-    /// that failed on the audio thread (it plays the voice as it came and
-    /// clears its flag), and republishes the statuses (a voice over the
-    /// limit of talkers shows it).
+    /// About once a second while any filter is plugged in: notices filters that
+    /// failed on the audio thread (it plays the voice as it came and clears its
+    /// flag), and republishes the statuses (a voice over the limit of talkers
+    /// shows it).
     fn watch_failures(&self) {
         let weak = Arc::downgrade(&self.0);
         tokio::spawn(async move {
@@ -638,8 +613,8 @@ fn upgrade(weak: &Weak<Mutex<Inner>>) -> Option<Cleaning> {
     weak.upgrade().map(Cleaning)
 }
 
-/// Writes every voice's status into the shared flags (read by the
-/// participant list), and nudges it when something changed.
+/// Writes every voice's status into the shared flags, and nudges the
+/// participant list when something changed.
 fn publish(inner: &Inner, decisions: &HashMap<String, Decision>) {
     let missing = matches!(inner.model, Model::Missing);
     let statuses: HashMap<String, CleaningStatus> = inner
@@ -685,7 +660,7 @@ fn publish(inner: &Inner, decisions: &HashMap<String, Decision>) {
     }
 }
 
-/// Where the voices cleaned now are cleaned (`None`: none is).
+/// `None`: no voice is cleaned now.
 fn where_cleaned(inner: &Inner) -> Option<EnhancerBackend> {
     let mut states = inner.voices.values().map(|e| e.state);
     if states.clone().any(|s| matches!(s, State::Row(_))) {

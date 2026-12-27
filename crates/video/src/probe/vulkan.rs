@@ -1,12 +1,9 @@
-//! The Vulkan side of the probe: every physical device, its video queues,
-//! its H.264 and H.265 encode capabilities and the extensions our capture
-//! import needs. Uses `ash` 0.38 (Vulkan 1.3.281 headers): its video
-//! extensions are raw function tables, called here directly.
+//! The Vulkan side of the probe. `ash` 0.38's video extensions are raw function
+//! tables, called here directly.
 //!
-//! `unsafe`: every Vulkan call is FFI into the loader and driver. Each one
-//! is given handles this function made (instance, physical devices) and
-//! structures that live until the call returns; the instance is destroyed
-//! once, last, by [`InstanceGuard`].
+//! `unsafe`: every Vulkan call is FFI into the loader and driver, given handles this
+//! module made and structures that live until the call returns; [`InstanceGuard`]
+//! destroys the instance once, last.
 
 use std::ffi::CStr;
 
@@ -21,7 +18,7 @@ const H264_LEVELS: [u32; 19] = [
 /// H.265 `general_level_idc` (30 × level) by `StdVideoH265LevelIdc`.
 const H265_LEVELS: [u32; 13] = [30, 60, 63, 90, 93, 120, 123, 150, 153, 156, 180, 183, 186];
 
-/// `VK_KHR_video_encode_av1` (newer than our `ash`'s headers).
+/// Newer than our `ash`'s headers.
 const AV1_ENCODE: &CStr = c"VK_KHR_video_encode_av1";
 
 /// Destroys the instance when the probe ends, however it ends.
@@ -141,8 +138,8 @@ fn describe(
     })
 }
 
-/// Whether a queue family encodes video, and every codec operation the
-/// device's video queues offer.
+/// Whether a queue family encodes video, and every codec operation the video
+/// queues offer.
 fn queues(
     instance: &ash::Instance,
     device: vk::PhysicalDevice,
@@ -177,8 +174,7 @@ fn queues(
     (encode, all)
 }
 
-/// The encode capabilities for `op` at 8-bit 4:2:0: Constrained Baseline
-/// for H.264 (what we send), Main for H.265.
+/// At 8-bit 4:2:0: Constrained Baseline for H.264 (what we send), Main for H.265.
 fn encode_caps(
     video: &ash::khr::video_queue::Instance,
     device: vk::PhysicalDevice,

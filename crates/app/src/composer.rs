@@ -1,9 +1,5 @@
-//! The message composer: a `text_editor` buffer with markdown, mention and
-//! emoji autocomplete, reply and edit modes, and typing notices (plan Q13,
-//! Q17, Q18).
-//!
-//! Everything here is pure state: no command is sent from this module and no
-//! clock is read. Callers pass the current [`Instant`], so tests script time.
+//! The message composer. Pure state: no command is sent from here and no clock is
+//! read; callers pass the current [`Instant`].
 
 use crate::keymap::Keymap;
 use std::fmt;
@@ -20,72 +16,53 @@ use crate::emoji;
 use crate::state::Message;
 use crate::text_safety::one_line_capped;
 
-/// Least time between two `SearchMembers` commands (plan Q18). Each search
-/// loads and sorts the room's member list in the core, so a burst of
-/// keystrokes is coalesced into one trailing search.
+/// Least time between two `SearchMembers` commands: each one loads and sorts the
+/// room's member list in the core.
 pub const MEMBER_SEARCH_INTERVAL: Duration = Duration::from_millis(150);
 
-/// Least time between two `SetTyping(true)` commands (plan Q13).
+/// Least time between two `SetTyping(true)` commands.
 pub const TYPING_INTERVAL: Duration = Duration::from_secs(3);
 
-/// Longest mention query, in characters.
+/// In characters.
 pub const MAX_MENTION_QUERY: usize = 64;
 
-/// Longest emoji shortcode query, in characters.
+/// In characters.
 pub const MAX_EMOJI_QUERY: usize = 32;
 
-/// Longest mention label (display name) inserted, in characters.
+/// Longest display name inserted, in characters.
 pub const MAX_LABEL_CHARS: usize = 64;
 
-/// Most mentions kept for one message.
+/// For one message.
 pub const MAX_MENTIONS: usize = 64;
 
-/// A key the composer cares about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
-    /// Enter or Return.
     Enter,
-    /// Tab.
     Tab,
-    /// Arrow up.
     Up,
-    /// Arrow down.
     Down,
-    /// Escape.
     Escape,
-    /// Any other key.
     Other,
 }
 
-/// The part of a key press the bindings depend on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyInput {
-    /// The key.
     pub key: Key,
-    /// Shift is held.
     pub shift: bool,
 }
 
-/// What a key press does in the composer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    /// Leave it to the editor's default bindings.
     Default,
-    /// Send the message.
     Send,
-    /// Insert a line break.
     Newline,
-    /// Pick the highlighted suggestion.
     Pick,
-    /// Highlight the next suggestion.
     Next,
-    /// Highlight the previous suggestion.
     Previous,
     /// Close the suggestions, or cancel reply and edit.
     Escape,
 }
 
-/// The pure key bindings of plan Q17.
 pub fn bind(input: KeyInput, suggestions_open: bool) -> Decision {
     match input.key {
         Key::Enter if input.shift => Decision::Newline,
@@ -99,23 +76,18 @@ pub fn bind(input: KeyInput, suggestions_open: bool) -> Decision {
     }
 }
 
-/// A composer key command that travels as a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposerKey {
-    /// Send the message.
     Send,
-    /// Pick the highlighted suggestion.
     Pick,
-    /// Highlight the next suggestion.
     Next,
-    /// Highlight the previous suggestion.
     Previous,
     /// Close the suggestions, or cancel reply and edit.
     Escape,
 }
 
 impl Decision {
-    /// The message for a decision that is not left to the editor.
+    /// `None` for a decision left to the editor.
     pub fn message(self) -> Option<Message> {
         let key = match self {
             Self::Default | Self::Newline => return None,
@@ -129,10 +101,9 @@ impl Decision {
     }
 }
 
-/// Ctrl+V (paste, which may be a picture the editor cannot take) and the
-/// chords of `keymap` (Ctrl+K, Ctrl+U, Alt+Up, ... or the user's own), which
-/// the editor must neither type nor use to move the cursor. Enter, Up, Down,
-/// Tab and Esc are not chords: `bind` decides those.
+/// The app's messages for keys the editor must neither type nor use to move the
+/// cursor: the chords of `keymap`, and Ctrl+V, as the clipboard may hold a
+/// picture the editor cannot take.
 fn shortcut(press: &KeyPress, keymap: &Keymap) -> Option<Message> {
     if let Some(found) = keymap.shortcut_for(&press.modified_key, press.modifiers)
         && crate::keys::composer_takes(found)
@@ -152,10 +123,8 @@ fn shortcut(press: &KeyPress, keymap: &Keymap) -> Option<Message> {
         .then_some(Message::PasteRequested)
 }
 
-/// [`binding`] for an editor that may be inert: a dialog, card or screen is
-/// over the room, or no room is open. An inert editor passes only the app's
-/// shortcuts (Esc and the chords, which close or switch layers); Enter, Tab,
-/// Up, Down and Paste are not sent on to the app.
+/// [`binding`] for an editor that may be inert (something is over the room, or no
+/// room is open). An inert editor passes only the app's shortcuts.
 pub fn gated_binding(
     press: KeyPress,
     suggestions_open: bool,
@@ -170,7 +139,7 @@ pub fn gated_binding(
     }
 }
 
-/// The adapter for `text_editor::key_binding`; `keymap` gives the chords.
+/// The adapter for `text_editor::key_binding`.
 pub fn binding(
     press: KeyPress,
     suggestions_open: bool,
@@ -201,8 +170,7 @@ pub fn binding(
     }
 }
 
-/// An editor action whose `Debug` shows only its kind: `Edit::Paste` would
-/// print the pasted text.
+/// `Debug` shows only the kind: `Edit::Paste` would print the pasted text.
 #[derive(Clone)]
 pub struct EditorAction(pub Action);
 
@@ -229,45 +197,40 @@ impl fmt::Debug for EditorAction {
     }
 }
 
-/// Widget ID of the composer's editor, focused after Reply and Edit.
 pub const COMPOSER_ID: &str = "composer";
 
-/// What the next send does.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Mode {
-    /// A new message.
     #[default]
     Normal,
-    /// A reply to the timeline item with this ID.
+    /// Holds the timeline item's ID.
     Reply(String),
-    /// An edit of the timeline item with this ID.
+    /// Holds the timeline item's ID.
     Edit(String),
 }
 
-/// A token being typed right before the cursor.
+/// A token being typed right before the cursor, without its sigil.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Token {
-    /// `@` and what follows it.
     Mention(String),
-    /// `:` and what follows it.
     Emoji(String),
 }
 
-/// The token that ends at the cursor, at (`line`, byte `column`) of `text`.
+/// `column` is in bytes.
 pub fn token_before_cursor(text: &str, line: usize, column: usize) -> Option<Token> {
     let line = text.split('\n').nth(line)?;
     token_in_line(line, column)
 }
 
-/// Whether a token may start after `previous` (`None` at the line start).
+/// `previous` is `None` at the line start.
 fn is_word_start(previous: Option<char>) -> bool {
     previous.is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '_' | ':' | '@'))
 }
 
+/// Looks only at the run of non-blank characters that ends at the cursor, bounded
+/// so a pasted megabyte line costs nothing.
 fn token_in_line(line: &str, column: usize) -> Option<Token> {
     let before = line.get(..column)?;
-    // The run of non-blank characters that ends at the cursor, bounded so a
-    // pasted megabyte line costs nothing.
     let start = before
         .char_indices()
         .rev()
@@ -312,12 +275,9 @@ pub fn closed_shortcode_before_cursor(line: &str, column: usize) -> Option<(usiz
     Some((start - 1, glyph))
 }
 
-/// What to do about the member search after a query change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchStep {
-    /// Nothing.
     Idle,
-    /// Send `SearchMembers` with this query now.
     Send(String),
     /// Call [`SearchGate::timer_fired`] after this long.
     Arm(Duration),
@@ -333,7 +293,6 @@ pub struct SearchGate {
 }
 
 impl SearchGate {
-    /// The query now wanted.
     pub fn query(&mut self, query: &str, now: Instant) -> SearchStep {
         if self.wanted.as_deref() == Some(query) {
             return SearchStep::Idle;
@@ -364,7 +323,6 @@ impl SearchGate {
         }
     }
 
-    /// The timer armed by [`SearchStep::Arm`] fired.
     pub fn timer_fired(&mut self, now: Instant) -> SearchStep {
         self.armed = false;
         let Some(query) = self.pending.take() else {
@@ -380,14 +338,12 @@ impl SearchGate {
         }
     }
 
-    /// No query is wanted any more.
     pub fn cancel(&mut self) {
         self.wanted = None;
         self.pending = None;
     }
 }
 
-/// Throttle for `SetTyping` (plan Q13).
 #[derive(Debug, Default)]
 pub struct TypingGate {
     last_sent: Option<Instant>,
@@ -395,7 +351,7 @@ pub struct TypingGate {
 }
 
 impl TypingGate {
-    /// The buffer was edited. `Some(flag)` is a `SetTyping` to send.
+    /// `Some(flag)` is a `SetTyping` to send.
     pub fn edited(&mut self, non_empty: bool, now: Instant) -> Option<bool> {
         if !non_empty {
             return self.stop().then_some(false);
@@ -411,48 +367,38 @@ impl TypingGate {
         Some(true)
     }
 
-    /// The user stopped for good (send, room switch). `true` when a
-    /// `SetTyping(false)` is due.
+    /// `true` when a `SetTyping(false)` is due.
     pub fn stop(&mut self) -> bool {
         let was_active = self.active;
         *self = Self::default();
         was_active
     }
 
-    /// Forget everything without a notice (logout).
+    /// Forgets everything without a notice (logout).
     pub fn reset(&mut self) {
         *self = Self::default();
     }
 }
 
-/// The suggestion list under the editor.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Suggestions {
-    /// No list.
     #[default]
     Closed,
-    /// Members for an `@query`; empty until the core answers.
+    /// Empty until the core answers.
     Mentions {
-        /// The query the list belongs to.
         query: String,
-        /// The members, at most [`emoji::MAX_SUGGESTIONS`].
+        /// At most [`emoji::MAX_SUGGESTIONS`].
         members: Vec<Member>,
-        /// The highlighted row.
         selected: usize,
     },
-    /// Emojis for a `:query`.
     Emoji {
-        /// The query the list belongs to.
         query: String,
-        /// The emojis.
         items: Vec<emoji::Suggestion>,
-        /// The highlighted row.
         selected: usize,
     },
 }
 
 impl Suggestions {
-    /// Number of rows.
     pub fn len(&self) -> usize {
         match self {
             Self::Closed => 0,
@@ -461,17 +407,15 @@ impl Suggestions {
         }
     }
 
-    /// Whether there is no row.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Whether the list has rows to pick from, which changes what Enter does.
+    /// Has rows to pick from, which changes what Enter does.
     pub fn is_open(&self) -> bool {
         !self.is_empty()
     }
 
-    /// The highlighted row.
     pub fn selected(&self) -> usize {
         match self {
             Self::Closed => 0,
@@ -480,31 +424,23 @@ impl Suggestions {
     }
 }
 
-/// What a buffer change asks the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Effects {
-    /// The member search step.
     pub search: SearchStep,
     /// A `SetTyping` to send.
     pub typing: Option<bool>,
 }
 
-/// The composer state of the open room.
 pub struct Composer {
     content: text_editor::Content,
-    /// Mentions picked from the suggestions; only those whose label is still
-    /// in the text are sent.
+    /// Picked from the suggestions; only those whose label is still in the text are
+    /// sent.
     pub mentions: Vec<MentionRef>,
-    /// What the next send does.
     pub mode: Mode,
-    /// The suggestion list.
     pub suggestions: Suggestions,
-    /// Member search rate limit.
     pub search: SearchGate,
-    /// Typing notice throttle.
     pub typing: TypingGate,
-    /// The draft that an edit replaced in the buffer; kept in memory only,
-    /// never logged (`Debug` shows no text).
+    /// The text an edit replaced in the buffer. In memory only, never logged.
     saved_draft: Option<String>,
 }
 
@@ -525,7 +461,6 @@ impl Default for Composer {
 }
 
 impl Composer {
-    /// An empty composer.
     pub fn new() -> Self {
         Self {
             content: text_editor::Content::new(),
@@ -538,12 +473,11 @@ impl Composer {
         }
     }
 
-    /// The buffer, for the editor widget.
     pub fn content(&self) -> &text_editor::Content {
         &self.content
     }
 
-    /// The text, lines joined with `\n`.
+    /// The lines joined with `\n`.
     pub fn text(&self) -> String {
         let mut text = String::new();
         for (i, line) in self.content.lines().enumerate() {
@@ -555,9 +489,8 @@ impl Composer {
         text
     }
 
-    /// What the **Emoji** button types at the cursor: `:` where a shortcode
-    /// can start (the field start, after a blank), else a space and `:`.
-    /// The suggestion list then opens as soon as two letters follow.
+    /// What the **Emoji** button types: `:`, after a space where a shortcode could
+    /// not start.
     pub fn emoji_opener(&self) -> &'static str {
         let position = self.content.cursor().position;
         let before = self
@@ -570,12 +503,10 @@ impl Composer {
         }
     }
 
-    /// Whether the buffer holds nothing at all.
     pub fn is_empty(&self) -> bool {
         self.content.is_empty()
     }
 
-    /// Applies an editor action and reports what to send.
     pub fn apply(&mut self, action: Action, now: Instant) -> Effects {
         let is_edit = action.is_edit();
         let closing_colon = matches!(action, Action::Edit(Edit::Insert(':')));
@@ -592,12 +523,11 @@ impl Composer {
         Effects { search, typing }
     }
 
-    /// The text of line `index`.
     fn line_text(&self, index: usize) -> Option<String> {
         self.content.line(index).map(|line| line.text.into_owned())
     }
 
-    /// The token that ends at the cursor, when nothing is selected.
+    /// `None` while something is selected.
     fn current_token(&self) -> Option<Token> {
         let cursor = self.content.cursor();
         if cursor.selection.is_some() {
@@ -607,7 +537,7 @@ impl Composer {
         token_in_line(&line, cursor.position.column)
     }
 
-    /// Replaces the bytes `start..end` of `line` with `text`.
+    /// Replaces the bytes `start..end` of `line`.
     fn replace(&mut self, line: usize, start: usize, end: usize, text: String) {
         self.content.move_to(Cursor {
             position: Position { line, column: end },
@@ -620,7 +550,6 @@ impl Composer {
             .perform(Action::Edit(Edit::Paste(Arc::new(text))));
     }
 
-    /// Turns a just-closed `:shortcode:` before the cursor into its emoji.
     fn complete_shortcode(&mut self) {
         let cursor = self.content.cursor();
         let Some(line) = self.line_text(cursor.position.line) else {
@@ -640,7 +569,8 @@ impl Composer {
         self.mentions.retain(|m| text.contains(&m.label));
     }
 
-    /// Re-reads the token at the cursor and updates the list.
+    /// Re-reads the token at the cursor. The old members stay until the answer for the
+    /// new query arrives, so the list does not flicker.
     fn refresh_suggestions(&mut self, now: Instant) -> SearchStep {
         match self.current_token() {
             None => {
@@ -652,8 +582,6 @@ impl Composer {
                 let same = matches!(&self.suggestions,
                     Suggestions::Mentions { query: q, .. } if *q == query);
                 if !same {
-                    // The old rows stay until the answer for the new query
-                    // arrives, so the list does not flicker.
                     let members = match std::mem::take(&mut self.suggestions) {
                         Suggestions::Mentions { members, .. } => members,
                         _ => Vec::new(),
@@ -706,8 +634,8 @@ impl Composer {
                     label: label.clone(),
                     user_id: member.user_id.clone(),
                 };
-                // As Element (`createMentionParts`, trailing colon on by
-                // default): ": " after a mention that starts the message.
+                // As Element (`createMentionParts`): ": " after a mention that
+                // starts the message.
                 let starts_message = line == 0 && end == typed.len() + 1;
                 let suffix = if starts_message { ": " } else { " " };
                 (typed, format!("{label}{suffix}"), Some(mention))
@@ -758,8 +686,7 @@ impl Composer {
         }
     }
 
-    /// Escape: close the list, else leave reply or edit mode. `true` when
-    /// something changed.
+    /// Closes the list, else leaves reply or edit mode. `true` when something changed.
     pub fn escape(&mut self) -> bool {
         if self.suggestions != Suggestions::Closed {
             self.suggestions = Suggestions::Closed;
@@ -780,9 +707,8 @@ impl Composer {
         }
     }
 
-    /// Leaves reply or edit mode, whatever the suggestion list does (the
-    /// reply bar's ✕). A reply keeps the draft; an edit gives the previous
-    /// draft back. `true` when a mode was left.
+    /// Leaves reply or edit mode, whatever the suggestion list does. A reply keeps
+    /// the draft; an edit gives the previous one back. `true` when a mode was left.
     pub fn cancel_mode(&mut self) -> bool {
         match self.mode {
             Mode::Normal => false,
@@ -797,9 +723,8 @@ impl Composer {
         }
     }
 
-    /// Loads the plain `body` of message `item_id` into the buffer in edit
-    /// mode, keeping the current draft for later. Editing another message
-    /// while an edit is open keeps the first draft.
+    /// Keeps the current draft for later. Editing another message while an edit is
+    /// open keeps the first draft.
     pub fn begin_edit(&mut self, item_id: String, body: &str) {
         let draft = self.text();
         if !matches!(self.mode, Mode::Edit(_)) {
@@ -812,9 +737,8 @@ impl Composer {
         self.mode = Mode::Edit(item_id);
     }
 
-    /// Resets the composer after a send: an edit gives the previous draft
-    /// back, anything else empties the buffer. The typing throttle is the
-    /// caller's to stop.
+    /// An edit gives the previous draft back, anything else empties the buffer. The
+    /// typing throttle is the caller's to stop.
     pub fn finish_send(&mut self) {
         if matches!(self.mode, Mode::Edit(_)) {
             self.restore_draft();
@@ -832,17 +756,16 @@ impl Composer {
         }
     }
 
-    /// Replaces the buffer with `text`, the cursor at its end.
+    /// Leaves the cursor at the end.
     fn set_text(&mut self, text: &str) {
         self.content = text_editor::Content::with_text(text);
         self.content
             .perform(Action::Move(text_editor::Motion::DocumentEnd));
     }
 
-    /// What to keep as the room's draft: the text and the picked mentions
-    /// still in it, with the item being replied to. During an edit, the
-    /// draft the edit set aside (the edit itself is never kept, so it cannot
-    /// come back as a new message). `None` for blank text.
+    /// The room's draft: the text, the picked mentions still in it, and the item
+    /// replied to. During an edit it is the draft the edit set aside, so the edit
+    /// cannot come back as a new message. `None` for blank text.
     pub fn draft_parts(&self) -> Option<(String, Vec<MentionRef>, Option<&str>)> {
         let (text, mentions, reply) = match &self.mode {
             Mode::Edit(_) => (self.saved_draft.clone()?, Vec::new(), None),
@@ -859,8 +782,8 @@ impl Composer {
         Some((text, mentions, reply))
     }
 
-    /// Puts a stored draft into an untouched composer (empty, no reply or
-    /// edit). Returns `false`, changing nothing, otherwise.
+    /// Changes nothing and returns `false` unless the composer is untouched (empty, no
+    /// reply or edit).
     pub fn load_draft(
         &mut self,
         text: &str,
@@ -878,7 +801,7 @@ impl Composer {
         true
     }
 
-    /// The core's answer to a member search.
+    /// Ignores the answer to an older query.
     pub fn set_members(&mut self, query: &str, members: Vec<Member>) {
         if let Suggestions::Mentions {
             query: wanted,
@@ -894,8 +817,7 @@ impl Composer {
         }
     }
 
-    /// Empties the buffer and returns to a new message. The typing throttle
-    /// is the caller's to stop.
+    /// The typing throttle is the caller's to stop.
     pub fn clear(&mut self) {
         self.content = text_editor::Content::new();
         self.mentions.clear();
@@ -906,23 +828,18 @@ impl Composer {
     }
 }
 
-/// What Enter does with the composer text.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outgoing {
-    /// Send this message.
     Send(OutgoingMessage),
-    /// `/name` is no command Twicecat knows: ask before sending the text as
-    /// a message (Element's "Unknown Command" question).
+    /// `/name` is no command Twicecat knows: ask before sending the text as a
+    /// message, as Element does.
     UnknownCommand(String),
-    /// A known command, named here, without its text, such as `/me` alone
-    /// (Element shows a command error).
+    /// The name of a known command without its text, such as `/me` alone.
     CommandError(String),
-    /// Nothing to send.
     Nothing,
 }
 
 impl Outgoing {
-    /// The message to send, if any.
     pub fn message(self) -> Option<OutgoingMessage> {
         match self {
             Self::Send(message) => Some(message),
@@ -931,10 +848,9 @@ impl Outgoing {
     }
 }
 
-/// The text split as Element does (element-web v1.12.30
-/// `editor/commands.tsx`, `slash-commands/SlashCommands.tsx`,
-/// `SendMessageComposer.tsx`): a leading `/` (not `//`) starts a command whose
-/// name runs to the first whitespace; `//` and `\/` send one slash as text.
+/// The text split as Element does (element-web v1.12.30 `editor/commands.tsx`,
+/// `slash-commands/SlashCommands.tsx`, `SendMessageComposer.tsx`): a leading `/`
+/// starts a command; `//` and `\/` send one slash as text.
 #[derive(Debug, PartialEq, Eq)]
 enum Parsed<'a> {
     Markdown(&'a str),
@@ -944,13 +860,12 @@ enum Parsed<'a> {
     Spoiler(&'a str),
     Rainbow(&'a str),
     RainbowEmote(&'a str),
-    /// An emoticon command: the emoticon, then the text if any.
+    /// The emoticon, then the text if any.
     Emoticon(&'static str, &'a str),
     Unknown(&'a str),
 }
 
-/// Element's emoticon commands (`slash-commands/emoticon.ts`), copied from
-/// its `SlashCommands.tsx`.
+/// Copied from Element's `SlashCommands.tsx`.
 fn emoticon(name: &str) -> Option<&'static str> {
     match name {
         "shrug" => Some("\u{AF}\\_(\u{30C4})_/\u{AF}"),
@@ -988,8 +903,6 @@ fn parse_command(text: &str) -> Parsed<'_> {
     }
 }
 
-/// What to do with the composer text: send it, ask about an unknown command,
-/// report a command without its text, or nothing (blank text). Pure.
 pub fn outgoing(composer: &Composer, room_id: &RoomId) -> Outgoing {
     let text = composer.text();
     let parsed = parse_command(text.trim_end());
@@ -1035,8 +948,8 @@ pub fn outgoing(composer: &Composer, room_id: &RoomId) -> Outgoing {
     }
 }
 
-/// The whole text as a markdown message, slash included: "Send as message"
-/// after an unknown command. `None` for blank text.
+/// The whole text as a markdown message, slash included: "Send as message" after
+/// an unknown command. `None` for blank text.
 pub fn as_text(composer: &Composer, room_id: &RoomId) -> Option<OutgoingMessage> {
     let text = composer.text();
     build(
@@ -1048,6 +961,9 @@ pub fn as_text(composer: &Composer, room_id: &RoomId) -> Option<OutgoingMessage>
     )
 }
 
+/// Sends only the mentions still in the text; the core links them in markdown and
+/// lists them in `m.mentions` for every format, as Element does. `None` for blank
+/// text.
 fn build(
     composer: &Composer,
     room_id: &RoomId,
@@ -1058,8 +974,6 @@ fn build(
     if body.trim().is_empty() {
         return None;
     }
-    // Picked mentions still in the text; the core links them in markdown and
-    // lists them in `m.mentions` for every format, as Element does.
     let mentions = composer
         .mentions
         .iter()
@@ -1081,8 +995,7 @@ fn build(
     })
 }
 
-/// The label inserted for a member: `@` and the sanitised display name, or
-/// the localpart when the name is missing or blank.
+/// `@` and the sanitised display name, or the localpart when the name is blank.
 fn mention_label(member: &Member) -> String {
     let name = member
         .display_name

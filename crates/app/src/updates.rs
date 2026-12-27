@@ -1,13 +1,6 @@
-//! The update check in the app (Phase 7 Task 9, plan Q7 a): the question
-//! asked once, the toggle on Settings → About, the banner when a newer
-//! version is out, and the link to its release page. The core asks GitHub
-//! once a day while the check is on (`Command::ScheduleUpdateChecks`);
-//! nothing is downloaded or run. A Flatpak from a repository, or a package
-//! whose repository is set up, is updated by Flatpak or the package manager:
-//! the app never asks there. A Flatpak bundle or a package installed from a
-//! downloaded file checks like the tarball, since nothing else updates it
-//! (plan Q15). An AppImage that can update itself (Task 9b) installs the
-//! newer one on request, then starts it when this one has shut down.
+//! The update check: the app asks once, then the core asks GitHub once a day
+//! and the app shows a link. Copies that Flatpak or a package manager updates
+//! never ask. An AppImage can install the newer one and start it after shutdown.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -18,27 +11,23 @@ use twicecat_core::api::{Command, CoreEvent, UpdateCheckChoice, UpdateMechanism}
 use crate::links;
 use crate::state::{App, Message};
 
-/// The question, asked once (in the banner slot) where the app checks
-/// itself.
+/// Asked once, where the app checks itself.
 pub const QUESTION: &str = "Check once a day whether a newer Twicecat is out? Twicecat asks GitHub's list of releases; nothing is downloaded or installed.";
-/// The toggle on Settings → About.
 pub const TOGGLE: &str = "Check for a newer version once a day";
-/// Under the toggle.
 pub const TOGGLE_NOTE: &str =
     "Twicecat asks GitHub's list of releases and shows a link; nothing is downloaded or installed.";
-/// On Settings → About in a Flatpak from a repository.
+/// For a Flatpak from a repository.
 pub const FLATPAK_NOTE: &str = "Flatpak keeps this copy of Twicecat up to date.";
-/// On Settings → About for a package whose repository is set up.
+/// For a package whose repository is set up.
 pub const PACKAGE_NOTE: &str = "Your package manager keeps this copy of Twicecat up to date.";
 
-/// After the newer AppImage is in place.
 pub const FAILED: &str = "The update could not be installed. This copy of Twicecat is unchanged.";
 
-/// The program to start once the app has shut down (the new AppImage), set
-/// by **Restart now** and read by `main` after the window closed.
+/// The new AppImage, set by **Restart now** and read by `main` after the
+/// window closed.
 static RESTART: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// The program **Restart now** asked for, once.
+/// Takes the program, so it starts once.
 pub fn take_restart() -> Option<PathBuf> {
     RESTART
         .lock()
@@ -46,18 +35,15 @@ pub fn take_restart() -> Option<PathBuf> {
         .take()
 }
 
-/// What the app knows about updates.
 #[derive(Debug)]
 pub struct UpdateUi {
-    /// How this copy is updated (detected at start).
     pub mechanism: UpdateMechanism,
-    /// A newer release the core found, until dismissed.
+    /// Until dismissed.
     pub available: Option<Available>,
-    /// The AppImage's install is running.
     pub installing: bool,
     /// The newer AppImage's version, once it is in place.
     pub installed: Option<String>,
-    /// The install failed (until dismissed).
+    /// Until dismissed.
     pub install_failed: bool,
 }
 
@@ -73,48 +59,39 @@ impl Default for UpdateUi {
     }
 }
 
-/// A newer release.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Available {
-    /// Its version, such as `0.2.0`.
     pub version: String,
-    /// Its page on github.com (checked by the core).
+    /// On github.com (checked by the core).
     pub url: String,
     /// This AppImage can install it itself.
     pub installable: bool,
 }
 
 impl Available {
-    /// The banner's words.
     pub fn text(&self) -> String {
         format!("Twicecat {} is available.", self.version)
     }
 }
 
-/// What the update UI asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateMessage {
     /// The answer to the question, or the toggle on Settings → About.
     Choose(bool),
-    /// Open the release page of the newer version.
     OpenRelease,
     /// Hide the banner until the next start.
     Dismiss,
-    /// Install the newer AppImage.
     Install,
     /// Close, then start the newer AppImage.
     Restart,
 }
 
 impl App {
-    /// The question shows where the app checks itself and it was never
-    /// answered.
     pub fn update_question_shown(&self) -> bool {
         self.updates.mechanism.checks_itself()
             && self.ui_settings.update_check == UpdateCheckChoice::Unasked
     }
 
-    /// At start: the daily checks, when they are on here.
     pub fn start_update_checks(&self) -> Task<Message> {
         if self.updates.mechanism.checks_itself()
             && self.ui_settings.update_check == UpdateCheckChoice::On
@@ -193,7 +170,6 @@ impl App {
         }
     }
 
-    /// `UpdateAvailable`, `UpToDate` and `UpdateChecked` from the core.
     pub(crate) fn on_update_event(&mut self, event: CoreEvent) -> Task<Message> {
         match event {
             // A late answer after the check was turned off is dropped.

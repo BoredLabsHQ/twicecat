@@ -1,23 +1,17 @@
-//! Link safety for the timeline (plan Q19): an app-side check of every URL
-//! before it is opened. Every link is confirmed by the user first.
-//!
-//! Nothing here logs or `Debug`-prints a URL.
+//! Link safety: the app-side check of every URL before it is opened, and the
+//! parsing of room and user addresses. Nothing here logs a URL.
 
 use std::fmt;
 
+use twicecat_core::api::input::{MAX_LINK_URL_BYTES, MAX_ROOM_TARGET_BYTES, MAX_VIA};
+
 use crate::screens::login::host_of;
 
-/// Longest URL accepted, in bytes (the core's limit too).
-pub const MAX_URL_BYTES: usize = 2048;
-
-/// The kind of a checked link, which decides what the confirmation says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkKind {
-    /// `https`.
     Https,
-    /// Plain `http`, not encrypted.
+    /// Not encrypted.
     Http,
-    /// `mailto`, which starts an email draft.
     Mailto,
 }
 
@@ -30,19 +24,17 @@ pub struct CheckedUrl {
 }
 
 impl CheckedUrl {
-    /// The URL to open. For `mailto` it is the bare address: the query part
-    /// (`cc`, `bcc`, `attach`, `body`) is dropped.
+    /// For `mailto`, the bare address without its query.
     pub fn as_str(&self) -> &str {
         &self.url
     }
 
-    /// The host (for `mailto`, the domain of the address), lower case and
-    /// without port. This is what the confirmation bar shows.
+    /// What the confirmation bar shows: lower case, without port. For `mailto`, the
+    /// domain of the address.
     pub fn host(&self) -> &str {
         &self.host
     }
 
-    /// Whether this is an https, http or mailto link.
     pub fn kind(&self) -> LinkKind {
         self.kind
     }
@@ -55,24 +47,21 @@ impl fmt::Debug for CheckedUrl {
     }
 }
 
-/// Why a link was not allowed to open. Never carries the URL.
+/// Never carries the URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkRefused {
     /// Too long, not plain ASCII, or has spaces, controls or backslashes.
     Malformed,
-    /// The scheme is not `https`, `http` or `mailto`.
     Scheme,
     /// The URL has a user name or password part.
     Userinfo,
 }
 
-/// Checks `url` for opening: `https`, `http` or `mailto` only, ASCII only
-/// with no spaces, control characters or backslashes, no userinfo, a plain
-/// DNS, IPv4 or bracketed IPv6 host, at most [`MAX_URL_BYTES`] bytes.
-///
-/// A `mailto` link must be one plain address; its query is dropped.
+/// Allows `https`, `http` and `mailto`, ASCII only, without userinfo, which could
+/// hide the real host. A `mailto` link must be one plain address; its query (`cc`,
+/// `attach`, `body`) is dropped.
 pub fn check_link_url(url: &str) -> Result<CheckedUrl, LinkRefused> {
-    if url.len() > MAX_URL_BYTES
+    if url.len() > MAX_LINK_URL_BYTES
         || !url
             .chars()
             .all(|c| c.is_ascii() && !c.is_ascii_control() && c != ' ' && c != '\\')
@@ -103,13 +92,13 @@ pub fn check_link_url(url: &str) -> Result<CheckedUrl, LinkRefused> {
     })
 }
 
-/// Longest DNS name, in bytes. A longer host is refused: the bar that asks
-/// before opening could not show its registrable domain.
+/// Longest DNS name, in bytes: the bar could not show the registrable domain of a
+/// longer host.
 pub const MAX_HOST_BYTES: usize = 253;
 /// Longest DNS label, in bytes.
 pub const MAX_LABEL_BYTES: usize = 63;
 
-/// `rest` is what follows `mailto:`. One plain address, headers dropped.
+/// `rest` is what follows `mailto:`.
 fn check_mailto(rest: &str) -> Result<CheckedUrl, LinkRefused> {
     let address = rest.split(['?', '#']).next().unwrap_or_default();
     let (local, domain) = address.split_once('@').ok_or(LinkRefused::Malformed)?;
@@ -144,7 +133,6 @@ fn is_dns_label_like(label: &str) -> bool {
 /// What the bar above the composer says about a clicked link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkBar {
-    /// Every link asks before opening, naming the host (or mail domain).
     Confirm(CheckedUrl),
     /// The link failed the safety check and was not opened.
     Refused,
@@ -152,26 +140,17 @@ pub enum LinkBar {
     Failed,
 }
 
-/// Opens a checked URL with the system handler.
-///
-/// This starts a process, so it must only run inside a `Task`, never in
-/// `update`. The error is dropped on purpose: it cannot help the user and
-/// must not leak the URL.
+/// Starts a process, so it must only run inside a `Task`, never in `update`. The
+/// error is dropped: it cannot help the user and must not leak the URL.
 pub fn open_link(url: &CheckedUrl) -> bool {
     open::that_detached(url.as_str()).is_ok()
 }
 
-/// Longest room target text, in bytes (the core's limit too).
-pub const MAX_TARGET_BYTES: usize = 512;
-/// Most `via` servers kept from a link (the core's limit too).
-pub const MAX_VIA: usize = 8;
-
-/// A room to join: the room ID or alias, and servers that can route a join.
+/// A room to join, and servers that can route the join.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RoomTarget {
     /// `!id:server`, `!id` (room version 12) or `#alias:server`.
     pub id: String,
-    /// Servers from a `matrix.to` link.
     pub via: Vec<String>,
 }
 
@@ -182,8 +161,7 @@ impl fmt::Debug for RoomTarget {
     }
 }
 
-/// Whether `name` is a Matrix server name: a DNS name, an IPv4 address or a
-/// bracketed IPv6 address, with an optional port.
+/// A DNS name, an IPv4 address or a bracketed IPv6 address, with an optional port.
 pub fn valid_server_name(name: &str) -> bool {
     if name.is_empty() || name.len() > 255 {
         return false;
@@ -226,7 +204,8 @@ pub fn valid_server_name(name: &str) -> bool {
     port_ok && host_ok
 }
 
-/// Parses a user ID, `@localpart:server`, as the core does.
+/// Parses `@localpart:server`. Historical user IDs allow any visible ASCII;
+/// spaces, controls and look-alike or bidirectional characters never.
 pub fn parse_user_id(text: &str) -> Option<twicecat_core::api::UserId> {
     let text = text.trim();
     let rest = text.strip_prefix('@')?;
@@ -234,20 +213,19 @@ pub fn parse_user_id(text: &str) -> Option<twicecat_core::api::UserId> {
         return None;
     }
     let (local, server) = rest.split_once(':')?;
-    // Historical user IDs allow any visible ASCII; spaces, controls and
-    // look-alike or bidirectional characters never.
     let local_ok = !local.is_empty() && local.bytes().all(|b| (0x21..=0x7E).contains(&b));
     (local_ok && valid_server_name(server)).then(|| twicecat_core::api::UserId::from(text))
 }
 
-/// Parses `#alias:server`, `!id:server` or a `https://matrix.to/#/...` link
-/// to a room or alias, with the same table as the core's `parse_room_target`
-/// (the app checks before it sends; the core checks again). Nothing is
-/// fetched. Anything else (users, events, other hosts, schemes or
-/// arguments) is refused.
+/// Parses `#alias:server`, `!id:server` or a `https://matrix.to/#/...` link to a
+/// room. Same rules as the core's `parse_room_target`, which checks again.
+/// Anything else (users, events, other hosts or arguments) is refused.
 pub fn parse_room_target(text: &str) -> Option<RoomTarget> {
     let text = text.trim();
-    if text.is_empty() || text.len() > MAX_TARGET_BYTES || text.chars().any(char::is_whitespace) {
+    if text.is_empty()
+        || text.len() > MAX_ROOM_TARGET_BYTES
+        || text.chars().any(char::is_whitespace)
+    {
         return None;
     }
     if let Some(rest) = text.strip_prefix(MATRIX_TO_PREFIX) {
@@ -281,14 +259,12 @@ pub fn parse_room_target(text: &str) -> Option<RoomTarget> {
 }
 
 const MATRIX_TO_PREFIX: &str = "https://matrix.to/#/";
-/// Longest user ID, in bytes (the Matrix limit).
+/// In bytes (the Matrix limit).
 const MAX_USER_ID_BYTES: usize = 255;
 
-/// `!id:server`, `!id` or `#alias:server`: a sigil, something after it, and
-/// for an alias a valid server name; a colon in a room ID starts a server
-/// name too.
+/// A room ID of room version 12 has no server part; an alias needs one.
 fn valid_room_id_or_alias(id: &str) -> bool {
-    if id.len() > MAX_TARGET_BYTES || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    if id.len() > MAX_ROOM_TARGET_BYTES || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
     let (sigil, rest) = match id.split_at_checked(1) {
@@ -300,12 +276,11 @@ fn valid_room_id_or_alias(id: &str) -> bool {
     }
     match rest.split_once(':') {
         Some((local, server)) => !local.is_empty() && valid_server_name(server),
-        // A room ID of room version 12 has no server part; an alias needs one.
         None => sigil == "!",
     }
 }
 
-/// Decodes `%XX` escapes; `None` for a broken escape or non-UTF-8 bytes.
+/// `None` for a broken escape or non-UTF-8 bytes.
 fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -551,9 +526,12 @@ mod tests {
 
     #[test]
     fn the_length_is_capped() {
-        let long = format!("https://example.org/{}", "a".repeat(MAX_URL_BYTES));
+        let long = format!("https://example.org/{}", "a".repeat(MAX_LINK_URL_BYTES));
         assert_eq!(check_link_url(&long), Err(LinkRefused::Malformed));
-        let edge = format!("https://example.org/{}", "a".repeat(MAX_URL_BYTES - 20));
+        let edge = format!(
+            "https://example.org/{}",
+            "a".repeat(MAX_LINK_URL_BYTES - 20)
+        );
         assert!(check_link_url(&edge).is_ok());
     }
 
