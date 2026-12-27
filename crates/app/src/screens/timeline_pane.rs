@@ -1231,11 +1231,30 @@ pub fn state_text(actor: &str, change: &StateChange) -> String {
         StateChange::Encryption => format!("{actor} turned on encryption"),
         StateChange::CallStarted => format!("{actor} started a call"),
         StateChange::LegacyCall => format!("{actor} placed an old-style call Twicecat cannot join"),
-        StateChange::Other { event_type } => format!(
-            "{actor} changed the room ({})",
-            one_line_capped(event_type, MAX_EVENT_TYPE_CHARS)
-        ),
+        StateChange::Other { event_type } => match setting_words(event_type) {
+            Some(what) => format!("{actor} changed {what}"),
+            None => format!(
+                "{actor} changed the room ({})",
+                one_line_capped(event_type, MAX_EVENT_TYPE_CHARS)
+            ),
+        },
     }
+}
+
+/// What a state event without its own text sets.
+fn setting_words(event_type: &str) -> Option<&'static str> {
+    Some(match event_type {
+        "m.room.power_levels" => "the permissions",
+        "m.room.join_rules" => "who can join",
+        "m.room.history_visibility" => "who can read the history",
+        "m.room.guest_access" => "whether guests can join",
+        "m.room.canonical_alias" => "the room address",
+        "m.room.pinned_events" => "the pinned messages",
+        "m.room.server_acl" => "which servers can take part",
+        "m.space.child" => "the rooms of this space",
+        "m.space.parent" => "the spaces of this room",
+        _ => return None,
+    })
 }
 
 pub const MAX_SHORT_NAME_CHARS: usize = 24;
@@ -1636,6 +1655,13 @@ mod tests {
                 event_type: "m.x\n.y".into(),
             },
         ];
+        let permissions = StateChange::Other {
+            event_type: "m.room.power_levels".into(),
+        };
+        assert_eq!(
+            state_text("Alice", &permissions),
+            "Alice changed the permissions"
+        );
         for change in changes {
             let out = state_text("Alice", &change);
             assert!(out.starts_with("Alice "), "{out}");

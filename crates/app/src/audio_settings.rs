@@ -796,6 +796,11 @@ pub fn meter_zone(db: f32) -> Severity {
     }
 }
 
+/// Whether the microphone gives nothing at all: muted, unplugged or the wrong one.
+pub fn is_silent(level: InputLevel) -> bool {
+    level.peak_db.is_nan() || level.peak_db <= METER_FLOOR_DB
+}
+
 /// So the colour is never the only sign.
 pub const fn zone_words(zone: Severity) -> &'static str {
     match zone {
@@ -1271,10 +1276,12 @@ impl App {
             M::AutoGain(on) => self.edit_audio(|s| s.processing.auto_gain = on),
             M::HighPass(on) => self.edit_audio(|s| s.processing.high_pass = on),
             M::Slide(slider, value) => {
+                let earlier = self.send_other_slider(slider);
                 self.audio_ui.drag = Some((slider, value));
                 self.audio_ui.drag_seq = self.audio_ui.drag_seq.wrapping_add(1);
                 let seq = self.audio_ui.drag_seq;
-                self.timer(SLIDER_SETTLE, Message::Audio(M::SlideDue(seq)))
+                let settle = self.timer(SLIDER_SETTLE, Message::Audio(M::SlideDue(seq)));
+                Task::batch([earlier, settle])
             }
             M::SlideReleased => self.send_slider(),
             M::Step(slider, up) => {
@@ -1289,8 +1296,10 @@ impl App {
                     now - slider.step()
                 }
                 .clamp(lo, hi);
+                let earlier = self.send_other_slider(slider);
                 self.audio_ui.drag = None;
-                self.edit_audio(|s| slider.apply(s, next))
+                let step = self.edit_audio(|s| slider.apply(s, next));
+                Task::batch([earlier, step])
             }
             M::SlideDue(seq) if seq == self.audio_ui.drag_seq => self.send_slider(),
             M::SlideDue(_) => Task::none(),
@@ -1463,6 +1472,15 @@ impl App {
         }
         self.calls.settings = Some(next.clone());
         self.send(Command::UpdateAudioSettings(next))
+    }
+
+    /// A slider moved with the wheel or the keys has no release: moving another one
+    /// must not lose its value.
+    fn send_other_slider(&mut self, slider: Slider) -> Task<Message> {
+        match self.audio_ui.drag {
+            Some((held, _)) if held != slider => self.send_slider(),
+            _ => Task::none(),
+        }
     }
 
     fn send_slider(&mut self) -> Task<Message> {
@@ -2677,6 +2695,10 @@ mod tests {
                 "Desktop shortcut: ready, press Ctrl+Shift+T."
             );
             assert_eq!(
+                source_line(Source::Hotkey, &SourceState::Ready("KeyQ".into())),
+                "Global shortcut: ready, press Q."
+            );
+            assert_eq!(
                 source_line(Source::Portal, &SourceState::Ready(String::new())),
                 "Desktop shortcut: ready."
             );
@@ -3097,6 +3119,13 @@ mod tests {
             assert_eq!(meter_zone(-2.9), Severity::Danger);
             assert_eq!(meter_zone(0.0), Severity::Danger);
             assert_eq!(meter_zone(f32::NAN), Severity::Success);
+            let peak = |peak_db| InputLevel {
+                rms_db: METER_FLOOR_DB,
+                peak_db,
+                transmitting: false,
+            };
+            assert!(is_silent(peak(METER_FLOOR_DB)) && is_silent(peak(f32::NAN)));
+            assert!(!is_silent(peak(-50.0)));
             assert!(zone_words(Severity::Success).contains("good"));
             assert!(zone_words(Severity::Warning).contains("loud"));
             assert!(zone_words(Severity::Danger).contains("clipping"));

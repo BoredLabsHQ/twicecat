@@ -199,7 +199,8 @@ impl shader::Primitive for Picture {
         let Some(frame) = &self.frame else {
             return;
         };
-        if !valid(frame) {
+        let max_side = device.limits().max_texture_dimension_2d.min(MAX_SIDE);
+        if !valid(frame) || frame.width.max(frame.height) > max_side {
             return;
         }
         gpu.show(device, queue, self.key, frame, self.mirror, bounds.size());

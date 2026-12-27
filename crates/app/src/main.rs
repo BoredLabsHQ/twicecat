@@ -180,7 +180,9 @@ fn run(options: Options) -> Result<(), String> {
     // **Restart now** after an AppImage update: this process has let go of its
     // stores.
     if let Some(program) = twicecat_app::updates::take_restart() {
-        let _ = std::process::Command::new(program).spawn();
+        let _ = std::process::Command::new(program)
+            .args(std::env::args_os().skip(1))
+            .spawn();
     }
     result.map_err(|error| format!("the window failed: {error}"))
 }

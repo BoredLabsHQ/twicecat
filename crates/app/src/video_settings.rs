@@ -519,19 +519,22 @@ impl App {
         }
         self.calls.video.ui.inline = shown;
         if shown {
-            return Task::batch([
-                self.send(Command::GetVideoSettings),
-                self.send(Command::ListVideoDevices),
-                self.send(Command::ProbeVideoEncoders),
-            ]);
+            let mut tasks = vec![self.send(Command::GetVideoSettings)];
+            if !self.no_capture {
+                tasks.push(self.send(Command::ListVideoDevices));
+            }
+            tasks.push(self.send(Command::ProbeVideoEncoders));
+            return Task::batch(tasks);
         }
         self.stop_preview()
     }
 
     fn stop_preview(&mut self) -> Task<Message> {
         let video = &mut self.calls.video;
-        video.preview = None;
-        if std::mem::take(&mut video.ui.preview) {
+        // An error elsewhere clears the switch while the camera still opens: its
+        // picture then says that it is on.
+        let showing = video.preview.take().is_some();
+        if std::mem::take(&mut video.ui.preview) || showing {
             self.send(Command::StopCameraPreview)
         } else {
             Task::none()

@@ -887,12 +887,16 @@ impl CallModel {
         });
     }
 
+    /// An audio error is only a note (the default device is used instead, say): what
+    /// was asked for goes on.
     pub fn on_error(&mut self, error: &CoreError) {
-        self.pending = None;
-        self.camera_on_connect = None;
-        self.video.on_error(error);
-        for ring in &mut self.rings {
-            ring.answered = false;
+        if !matches!(error, CoreError::Audio(_)) {
+            self.pending = None;
+            self.camera_on_connect = None;
+            self.video.on_error(error);
+            for ring in &mut self.rings {
+                ring.answered = false;
+            }
         }
         self.notice = Some(notice_line(&error_text(error)));
     }

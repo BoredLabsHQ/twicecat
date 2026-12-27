@@ -363,7 +363,9 @@ fn header_controls(app: &App) -> Vec<Element<'_, Message>> {
             app.info_tab_shown(),
             HeaderAction::Settings.message(),
         ));
-        if let Some(video) = app.calls.video_button(room) {
+        if !app.no_capture
+            && let Some(video) = app.calls.video_button(room)
+        {
             controls.push(kit::secondary_button(video.label.clone(), call_message(&video)).into());
         }
         if let Some(call) = app.calls.button(room) {

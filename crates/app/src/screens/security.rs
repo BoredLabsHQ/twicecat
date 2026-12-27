@@ -449,7 +449,11 @@ fn key_screen(model: &SecurityModel) -> Parts<'_> {
         words(clipboard_note()).size(tokens::CAPTION).style(muted),
         checkbox(setup.saved_ticked)
             .style(crate::ui::kit::checkbox_style)
-            .label("I've saved my recovery key")
+            .label(if setup.revealed || setup.saved_ticked {
+                "I've saved my recovery key"
+            } else {
+                "I've saved my recovery key (show the key first)"
+            })
             .text_wrapping(kit::BANNER_WRAPPING)
             .on_toggle_maybe(toggle),
     ]

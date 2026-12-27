@@ -667,8 +667,15 @@ impl App {
         self.settings_ui.set_profile(view);
     }
 
+    /// The name in the field can be saved again.
     pub(crate) fn on_profile_failed(&mut self) {
         let ui = &mut self.settings_ui;
+        let saved = ui
+            .profile
+            .as_ref()
+            .and_then(|p| p.display_name.as_deref())
+            .unwrap_or_default();
+        ui.name_edited |= ui.name.expose().trim() != saved;
         ui.profile_pending = false;
         ui.avatar_busy = false;
         ui.error = Some(SettingsError::ProfileFailed);

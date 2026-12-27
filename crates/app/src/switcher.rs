@@ -1,6 +1,7 @@
 //! The room switcher (Ctrl+K). A query with few local matches also asks the
 //! core to search, which changes the room list until the switcher closes.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use iced::Task;
@@ -158,23 +159,17 @@ impl fmt::Debug for SwitcherMessage {
 impl SwitcherModel {
     /// The seed, then the live rooms it lacks.
     pub fn candidates<'a>(&'a self, live: &'a [RoomSummary]) -> Vec<&'a RoomSummary> {
-        let mut all: Vec<&RoomSummary> = self.seed.iter().collect();
-        for room in live {
-            if !all.iter().any(|seen| seen.id == room.id) {
-                all.push(room);
-            }
-        }
-        all
+        let seeded: HashSet<&RoomId> = self.seed.iter().map(|room| &room.id).collect();
+        let newer = live.iter().filter(|room| !seeded.contains(&room.id));
+        self.seed.iter().chain(newer).collect()
     }
 
     pub fn results(&self, live: &[RoomSummary]) -> Vec<RoomId> {
         rank_rooms(&self.query, self.candidates(live))
     }
 
-    pub fn name<'a>(&'a self, live: &'a [RoomSummary], id: &RoomId) -> Option<&'a RoomSummary> {
-        self.candidates(live)
-            .into_iter()
-            .find(|room| room.id == *id)
+    pub fn room<'a>(&'a self, live: &'a [RoomSummary], id: &RoomId) -> Option<&'a RoomSummary> {
+        self.seed.iter().chain(live).find(|room| room.id == *id)
     }
 }
 
@@ -261,9 +256,10 @@ impl App {
     }
 
     /// A room only the opening list knew joins the list for the selection; the restored list
-    /// replaces it.
+    /// replaces it. Without one to restore, the room was left meanwhile.
     fn switcher_choose(&mut self, id: RoomId) -> Task<Message> {
         if !crate::room_list::contains(&self.rooms, &id)
+            && self.switcher.restore.is_some()
             && let Some(room) = self.switcher.seed.iter().find(|room| room.id == id)
         {
             self.rooms.push(room.clone());
@@ -289,7 +285,11 @@ impl App {
         let restore = self.switcher.restore.take();
         self.switcher = SwitcherModel::default();
         match restore {
-            Some(query) => self.set_query(query),
+            Some(mut query) => {
+                // The space may be gone since the switcher opened.
+                query.space = query.space.filter(|id| self.spaces.has(id));
+                self.set_query(query)
+            }
             None => Task::none(),
         }
     }

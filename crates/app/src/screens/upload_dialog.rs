@@ -15,7 +15,7 @@ use crate::ui::kit::{
     secondary_button, tag, words,
 };
 use crate::ui::tokens;
-use crate::upload::{Entry, EntryState, PREVIEW_MAX, Prepared, UploadDialog};
+use crate::upload::{Entry, EntryState, MAX_FILES, PREVIEW_MAX, Prepared, UploadDialog};
 
 pub const CARD_WIDTH: f32 = 520.0;
 pub const EXIF_NOTE: &str = "JPEG photos can carry camera details such as the place where they \
@@ -182,6 +182,17 @@ fn confirmation<'a>(
     };
     body = body.push(wrong_room);
     body = body.push(list);
+    let left_out: Element<'a, Message> = if dialog_state.left_out {
+        words(format!(
+            "Only the first {MAX_FILES} files are here. Send the others after these."
+        ))
+        .size(tokens::CAPTION)
+        .style(muted)
+        .into()
+    } else {
+        space().into()
+    };
+    body = body.push(left_out);
     let exif_note: Element<'a, Message> = if exif {
         words(EXIF_NOTE).size(tokens::CAPTION).style(muted).into()
     } else {
@@ -230,6 +241,7 @@ mod tests {
         UploadDialog {
             room_id: RoomId::from(room),
             entries: Vec::new(),
+            left_out: false,
         }
     }
 

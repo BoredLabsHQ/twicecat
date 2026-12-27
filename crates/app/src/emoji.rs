@@ -2,6 +2,14 @@
 
 pub const MAX_SUGGESTIONS: usize = 8;
 
+/// The newest Unicode emoji version offered: the systems' fonts have no picture
+/// for newer ones yet, which would show as empty boxes.
+const NEWEST_VERSION: u32 = 15;
+
+fn offered() -> impl Iterator<Item = &'static emojis::Emoji> {
+    emojis::iter().filter(|emoji| emoji.emoji_version().major() <= NEWEST_VERSION)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Suggestion {
     pub glyph: &'static str,
@@ -28,7 +36,7 @@ pub fn suggest(query: &str) -> Vec<Suggestion> {
             shortcode,
         });
     }
-    for emoji in emojis::iter() {
+    for emoji in offered() {
         if found.len() == MAX_SUGGESTIONS {
             break;
         }
@@ -82,7 +90,7 @@ pub fn picker_results(query: &str) -> Vec<&'static str> {
     let mut found: Vec<&'static str> = Vec::with_capacity(MAX_PICKER_RESULTS);
     if query.is_empty() {
         found.extend(QUICK_REACTIONS);
-        for emoji in emojis::Group::SmileysAndEmotion.emojis() {
+        for emoji in offered().filter(|e| e.group() == emojis::Group::SmileysAndEmotion) {
             if found.len() == MAX_PICKER_RESULTS {
                 break;
             }
@@ -92,7 +100,7 @@ pub fn picker_results(query: &str) -> Vec<&'static str> {
         }
         return found;
     }
-    for emoji in emojis::iter() {
+    for emoji in offered() {
         if found.len() == MAX_PICKER_RESULTS {
             break;
         }
@@ -160,6 +168,14 @@ mod tests {
         assert!(suggest("SMI").is_empty());
         assert!(suggest("sm i").is_empty());
         assert!(suggest("zzzzqqqq").is_empty());
+    }
+
+    #[test]
+    fn emoji_the_fonts_cannot_draw_are_not_offered() {
+        assert!(emojis::get("\u{1FAEB}").is_some(), "Unicode 18");
+        assert!(!picker_results("").contains(&"\u{1FAEB}"));
+        assert!(picker_results("cracking face").is_empty());
+        assert!(picker_results("").contains(&"\u{1FAE0}"), "Unicode 14");
     }
 
     #[test]

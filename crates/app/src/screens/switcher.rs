@@ -81,7 +81,7 @@ fn view(app: &App) -> Element<'_, Message> {
     let results = app.switcher.results(&app.rooms);
     let mut rows = Column::new().spacing(tokens::XS);
     for (at, id) in results.iter().enumerate() {
-        if let Some(room) = app.switcher.name(&app.rooms, id) {
+        if let Some(room) = app.switcher.room(&app.rooms, id) {
             rows = rows.push(room_row(app, room, at == app.switcher.selected));
         }
     }

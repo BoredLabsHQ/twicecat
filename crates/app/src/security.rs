@@ -829,6 +829,11 @@ impl App {
 
     fn on_cross_signing_failed(&mut self, error: &CoreError) {
         let model = &mut self.security;
+        // The core's answer to a reset cancelled here: its notice, which says the
+        // backup is gone, stays.
+        if matches!(error, CoreError::Cancelled) && !model.reset_started {
+            return;
+        }
         let reset = std::mem::take(&mut model.reset_started);
         model.busy = None;
         model.waiting_approval = false;

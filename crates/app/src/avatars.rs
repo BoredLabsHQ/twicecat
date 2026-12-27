@@ -7,7 +7,7 @@ use std::io::Cursor;
 use iced::Color;
 use iced::widget::image::Handle;
 use image::{ImageFormat, ImageReader, Limits};
-use twicecat_core::api::{AvatarId, AvatarImage, RoomId};
+use twicecat_core::api::{AvatarId, RoomId};
 
 use crate::text_safety;
 
@@ -92,13 +92,17 @@ impl Avatars {
         fresh
     }
 
-    /// Ignores an ID that was never requested. A dropped picture stays in `requested`: asking again
-    /// would storm the core.
-    pub fn answer(&mut self, id: &AvatarId, image: Option<AvatarImage>) {
+    pub fn wants(&self, id: &AvatarId) -> bool {
+        self.requested.contains(id)
+    }
+
+    /// `None`: no picture, or a refused one. Ignores an ID that was never requested. A dropped
+    /// picture stays in `requested`: asking again would storm the core.
+    pub fn answer(&mut self, id: &AvatarId, picture: Option<Handle>) {
         if !self.requested.contains(id) {
             return;
         }
-        let state = match image.as_ref().and_then(|i| decode_avatar(i.as_bytes())) {
+        let state = match picture {
             Some(handle) => AvatarState::Ready(handle),
             None => AvatarState::Unavailable,
         };
@@ -337,12 +341,9 @@ mod tests {
     fn an_image_answer_stores_pixels_and_none_stores_unavailable() {
         let mut avatars = Avatars::default();
         let _ = avatars.take_unrequested([id("a"), id("b"), id("c")]);
-        avatars.answer(
-            &id("a"),
-            Some(AvatarImage::from(encode(2, 2, ImageFormat::Png))),
-        );
+        avatars.answer(&id("a"), decode_avatar(&encode(2, 2, ImageFormat::Png)));
         avatars.answer(&id("b"), None);
-        avatars.answer(&id("c"), Some(AvatarImage::from(b"junk".to_vec())));
+        avatars.answer(&id("c"), decode_avatar(b"junk"));
         assert!(matches!(
             avatars.state(&id("a")),
             Some(AvatarState::Ready(_))
@@ -369,10 +370,7 @@ mod tests {
     #[test]
     fn an_unsolicited_answer_is_ignored() {
         let mut avatars = Avatars::default();
-        avatars.answer(
-            &id("x"),
-            Some(AvatarImage::from(encode(2, 2, ImageFormat::Png))),
-        );
+        avatars.answer(&id("x"), decode_avatar(&encode(2, 2, ImageFormat::Png)));
         assert!(avatars.state(&id("x")).is_none());
         assert_eq!(avatars.take_unrequested([id("x")]), [id("x")]);
     }
@@ -393,7 +391,7 @@ mod tests {
         let _ = avatars.take_unrequested([id("secret-looking")]);
         avatars.answer(
             &id("secret-looking"),
-            Some(AvatarImage::from(encode(2, 2, ImageFormat::Png))),
+            decode_avatar(&encode(2, 2, ImageFormat::Png)),
         );
         let text = format!("{avatars:?}");
         assert!(!text.contains("secret-looking"), "{text}");

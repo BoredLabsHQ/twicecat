@@ -2063,7 +2063,7 @@ mod tests {
 
     #[test]
     fn avatar_views_build_for_every_state() {
-        use twicecat_core::api::{AvatarId, AvatarImage, RoomId};
+        use twicecat_core::api::{AvatarId, RoomId};
 
         let mut avatars = Avatars::default();
         let id = AvatarId::from("mxc://x/a");
@@ -2085,7 +2085,7 @@ mod tests {
             .expect("encode");
         let id2 = AvatarId::from("mxc://x/b");
         let _ = avatars.take_unrequested([id2.clone()]);
-        avatars.answer(&id2, Some(AvatarImage::from(png.into_inner())));
+        avatars.answer(&id2, crate::avatars::decode_avatar(&png.into_inner()));
         room.avatar = Some(id2);
         let _: Element<'_, Message> = avatar_view(&room, "Room", &avatars, AVATAR_SLOT);
     }

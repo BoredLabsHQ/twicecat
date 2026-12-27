@@ -4058,7 +4058,7 @@ mod audio {
         let on = labels("settings-audio-devices");
         for page in AudioPage::ALL {
             assert!(
-                on.iter().any(|t| *t == format!("Audio(Page({page:?}))")),
+                on.contains(&format!("Audio(OpenAt({page:?}))")),
                 "{page:?} is not in the list: {on:?}"
             );
         }
@@ -4070,7 +4070,8 @@ mod audio {
             .into_iter()
             .map(|(_, t)| t)
             .collect();
-        assert!(!off.iter().any(|t| t.starts_with("Audio(Page(")), "{off:?}");
+        let diagnostics = "Audio(OpenAt(Diagnostics))".to_owned();
+        assert!(!off.contains(&diagnostics), "{off:?}");
     }
 }
 

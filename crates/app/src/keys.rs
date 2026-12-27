@@ -447,6 +447,14 @@ impl App {
             || self.sessions.logout_warning
             || self.verification.is_some()
             || self.security.visible() != crate::security::Visible::Nothing
+            || self.calls.video.fullscreen.is_some()
+            || self.calls.video.picker.is_some()
+    }
+
+    /// Whether something is over the room, so a text field in it that still has
+    /// the keyboard focus must take no key.
+    pub fn room_covered(&self) -> bool {
+        self.any_overlay_open() || self.sidebar_menu_open()
     }
 
     /// Does nothing while a Settings page waits for a key, or for an Esc that the
@@ -498,6 +506,7 @@ impl App {
             {
                 Task::none()
             }
+            Shortcut::ToggleCamera | Shortcut::ToggleShare if self.no_capture => Task::none(),
             Shortcut::AcceptRing | Shortcut::DeclineRing => {
                 // The chord goes down once: its repeats (the composer forwards them
                 // as presses) never answer, not even the next ring that takes the
@@ -597,6 +606,12 @@ impl App {
         }
         if let Some(task) = self.sessions_escape() {
             return task;
+        }
+        if self.actions.picker.is_some() {
+            return self.update(Message::PickerClosed);
+        }
+        if self.actions.confirm_delete.is_some() {
+            return self.update(Message::DeleteCancelled);
         }
         if !from_field && self.composer_has_escape_work() {
             return self.update(Message::ComposerKey(crate::composer::ComposerKey::Escape));

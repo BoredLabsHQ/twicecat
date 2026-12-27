@@ -873,13 +873,7 @@ impl App {
 
     /// Shown at once; the core's echo replaces it.
     fn set_screen_quality(&mut self, quality: VideoQuality) -> Task<Message> {
-        let mut settings = self.calls.video.settings_or_default();
-        if settings.screen_quality == quality {
-            return Task::none();
-        }
-        settings.screen_quality = quality;
-        self.calls.video.settings = Some(settings.clone());
-        self.send(Command::UpdateVideoSettings(settings))
+        self.edit_video(|s| s.screen_quality = quality)
     }
 
     /// After a login, so the controls show the stored choices.
@@ -1480,6 +1474,13 @@ mod tests {
     #[test]
     fn the_share_quality_is_saved_in_the_video_settings() {
         let (mut app, mut rx) = in_call();
+        let quality = VideoMessage::ShareQuality(VideoQuality::Hd1080p60);
+        let _ = app.update(Message::Video(quality));
+        assert!(
+            matches!(drain(&mut rx)[..], [Command::GetVideoSettings]),
+            "defaults must not replace the settings not read yet"
+        );
+        app.calls.video.settings = Some(VideoSettings::default());
         let _ = app.update(Message::Video(VideoMessage::ShareQuality(
             VideoQuality::Hd1080p60,
         )));

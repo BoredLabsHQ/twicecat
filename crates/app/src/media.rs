@@ -409,10 +409,6 @@ impl MediaModel {
         self.pending.contains(key)
     }
 
-    pub fn thumb_failed(&mut self, key: &Key) {
-        self.thumb_decoded(key, None);
-    }
-
     /// `None`: refused. Ignored unless it was asked for.
     pub fn thumb_decoded(&mut self, key: &Key, decoded: Option<Decoded>) {
         if !self.pending.remove(key) {
@@ -599,6 +595,20 @@ pub fn has_caption(body: &str, media: &MediaContent) -> bool {
 const RUNS_CODE_EXTENSIONS: &[&str] = &[
     "exe",
     "msi",
+    "msix",
+    "msixbundle",
+    "appx",
+    "appxbundle",
+    "appinstaller",
+    "rdp",
+    "docm",
+    "xlsm",
+    "pptm",
+    "bash",
+    "zsh",
+    "flatpak",
+    "flatpakref",
+    "snap",
     "bat",
     "cmd",
     "com",
@@ -706,6 +716,8 @@ pub fn suggested_file_name(name: &str) -> String {
     let mut clean: String = name
         .chars()
         .filter(|c| !c.is_control() && !is_bidi_control(*c) && !matches!(c, '/' | '\\'))
+        // Windows refuses these.
+        .map(|c| if "<>:\"|?*".contains(c) { '_' } else { c })
         .collect();
     while clean.contains("..") {
         clean = clean.replace("..", "");
@@ -714,11 +726,16 @@ pub fn suggested_file_name(name: &str) -> String {
     if trimmed.is_empty() {
         return "download".to_owned();
     }
-    let mut cut = trimmed.len().min(MAX_NAME_BYTES);
+    if trimmed.len() <= MAX_NAME_BYTES {
+        return trimmed.to_owned();
+    }
+    let extension = trimmed.rfind('.').map_or("", |at| &trimmed[at..]);
+    let extension = if extension.len() <= 16 { extension } else { "" };
+    let mut cut = MAX_NAME_BYTES - extension.len();
     while !trimmed.is_char_boundary(cut) {
         cut -= 1;
     }
-    trimmed[..cut].to_owned()
+    format!("{}{extension}", &trimmed[..cut])
 }
 
 /// [`suggested_file_name`], with the sent time added to a generic name: Element Web

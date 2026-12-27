@@ -40,6 +40,16 @@ pub const RECEIPT_MIN_INTERVAL: Duration = Duration::from_secs(1);
 /// Typing users kept for display: three are enough to tell "several".
 pub const MAX_TYPING_KEPT: usize = 3;
 pub const TIMELINE_ID: &str = "timeline";
+
+/// `y` is from the bottom, as the lists are anchored there. A list keeps its
+/// position when its content changes, so another room or thread must reset it.
+pub fn scroll_to(list: &'static str, y: f32) -> iced::Task<crate::state::Message> {
+    let to = iced::widget::scrollable::AbsoluteOffset {
+        x: None,
+        y: Some(y),
+    };
+    iced::widget::operation::scroll_to(list, to)
+}
 /// Pages (of the core's 20 events) searched for a reply's original before
 /// giving up.
 pub const JUMP_MAX_PAGES: u32 = 50;
@@ -735,6 +745,12 @@ impl TimelineView {
     /// `items_changed` is true only for new items (or the jump's start): the core
     /// reports `Idle` before a page's items arrive, so the jump may give up only
     /// once they are in.
+    /// Older messages could not be loaded: asking again at once would only fail
+    /// again. Returns whether a jump was under way.
+    pub fn stop_jump(&mut self) -> bool {
+        self.jump.take().is_some()
+    }
+
     fn drive_jump(&mut self, effects: &mut Effects, items_changed: bool) {
         let Some(jump) = &self.jump else {
             return;

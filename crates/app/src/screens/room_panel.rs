@@ -108,7 +108,7 @@ fn thread_body<'a>(app: &'a App, panel: &'a ThreadPanel) -> Element<'a, Message>
         main_view::picker_layer(app, true),
     ))
     .height(Fill);
-    Column::from_vec(vec![timeline.into(), composer(panel)])
+    Column::from_vec(vec![timeline.into(), composer(panel, !app.room_covered())])
         .spacing(8)
         .width(Fill)
         .height(Fill)
@@ -116,19 +116,23 @@ fn thread_body<'a>(app: &'a App, panel: &'a ThreadPanel) -> Element<'a, Message>
 }
 
 /// One line only: Enter sends.
-fn composer(panel: &ThreadPanel) -> Element<'_, Message> {
+fn composer(panel: &ThreadPanel, enabled: bool) -> Element<'_, Message> {
+    let submit = Message::Threads(ThreadsMessage::Submit);
     let attach = kit::secondary_button(
         "Attach\u{2026}",
-        Some(Message::Threads(ThreadsMessage::Attach)),
+        enabled.then_some(Message::Threads(ThreadsMessage::Attach)),
     );
     let field = text_input("Reply in thread", &panel.draft)
         .style(kit::text_input_style)
         .id(THREAD_INPUT_ID)
-        .on_input(|text| Message::Threads(ThreadsMessage::Draft(MessageText::from(text))))
-        .on_submit(Message::Threads(ThreadsMessage::Submit));
+        .on_input_maybe(
+            enabled
+                .then_some(|text| Message::Threads(ThreadsMessage::Draft(MessageText::from(text)))),
+        )
+        .on_submit_maybe(enabled.then(|| submit.clone()));
     let send = kit::primary_button(
         "Send",
-        (!panel.draft.trim().is_empty()).then_some(Message::Threads(ThreadsMessage::Submit)),
+        (enabled && !panel.draft.trim().is_empty()).then_some(submit),
     );
     column![row![field, send].spacing(6), attach]
         .spacing(6)

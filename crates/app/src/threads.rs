@@ -4,7 +4,6 @@
 //! `thread:{opening}:{root}:{n}`, so the media cache and the action messages
 //! need no thread root. Nothing here logs thread text.
 
-use std::collections::HashMap;
 use std::fmt;
 
 use iced::Task;
@@ -14,9 +13,10 @@ use twicecat_core::api::{
     PaginationState, RoomId, TextFormat, ThreadSummaryView, TimelineItem,
 };
 
+use crate::composer::{self, Typed};
 use crate::room_panel::{RoomPanel, RoomPanelTab};
 use crate::screens::timeline_pane::sender_label;
-use crate::state::{App, Message};
+use crate::state::{App, Message, command_error_text};
 use crate::text_safety::one_line_capped;
 use crate::timeline::{Effects, TimelineView};
 
@@ -55,21 +55,21 @@ pub fn summary_text(summary: &ThreadSummaryView) -> String {
     }
 }
 
-/// Markdown into the thread of `root`; `None` for a blank text.
-pub fn outgoing(room_id: &RoomId, root: &EventId, draft: &str) -> Option<OutgoingMessage> {
-    let text = draft.trim_end();
-    if text.trim().is_empty() {
-        return None;
-    }
-    Some(OutgoingMessage {
+/// A message into the thread of `root`.
+fn thread_message(
+    room_id: &RoomId,
+    root: &EventId,
+    (kind, format, body): (MessageKind, TextFormat, String),
+) -> OutgoingMessage {
+    OutgoingMessage {
         room_id: room_id.clone(),
-        text: MessageText::from(text),
+        text: MessageText::from(body),
         mentions: Vec::new(),
         reply_to: None,
-        kind: MessageKind::Text,
-        format: TextFormat::Markdown,
+        kind,
+        format,
         thread_root: Some(root.clone()),
-    })
+    }
 }
 
 pub struct ThreadPanel {
@@ -113,7 +113,8 @@ const MAX_KEPT_DRAFTS: usize = 32;
 pub struct ThreadsModel {
     pub panel: Option<ThreadPanel>,
     /// Unsent replies by room and root. User text: `Debug` shows a count.
-    drafts: HashMap<(RoomId, EventId), String>,
+    /// The oldest first.
+    drafts: Vec<((RoomId, EventId), String)>,
 }
 
 impl fmt::Debug for ThreadsModel {
@@ -130,24 +131,22 @@ impl ThreadsModel {
     fn take_panel(&mut self) -> Option<ThreadPanel> {
         let mut panel = self.panel.take()?;
         let key = (panel.room_id.clone(), panel.root.clone());
-        if panel.draft.trim().is_empty() {
-            self.drafts.remove(&key);
-        } else {
-            if self.drafts.len() >= MAX_KEPT_DRAFTS && !self.drafts.contains_key(&key) {
-                // Full: one of the others goes, not the reply just typed.
-                if let Some(old) = self.drafts.keys().next().cloned() {
-                    self.drafts.remove(&old);
-                }
+        self.drafts.retain(|(kept, _)| *kept != key);
+        if !panel.draft.trim().is_empty() {
+            if self.drafts.len() >= MAX_KEPT_DRAFTS {
+                self.drafts.remove(0);
             }
-            self.drafts.insert(key, std::mem::take(&mut panel.draft));
+            self.drafts.push((key, std::mem::take(&mut panel.draft)));
         }
         Some(panel)
     }
 
     fn kept_draft(&mut self, room_id: &RoomId, root: &EventId) -> String {
-        self.drafts
-            .remove(&(room_id.clone(), root.clone()))
-            .unwrap_or_default()
+        let at = self
+            .drafts
+            .iter()
+            .position(|((room, thread), _)| room == room_id && thread == root);
+        at.map(|at| self.drafts.remove(at).1).unwrap_or_default()
     }
 }
 
@@ -227,6 +226,7 @@ impl App {
         };
         Task::batch([
             self.send(Command::OpenThread { room_id, root }),
+            crate::timeline::scroll_to(THREAD_SCROLL_ID, 0.0),
             operation::focus(THREAD_INPUT_ID),
         ])
     }
@@ -271,14 +271,25 @@ impl App {
     }
 
     fn submit_thread(&mut self) -> Task<Message> {
+        if self.room_covered() {
+            return Task::none();
+        }
         let Some(panel) = &mut self.threads.panel else {
             return Task::none();
         };
-        let Some(message) = outgoing(&panel.room_id, &panel.root, &panel.draft) else {
-            return Task::none();
+        let refused = match composer::typed(&panel.draft) {
+            Typed::Message(kind, format, body) => {
+                let message = thread_message(&panel.room_id, &panel.root, (kind, format, body));
+                panel.draft.clear();
+                return self.send(Command::Send(message));
+            }
+            Typed::UnknownCommand(name) => {
+                format!("There is no command /{name}. Start with // to send it as text.")
+            }
+            Typed::CommandError(name) => command_error_text(&name),
+            Typed::Blank => return Task::none(),
         };
-        panel.draft.clear();
-        self.send(Command::Send(message))
+        self.show_notice_text(refused)
     }
 
     fn attach_to_thread(&mut self) -> Task<Message> {
@@ -322,13 +333,7 @@ impl App {
         };
         let mut tasks = Vec::new();
         if let Some(y) = effects.scroll_to {
-            tasks.push(operation::scroll_to(
-                THREAD_SCROLL_ID,
-                scrollable::AbsoluteOffset {
-                    x: None,
-                    y: Some(y),
-                },
-            ));
+            tasks.push(crate::timeline::scroll_to(THREAD_SCROLL_ID, y));
         }
         if effects.paginate {
             let (room_id, root) = (panel.room_id.clone(), panel.root.clone());
@@ -410,14 +415,17 @@ mod tests {
     fn the_panel_sends_markdown_into_its_thread() {
         let room = RoomId::from("!r:x");
         let root = EventId::from("$root:x");
-        let message = outgoing(&room, &root, "hello \n").expect("text");
-        assert_eq!(message.text.expose(), "hello");
+        let Typed::Message(kind, format, body) = composer::typed("/me waves \n") else {
+            panic!("a message");
+        };
+        let message = thread_message(&room, &root, (kind, format, body));
+        assert_eq!(message.text.expose(), "waves");
+        assert_eq!(message.kind, MessageKind::Emote);
         assert_eq!(message.thread_root.as_ref(), Some(&root));
         assert_eq!(message.room_id, room);
         assert!(message.reply_to.is_none() && message.mentions.is_empty());
         assert_eq!(message.format, TextFormat::Markdown);
-        assert!(outgoing(&room, &root, "  \n ").is_none());
-        assert!(outgoing(&room, &root, "").is_none());
+        assert_eq!(composer::typed("  \n "), Typed::Blank);
     }
 
     #[test]

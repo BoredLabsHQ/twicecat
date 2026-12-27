@@ -57,6 +57,19 @@ pub fn page(app: &App) -> Element<'_, Message> {
             .push(caption("Loading the video settings\u{2026}"))
             .into();
     };
+    if app.no_capture {
+        page = page.push(banner(
+            Severity::Info,
+            "Twicecat cannot send your camera or your screen on this system yet. \
+             You can watch the video of other people in a call."
+                .to_owned(),
+        ));
+        return if advanced {
+            page.push(status_section(app)).into()
+        } else {
+            page.into()
+        };
+    }
     if !video.adjusted.is_empty() {
         page = page.push(adjusted_banner(app));
     }
