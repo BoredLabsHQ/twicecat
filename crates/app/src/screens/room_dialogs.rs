@@ -11,13 +11,12 @@ use crate::rooms::{
 };
 use crate::screens::members;
 use crate::state::{App, Message};
-use crate::text_safety::{name_or_placeholder, one_line_capped};
+use crate::text_safety::{elide_middle, name_or_placeholder, one_line_capped};
 use crate::ui::kit::{
     self, Severity, banner, banner_with, dialog, dialog_footer, dialog_header, field, muted,
     primary_button, secondary_button, words,
 };
 use crate::ui::tokens;
-use crate::verification::elide_middle;
 
 pub const CREATE_NAME_ID: &str = "rooms-create-name";
 pub const DM_INPUT_ID: &str = "rooms-dm-input";

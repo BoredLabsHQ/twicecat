@@ -13,7 +13,7 @@ use matrix_sdk::Client;
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk::ruma::events::room::MediaSource;
 use matrix_sdk::ruma::events::room::message::MessageType;
-use matrix_sdk::ruma::uint;
+use matrix_sdk::ruma::{MxcUri, uint};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 
@@ -179,21 +179,29 @@ pub(crate) fn allowed_full(size: Option<u64>) -> bool {
     size.is_none_or(|size| size <= MAX_FULL_BYTES)
 }
 
-/// Whether the core may request a source: a well-formed MXC URI, on a
-/// `.localhost` server (the SDK's local media for pending uploads) only for a
-/// local echo.
+/// Whether the core may request a source: only for a local echo on a
+/// `.localhost` server.
 pub(crate) fn source_permitted(source: &MediaSource, local_echo: bool) -> bool {
     let uri = match source {
         MediaSource::Plain(uri) => uri,
         MediaSource::Encrypted(file) => &file.url,
     };
-    match uri.parts() {
-        // The validator accepts an empty media ID; a request for it is useless.
-        Ok((server, media)) if !media.is_empty() => {
-            local_echo || !server.host().to_ascii_lowercase().ends_with(".localhost")
-        }
-        _ => false,
-    }
+    local_echo && is_media_uri(uri) || is_remote_media(uri)
+}
+
+/// The validator accepts an empty media ID; a request for it is useless.
+fn is_media_uri(uri: &MxcUri) -> bool {
+    uri.parts().is_ok_and(|(_, media)| !media.is_empty())
+}
+
+/// Not on a `.localhost` server: the SDK serves `mxc://send-queue.localhost/<txn>`,
+/// the user's own pending uploads, from its local store. The bare name
+/// `localhost` (a local homeserver) is remote.
+pub(crate) fn is_remote_media(uri: &MxcUri) -> bool {
+    is_media_uri(uri)
+        && uri
+            .server_name()
+            .is_ok_and(|server| !server.host().to_ascii_lowercase().ends_with(".localhost"))
 }
 
 /// Tests use a fake.

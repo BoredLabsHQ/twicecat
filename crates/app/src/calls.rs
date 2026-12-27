@@ -13,7 +13,7 @@ use twicecat_core::api::{
 };
 
 use crate::state::{App, Message};
-use crate::text_safety::{NAME_PLACEHOLDER, has_visible_char, one_line_capped};
+use crate::text_safety::{NAME_PLACEHOLDER, cut_middle, has_visible_char, one_line_capped};
 use crate::ui::icons::Icon;
 
 /// The oldest ring goes first.
@@ -26,9 +26,7 @@ pub const MUTED_MARK: &str = Icon::Muted.glyph();
 pub const MAX_VOLUME: u16 = twicecat_core::api::limits::VOLUME_PERCENT;
 /// In percent.
 pub const VOLUME_STEP: u16 = 10;
-/// A volume slider moved by the wheel or the keys has no release: its value is sent after this
-/// pause.
-pub const VOLUME_SETTLE: Duration = Duration::from_millis(400);
+pub const VOLUME_SETTLE: Duration = crate::audio_settings::SLIDER_SETTLE;
 pub const PANEL_WIDTH: f32 = 320.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,6 +184,11 @@ pub struct CurrentCall {
 }
 
 impl CurrentCall {
+    /// Our own mute and deafen are ours alone.
+    pub(crate) fn is_muted(&self, p: &Participant) -> bool {
+        p.muted || (p.is_local && (self.muted || self.deafened))
+    }
+
     pub(crate) fn new(room_id: RoomId, phase: CallPhase) -> Self {
         Self {
             room_id,
@@ -254,7 +257,7 @@ pub struct Ring {
 
 /// How long a card that just showed ignores answers: the clicks and keys already on their way
 /// were meant for what was under it.
-pub const RING_ARMING: Duration = Duration::from_millis(600);
+pub const RING_ARMING: Duration = crate::verification::ARMING;
 
 /// Which ring the card is for, and whether its wait is over.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -398,25 +401,10 @@ pub fn member_name(member: &CallMemberView) -> String {
 const TAG_CHARS: usize = 40;
 const MIN_NAME_CHARS: usize = 8;
 
-/// Cuts in the middle, so the server at the end of a user ID survives.
-fn shorten_middle(clean: &str, max: usize) -> String {
-    let count = clean.chars().count();
-    if count <= max {
-        return clean.to_owned();
-    }
-    let keep = max.saturating_sub(1);
-    let end = keep / 2;
-    let start = keep - end;
-    let mut out: String = clean.chars().take(start).collect();
-    out.push(crate::text_safety::ELLIPSIS);
-    out.extend(clean.chars().skip(count - end));
-    out
-}
-
 fn full_id_within(member: &CallMemberView, max: usize) -> String {
     let clean = crate::text_safety::one_line(member.user_id.as_str());
     if has_visible_char(&clean) {
-        shorten_middle(&clean, max)
+        cut_middle(&clean, max)
     } else {
         NAME_PLACEHOLDER.to_owned()
     }
@@ -545,12 +533,11 @@ impl CallModel {
             return (false, false);
         };
         let mut speaking = first.speaking;
-        // Muted when every device of the user is; our own mute and deafen are ours alone.
-        let muted_of = |p: &Participant| p.muted || (p.is_local && (call.muted || call.deafened));
-        let mut muted = muted_of(first);
+        // Muted when every device of the user is.
+        let mut muted = call.is_muted(first);
         for p in devices {
             speaking |= p.speaking;
-            muted &= muted_of(p);
+            muted &= call.is_muted(p);
         }
         (speaking, muted)
     }
@@ -743,7 +730,7 @@ impl CallModel {
                     avatar: member.and_then(|m| m.avatar.clone()),
                     is_local: p.is_local,
                     speaking: p.speaking,
-                    muted: p.muted || (p.is_local && (call.muted || call.deafened)),
+                    muted: call.is_muted(p),
                     cleaning: cleaning_label(p.cleaning),
                     controls,
                 }
@@ -964,23 +951,7 @@ impl App {
                 }
                 task
             }
-            CallMessage::Join(room_id) => {
-                // A search or a tab can hide the room from the list, so a missing room is still
-                // joined; the core answers for an unknown one. Only an invitation is refused here.
-                if self.calls.pending.is_some()
-                    || self.calls.call_in(&room_id).is_some()
-                    || self.rooms.iter().any(|r| r.id == room_id && r.is_invite)
-                {
-                    return Task::none();
-                }
-                self.calls.pending = Some(Pending::Join(room_id.clone()));
-                let intent = if self.calls.camera_on_connect.as_ref() == Some(&room_id) {
-                    CallIntent::Video
-                } else {
-                    CallIntent::Audio
-                };
-                self.send(Command::JoinCall { room_id, intent })
-            }
+            CallMessage::Join(room_id) => self.join_call(room_id),
             CallMessage::Leave => {
                 if self.calls.pending.is_some() || self.calls.call.is_none() {
                     return Task::none();
@@ -988,23 +959,7 @@ impl App {
                 self.calls.pending = Some(Pending::Leave);
                 self.send(Command::LeaveCall)
             }
-            CallMessage::ToggleMute => {
-                let Some(call) = self.calls.call.as_mut() else {
-                    return Task::none();
-                };
-                if call.deafened {
-                    call.deafened = false;
-                    call.muted = false;
-                    Task::batch([
-                        self.send(Command::SetDeafened(false)),
-                        self.send(Command::SetMicMuted(false)),
-                    ])
-                } else {
-                    call.muted = !call.muted;
-                    let muted = call.muted;
-                    self.send(Command::SetMicMuted(muted))
-                }
-            }
+            CallMessage::ToggleMute => self.toggle_mute(),
             CallMessage::ToggleDeafen => {
                 let Some(call) = self.calls.call.as_mut() else {
                     return Task::none();
@@ -1030,109 +985,152 @@ impl App {
                 self.calls.notice = None;
                 Task::none()
             }
-            CallMessage::Volume { user_id, percent } => {
-                if self.calls.call.is_none() {
-                    return Task::none();
-                }
-                // Another person's slider moves first: send the last value, which has no release
-                // when moved by the wheel.
-                let earlier = match &self.calls.volume_drag {
-                    Some((other, _)) if *other != user_id => self.send_dragged_volume(),
-                    _ => Task::none(),
-                };
-                self.calls.volume_drag = Some((user_id, percent.min(MAX_VOLUME)));
-                self.calls.volume_seq = self.calls.volume_seq.wrapping_add(1);
-                let seq = self.calls.volume_seq;
-                Task::batch([
-                    earlier,
-                    self.timer(VOLUME_SETTLE, Message::Call(CallMessage::VolumeDue(seq))),
-                ])
-            }
+            CallMessage::Volume { user_id, percent } => self.drag_volume(user_id, percent),
             CallMessage::VolumeReleased => self.send_dragged_volume(),
             CallMessage::VolumeDue(seq) if seq == self.calls.volume_seq => {
                 self.send_dragged_volume()
             }
             CallMessage::VolumeDue(_) => Task::none(),
-            CallMessage::VolumeStep { user_id, up } => {
-                let Some(current) = self.current_volume(&user_id) else {
-                    return Task::none();
-                };
-                let now = self.calls.shown_volume(&user_id, current);
-                let next = if up {
-                    now.saturating_add(VOLUME_STEP).min(MAX_VOLUME)
-                } else {
-                    now.saturating_sub(VOLUME_STEP)
-                };
-                self.calls.volume_drag = None;
-                if next == current {
-                    return Task::none();
-                }
-                self.set_user_volume(user_id, next)
-            }
-            CallMessage::Accept(room_id) => {
-                // Only the card on screen, once armed: a click aimed at an earlier card must not
-                // answer a new call. The view disables the buttons too; this is a second guard.
-                if !self.is_live_card(&room_id)
-                    || self.calls.ring(&room_id).is_none_or(|r| r.answered)
-                {
-                    return Task::none();
-                }
-                let join = self.on_call(CallMessage::Join(room_id.clone()));
-                if self.calls.pending == Some(Pending::Join(room_id.clone()))
-                    && let Some(ring) = self.calls.rings.iter_mut().find(|r| r.room_id == room_id)
-                {
-                    ring.answered = true;
-                }
-                join
-            }
-            CallMessage::Decline(room_id) => {
-                if !self.is_live_card(&room_id) {
-                    return Task::none();
-                }
-                let Some(ring) = self
-                    .calls
-                    .rings
-                    .iter_mut()
-                    .find(|r| r.room_id == room_id && !r.answered)
-                else {
-                    return Task::none();
-                };
-                ring.answered = true;
-                self.send(Command::DeclineCall { room_id })
-            }
-            CallMessage::HideRing => {
-                if self.calls.card().is_none() {
-                    return Task::none();
-                }
-                // The core silences every ring sounding now; a later one shows and sounds again.
-                for ring in self.calls.rings.iter_mut().filter(|r| r.ring) {
-                    ring.hidden = true;
-                }
-                self.send(Command::SilenceRinging)
-            }
-            CallMessage::Cleaning { user_id, choice } => {
-                let now = self
-                    .calls
-                    .settings
-                    .as_ref()
-                    .map(|s| s.user_cleaning(&user_id))
-                    .unwrap_or_default();
-                if self.calls.call.is_none() || now == choice.cleaning() {
-                    return Task::none();
-                }
-                // Kept at once, so an edit made before the core's echo builds on it.
-                if let Some(settings) = self.calls.settings.as_mut() {
-                    match choice.cleaning() {
-                        VoiceCleaning::Automatic => settings.user_cleaning.remove(&user_id),
-                        other => settings.user_cleaning.insert(user_id.clone(), other),
-                    };
-                }
-                self.send(Command::SetUserCleaning {
-                    user_id,
-                    cleaning: choice.cleaning(),
-                })
-            }
+            CallMessage::VolumeStep { user_id, up } => self.step_volume(user_id, up),
+            CallMessage::Accept(room_id) => self.accept_call(room_id),
+            CallMessage::Decline(room_id) => self.decline_call(room_id),
+            CallMessage::HideRing => self.hide_ring(),
+            CallMessage::Cleaning { user_id, choice } => self.set_cleaning(user_id, choice),
         }
+    }
+
+    fn join_call(&mut self, room_id: RoomId) -> Task<Message> {
+        // A search or a tab can hide the room from the list, so a missing room is still
+        // joined; the core answers for an unknown one. Only an invitation is refused here.
+        if self.calls.pending.is_some()
+            || self.calls.call_in(&room_id).is_some()
+            || self.rooms.iter().any(|r| r.id == room_id && r.is_invite)
+        {
+            return Task::none();
+        }
+        self.calls.pending = Some(Pending::Join(room_id.clone()));
+        let intent = if self.calls.camera_on_connect.as_ref() == Some(&room_id) {
+            CallIntent::Video
+        } else {
+            CallIntent::Audio
+        };
+        self.send(Command::JoinCall { room_id, intent })
+    }
+
+    fn toggle_mute(&mut self) -> Task<Message> {
+        let Some(call) = self.calls.call.as_mut() else {
+            return Task::none();
+        };
+        if call.deafened {
+            call.deafened = false;
+            call.muted = false;
+            Task::batch([
+                self.send(Command::SetDeafened(false)),
+                self.send(Command::SetMicMuted(false)),
+            ])
+        } else {
+            call.muted = !call.muted;
+            let muted = call.muted;
+            self.send(Command::SetMicMuted(muted))
+        }
+    }
+
+    fn drag_volume(&mut self, user_id: UserId, percent: u16) -> Task<Message> {
+        if self.calls.call.is_none() {
+            return Task::none();
+        }
+        // Another person's slider moves first: send the last value, which has no release
+        // when moved by the wheel.
+        let earlier = match &self.calls.volume_drag {
+            Some((other, _)) if *other != user_id => self.send_dragged_volume(),
+            _ => Task::none(),
+        };
+        self.calls.volume_drag = Some((user_id, percent.min(MAX_VOLUME)));
+        self.calls.volume_seq = self.calls.volume_seq.wrapping_add(1);
+        let seq = self.calls.volume_seq;
+        Task::batch([
+            earlier,
+            self.timer(VOLUME_SETTLE, Message::Call(CallMessage::VolumeDue(seq))),
+        ])
+    }
+
+    fn step_volume(&mut self, user_id: UserId, up: bool) -> Task<Message> {
+        let Some(current) = self.current_volume(&user_id) else {
+            return Task::none();
+        };
+        let now = self.calls.shown_volume(&user_id, current);
+        let next = if up {
+            now.saturating_add(VOLUME_STEP).min(MAX_VOLUME)
+        } else {
+            now.saturating_sub(VOLUME_STEP)
+        };
+        self.calls.volume_drag = None;
+        if next == current {
+            return Task::none();
+        }
+        self.set_user_volume(user_id, next)
+    }
+
+    fn accept_call(&mut self, room_id: RoomId) -> Task<Message> {
+        // Only the card on screen, once armed: a click aimed at an earlier card must not
+        // answer a new call. The view disables the buttons too; this is a second guard.
+        if !self.is_live_card(&room_id) || self.calls.ring(&room_id).is_none_or(|r| r.answered) {
+            return Task::none();
+        }
+        let join = self.on_call(CallMessage::Join(room_id.clone()));
+        if self.calls.pending == Some(Pending::Join(room_id.clone()))
+            && let Some(ring) = self.calls.rings.iter_mut().find(|r| r.room_id == room_id)
+        {
+            ring.answered = true;
+        }
+        join
+    }
+
+    fn decline_call(&mut self, room_id: RoomId) -> Task<Message> {
+        if !self.is_live_card(&room_id) {
+            return Task::none();
+        }
+        let Some(ring) = self
+            .calls
+            .rings
+            .iter_mut()
+            .find(|r| r.room_id == room_id && !r.answered)
+        else {
+            return Task::none();
+        };
+        ring.answered = true;
+        self.send(Command::DeclineCall { room_id })
+    }
+
+    fn hide_ring(&mut self) -> Task<Message> {
+        if self.calls.card().is_none() {
+            return Task::none();
+        }
+        // The core silences every ring sounding now; a later one shows and sounds again.
+        for ring in self.calls.rings.iter_mut().filter(|r| r.ring) {
+            ring.hidden = true;
+        }
+        self.send(Command::SilenceRinging)
+    }
+
+    fn set_cleaning(&mut self, user_id: UserId, choice: CleaningChoice) -> Task<Message> {
+        let now = self
+            .calls
+            .settings
+            .as_ref()
+            .map(|s| s.user_cleaning(&user_id))
+            .unwrap_or_default();
+        if self.calls.call.is_none() || now == choice.cleaning() {
+            return Task::none();
+        }
+        // Kept at once, so an edit made before the core's echo builds on it.
+        if let Some(settings) = self.calls.settings.as_mut() {
+            settings.set_user_cleaning(&user_id, choice.cleaning());
+        }
+        self.send(Command::SetUserCleaning {
+            user_id,
+            cleaning: choice.cleaning(),
+        })
     }
 
     fn reported_volume(&self, user: &UserId) -> Option<u16> {
@@ -1169,11 +1167,7 @@ impl App {
     /// Also keeps the volume in the settings at once, so the next change builds on it.
     fn set_user_volume(&mut self, user_id: UserId, percent: u16) -> Task<Message> {
         if let Some(settings) = self.calls.settings.as_mut() {
-            if percent == 100 {
-                settings.user_volumes.remove(&user_id);
-            } else {
-                settings.user_volumes.insert(user_id.clone(), percent);
-            }
+            settings.set_user_volume(&user_id, SoundSource::Voice, percent);
         }
         // Voices only: screen-share sound has no control of its own yet.
         self.send(Command::SetUserVolume {
@@ -1291,12 +1285,7 @@ impl App {
             .iter()
             .filter_map(|p| call.member(&p.user_id)?.avatar.clone())
             .collect();
-        let ids = self.avatars.take_unrequested(ids);
-        if ids.is_empty() {
-            Task::none()
-        } else {
-            self.send(Command::FetchAvatars(ids))
-        }
+        self.fetch_avatars(ids)
     }
 
     pub(crate) fn on_call_members(
@@ -2768,8 +2757,8 @@ mod tests {
             None,
             "Ctrl+M alone is not mute"
         );
-        assert!(crate::keys::composer_takes(Shortcut::ToggleMute));
-        assert!(crate::keys::composer_takes(Shortcut::ToggleDeafen));
+        assert!(Shortcut::ToggleMute.rebindable());
+        assert!(Shortcut::ToggleDeafen.rebindable());
     }
 
     #[test]
@@ -2809,8 +2798,8 @@ mod tests {
         drain(&mut rx);
         shortcut(&mut app, Shortcut::AcceptRing);
         assert!(drain(&mut rx).is_empty());
-        assert!(crate::keys::composer_takes(Shortcut::AcceptRing));
-        assert!(crate::keys::composer_takes(Shortcut::DeclineRing));
+        assert!(Shortcut::AcceptRing.rebindable());
+        assert!(Shortcut::DeclineRing.rebindable());
     }
 
     fn card_room(app: &App) -> Option<RoomId> {

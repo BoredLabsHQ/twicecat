@@ -9,8 +9,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use twicecat_audio::{
     AudioIo, ChainSettings, DeepFilter, DeepFilterStatus, Frame, GateMode, IoConfig, IoEvent,
-    NoiseMode, NsLevel as AudioNsLevel, Outgoing, Realtime, VirtualDevice, VoiceControl,
-    VoiceEngine,
+    IoStats, NoiseMode, NsLevel as AudioNsLevel, Outgoing, Realtime, VirtualDevice, VoiceControl,
+    VoiceEngine, VoiceStats,
 };
 
 use crate::api::{
@@ -254,61 +254,18 @@ impl AudioSession {
         let state = self.enhancer.clone();
         let events = self.events.clone();
         tokio::spawn(async move {
-            let loaded = tokio::task::spawn_blocking(move || {
-                let dir = twicecat_audio::default_model_dir().ok_or(None::<String>)?;
-                if gpu {
-                    match gpu_enhancement::load(&dir, attenuation_limit_db) {
-                        Ok((filter, backend)) => return Ok((filter, backend, None)),
-                        Err(reason) => {
-                            let filter = DeepFilter::load(&dir, attenuation_limit_db)
-                                .map_err(|_| Some(reason.clone()))?;
-                            return Ok((filter, None, Some(reason)));
-                        }
-                    }
-                }
-                DeepFilter::load(&dir, attenuation_limit_db)
-                    .map(|filter| (filter, None, None))
-                    .map_err(|_| None::<String>)
-            })
-            .await
-            .unwrap_or(Err(None));
+            let load = move || load_filter(gpu, attenuation_limit_db);
+            let loaded = tokio::task::spawn_blocking(load).await.unwrap_or(Err(None));
             match loaded {
-                Ok((filter, backend, note)) => {
-                    let status = filter.status();
-                    let current_limit = {
-                        let mut state = state.lock().expect("enhancer lock");
-                        match state.wanted {
-                            Some((wanted_gpu, limit)) if wanted_gpu == gpu => {
-                                state.status = Some((status.clone(), backend));
-                                Some(limit)
-                            }
-                            _ => None,
-                        }
-                    };
-                    let Some(limit) = current_limit else {
-                        let _ = tokio::task::spawn_blocking(move || drop(filter)).await;
-                        return;
-                    };
-                    {
-                        let mut control = voice_control(&control);
-                        let _ = control.set_enhancer(Some(Box::new(filter)));
-                        if limit != attenuation_limit_db {
-                            let _ = control.set_enhancer_attenuation(limit);
-                        }
-                    }
-                    if let Some(note) = note {
-                        let message = format!("{note}; DeepFilterNet runs on the CPU");
-                        let _ = events
-                            .send(CoreEvent::Error(CoreError::Audio(message)))
-                            .await;
-                    }
-                    if gpu {
-                        let event = GpuEnhancement {
-                            available: gpu_enhancement::probed().unwrap_or_default(),
-                            running: Some(gpu_enhancement::running(status.get(), backend)),
-                        };
-                        let _ = events.send(CoreEvent::GpuEnhancement(event)).await;
-                    }
+                Ok(loaded) => {
+                    plug_in(
+                        loaded,
+                        (gpu, attenuation_limit_db),
+                        &control,
+                        &state,
+                        &events,
+                    )
+                    .await;
                 }
                 Err(note) => {
                     *state.lock().expect("enhancer lock") = EnhancerState::default();
@@ -363,12 +320,6 @@ impl AudioSession {
 
     pub(crate) fn set_deafened(&self, deafened: bool) {
         voice_control(&self.control).set_deafened(deafened);
-    }
-
-    /// Mixed into the call's playback, also while deafened. Returns false when
-    /// the voice engine's queue is full.
-    pub(crate) fn play_cue(&self, samples: &'static [f32], volume_percent: u16) -> bool {
-        voice_control(&self.control).play_cue(samples, volume_percent)
     }
 
     pub(crate) fn voice(&self) -> Voice {
@@ -430,30 +381,11 @@ async fn report(
             continue;
         }
         while let Some(event) = io.try_event() {
-            let error = match event {
-                IoEvent::FellBackToDefault { .. } => {
-                    CoreError::Audio("the chosen audio device is missing; using the default".into())
-                }
-                IoEvent::StreamError { input: true, .. } => {
-                    CoreError::Audio("the microphone stream failed".into())
-                }
-                IoEvent::StreamError { input: false, .. } => {
-                    CoreError::Audio("the playback stream failed".into())
-                }
-                IoEvent::Switched { input, device } => {
-                    tracing::info!(
-                        "audio {} moved to {}",
-                        if input { "input" } else { "output" },
-                        device.device_name
-                    );
-                    continue;
-                }
-                IoEvent::Stopped(e) => {
-                    if mode != Mode::Call {
-                        let _ = events.send(CoreEvent::MicTest(None)).await;
-                    }
-                    audio_error(e)
-                }
+            if matches!(event, IoEvent::Stopped(_)) && mode != Mode::Call {
+                let _ = events.send(CoreEvent::MicTest(None)).await;
+            }
+            let Some(error) = device_error(event) else {
+                continue;
             };
             if events.send(CoreEvent::Error(error)).await.is_err() {
                 break;
@@ -476,18 +408,10 @@ async fn report(
         }
         if let Some(s) = stats {
             let now = io.stats();
-            let since =
-                |now: u64, then: u64| u32::try_from(now.saturating_sub(then)).unwrap_or(u32::MAX);
             let stats = CoreEvent::AudioStats(AudioStats {
-                echo_return_loss_enhancement_db: s.chain.erle_db,
-                residual_echo_likelihood: s.chain.residual_echo_likelihood,
-                echo_delay_ms: s.chain.delay_ms,
-                processing_us: s.processing_us,
-                late_wakes: since(now.late_wakes, last_io.late_wakes),
                 max_wake_us: u32::try_from(io.take_recent_max_wake_us()).unwrap_or(u32::MAX),
-                capture_overruns: since(now.capture_overruns, last_io.capture_overruns),
-                playback_underruns: since(now.playback_underruns, last_io.playback_underruns),
                 remote_cleaning: remote_cleaning.lock().ok().and_then(|r| *r),
+                ..audio_stats(&s, &now, &last_io)
             });
             last_io = now;
             if events.send(stats).await.is_err() {
@@ -499,20 +423,143 @@ async fn report(
                 let state = enhancer.lock().expect("enhancer lock");
                 (state.running(), state.wants_gpu())
             };
-            if wants_gpu && last_running.is_some() && running.is_some() && running != last_running {
-                let event = GpuEnhancement {
-                    available: gpu_enhancement::probed().unwrap_or_default(),
-                    running,
-                };
-                if events.send(CoreEvent::GpuEnhancement(event)).await.is_err() {
-                    break;
-                }
+            if wants_gpu
+                && last_running.is_some()
+                && running.is_some()
+                && running != last_running
+                && events.send(gpu_event(running)).await.is_err()
+            {
+                break;
             }
             last_running = running;
         }
     }
     // Closing joins the audio thread.
     let _ = tokio::task::spawn_blocking(move || drop(io)).await;
+}
+
+/// What to tell the person; a move to another device is only logged.
+fn device_error(event: IoEvent) -> Option<CoreError> {
+    let text = match event {
+        IoEvent::FellBackToDefault { .. } => {
+            "the chosen audio device is missing; using the default"
+        }
+        IoEvent::StreamError { input: true, .. } => "the microphone stream failed",
+        IoEvent::StreamError { input: false, .. } => "the playback stream failed",
+        IoEvent::Switched { input, device } => {
+            tracing::info!(
+                "audio {} moved to {}",
+                if input { "input" } else { "output" },
+                device.device_name
+            );
+            return None;
+        }
+        IoEvent::Stopped(e) => return Some(audio_error(e)),
+    };
+    Some(CoreError::Audio(text.into()))
+}
+
+/// The engine's numbers, and the counters since `last`.
+fn audio_stats(engine: &VoiceStats, now: &IoStats, last: &IoStats) -> AudioStats {
+    let since = |now: u64, then: u64| u32::try_from(now.saturating_sub(then)).unwrap_or(u32::MAX);
+    AudioStats {
+        echo_return_loss_enhancement_db: engine.chain.erle_db,
+        residual_echo_likelihood: engine.chain.residual_echo_likelihood,
+        echo_delay_ms: engine.chain.delay_ms,
+        processing_us: engine.processing_us,
+        late_wakes: since(now.late_wakes, last.late_wakes),
+        max_wake_us: 0,
+        capture_overruns: since(now.capture_overruns, last.capture_overruns),
+        playback_underruns: since(now.playback_underruns, last.playback_underruns),
+        remote_cleaning: None,
+    }
+}
+
+fn gpu_event(running: Option<EnhancerBackend>) -> CoreEvent {
+    CoreEvent::GpuEnhancement(GpuEnhancement {
+        available: gpu_enhancement::probed().unwrap_or_default(),
+        running,
+    })
+}
+
+struct LoadedFilter {
+    filter: DeepFilter,
+    backend: Option<GpuBackend>,
+    /// Why it runs on the CPU although the GPU was asked for.
+    note: Option<String>,
+}
+
+/// Blocks. An error holds why the GPU could not be used, if it was asked for.
+fn load_filter(gpu: bool, attenuation_limit_db: f32) -> Result<LoadedFilter, Option<String>> {
+    let dir = twicecat_audio::default_model_dir().ok_or(None)?;
+    let mut note = None;
+    if gpu {
+        match gpu_enhancement::load(&dir, attenuation_limit_db) {
+            Ok((filter, backend)) => {
+                return Ok(LoadedFilter {
+                    filter,
+                    backend,
+                    note,
+                });
+            }
+            Err(reason) => note = Some(reason),
+        }
+    }
+    match DeepFilter::load(&dir, attenuation_limit_db) {
+        Ok(filter) => Ok(LoadedFilter {
+            filter,
+            backend: None,
+            note,
+        }),
+        Err(_) => Err(note),
+    }
+}
+
+/// Hands a filter loaded for `(gpu, attenuation limit)` to the voice engine,
+/// unless newer settings superseded it.
+async fn plug_in(
+    LoadedFilter {
+        filter,
+        backend,
+        note,
+    }: LoadedFilter,
+    (gpu, loaded_limit): (bool, f32),
+    control: &Voice,
+    state: &Mutex<EnhancerState>,
+    events: &mpsc::Sender<CoreEvent>,
+) {
+    let status = filter.status();
+    let current_limit = {
+        let mut state = state.lock().expect("enhancer lock");
+        match state.wanted {
+            Some((wanted_gpu, limit)) if wanted_gpu == gpu => {
+                state.status = Some((status.clone(), backend));
+                Some(limit)
+            }
+            _ => None,
+        }
+    };
+    let Some(limit) = current_limit else {
+        let _ = tokio::task::spawn_blocking(move || drop(filter)).await;
+        return;
+    };
+    {
+        let mut control = voice_control(control);
+        let _ = control.set_enhancer(Some(Box::new(filter)));
+        if limit != loaded_limit {
+            let _ = control.set_enhancer_attenuation(limit);
+        }
+    }
+    if let Some(note) = note {
+        let message = format!("{note}; DeepFilterNet runs on the CPU");
+        let _ = events
+            .send(CoreEvent::Error(CoreError::Audio(message)))
+            .await;
+    }
+    if gpu {
+        let running = gpu_enhancement::running(status.get(), backend);
+        let _ = events.send(gpu_event(Some(running))).await;
+    }
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use twicecat_core::api::{
 };
 
 use crate::state::{App, Message};
-use crate::text_safety::{name_or_placeholder, one_line_capped};
+use crate::text_safety::{elide_middle, name_or_placeholder, one_line_capped};
 
 /// Pixels per QR module.
 pub const QR_SCALE: u32 = 6;
@@ -23,23 +23,6 @@ const MAX_SAS_CHARS: usize = 32;
 /// How long a card that just asked something ignores the buttons that agree: a click already on
 /// its way was meant for what was under it. Buttons that refuse never wait.
 pub const ARMING: Duration = Duration::from_millis(600);
-
-/// Cleans `text` to one line and cuts it in the middle: the server name at the end of a user ID
-/// is what tells users apart.
-pub fn elide_middle(text: &str, max_chars: usize) -> String {
-    let clean = name_or_placeholder(text, usize::MAX);
-    let count = clean.chars().count();
-    if count <= max_chars {
-        return clean;
-    }
-    let keep = max_chars.saturating_sub(1);
-    let tail = keep / 2;
-    let head = keep - tail;
-    let mut out: String = clean.chars().take(head).collect();
-    out.push('\u{2026}');
-    out.extend(clean.chars().skip(count - tail));
-    out
-}
 
 /// Black on white in every theme, for a scanner's contrast. A grid shorter than `size * size`
 /// reads as light.

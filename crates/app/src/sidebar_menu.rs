@@ -18,7 +18,7 @@ use crate::room_list::Sorting;
 use crate::screens::main_view::AccountAction;
 use crate::screens::room_list_pane::AddAction;
 use crate::sections::{Spot, drawn_sections, spot_of};
-use crate::sidebar::{Dir, FolderTarget, Op as SidebarOp, SidebarState};
+use crate::sidebar::{Dir, FolderTarget, Op as SidebarOp};
 use crate::spaces::{RailItem, RailKey};
 use crate::state::{App, Message, Screen};
 use crate::text_safety::{MAX_NAME_CHARS, name_or_placeholder};
@@ -636,10 +636,10 @@ impl App {
             SidebarMenuMessage::OpenRoom(room) => self.open_room_menu(room),
             SidebarMenuMessage::OpenFlatRoom(room) => self.open_flat_room_menu(room),
             SidebarMenuMessage::OpenList => self.open_list_menu(),
-            SidebarMenuMessage::OpenSort => self.open_sort_card(),
-            SidebarMenuMessage::OpenAdd => self.open_add_card(),
+            SidebarMenuMessage::OpenSort => self.open_plain_card(SidebarMenu::Sort),
+            SidebarMenuMessage::OpenAdd => self.open_plain_card(SidebarMenu::Add),
             SidebarMenuMessage::Add(action) => self.choose_add_entry(action),
-            SidebarMenuMessage::OpenAccount => self.open_account_card(),
+            SidebarMenuMessage::OpenAccount => self.open_plain_card(SidebarMenu::Account),
             SidebarMenuMessage::Account(action) => self.choose_account_entry(action),
             SidebarMenuMessage::SetSort(by) => {
                 let sorting = Sorting {
@@ -676,11 +676,7 @@ impl App {
     /// Only on the main screen with no layer over it, and when the layout can
     /// be changed.
     fn open_sidebar_menu(&mut self, key: &RailKey) -> Task<Message> {
-        let customizable = matches!(
-            self.sidebar.state(),
-            SidebarState::Loaded | SidebarState::Full
-        );
-        if self.screen != Screen::Main || !customizable || self.any_overlay_open() {
+        if !self.can_open_card() || !self.sidebar.can_change() {
             return Task::none();
         }
         let items = self.spaces.rail_items(self.sidebar.layout());
@@ -702,23 +698,19 @@ impl App {
         Task::none()
     }
 
-    fn open_sort_card(&mut self) -> Task<Message> {
-        if self.screen != Screen::Main || self.any_overlay_open() || self.sidebar_menu.is_some() {
-            return Task::none();
-        }
-        self.list_drag.cancel();
-        self.cancel_rail_reorder();
-        self.sidebar_menu = Some(SidebarMenu::Sort);
-        Task::none()
+    /// The main screen is there and nothing lies over it.
+    fn can_open_card(&self) -> bool {
+        self.screen == Screen::Main && !self.any_overlay_open()
     }
 
-    fn open_add_card(&mut self) -> Task<Message> {
-        if self.screen != Screen::Main || self.any_overlay_open() || self.sidebar_menu.is_some() {
+    /// Opens the sort, the add or the account card.
+    fn open_plain_card(&mut self, card: SidebarMenu) -> Task<Message> {
+        if !self.can_open_card() || self.sidebar_menu.is_some() {
             return Task::none();
         }
         self.list_drag.cancel();
         self.cancel_rail_reorder();
-        self.sidebar_menu = Some(SidebarMenu::Add);
+        self.sidebar_menu = Some(card);
         Task::none()
     }
 
@@ -729,16 +721,6 @@ impl App {
         }
         self.sidebar_menu = None;
         self.update(action.message())
-    }
-
-    fn open_account_card(&mut self) -> Task<Message> {
-        if self.screen != Screen::Main || self.any_overlay_open() || self.sidebar_menu.is_some() {
-            return Task::none();
-        }
-        self.list_drag.cancel();
-        self.cancel_rail_reorder();
-        self.sidebar_menu = Some(SidebarMenu::Account);
-        Task::none()
     }
 
     /// The card closes first, so what the entry opens is not under it.
@@ -769,14 +751,7 @@ impl App {
     }
 
     fn section_menu_can_open(&self) -> bool {
-        let customizable = matches!(
-            self.sidebar.state(),
-            SidebarState::Loaded | SidebarState::Full
-        );
-        self.screen == Screen::Main
-            && customizable
-            && !self.any_overlay_open()
-            && self.sections_shown()
+        self.can_open_card() && self.sidebar.can_change() && self.sections_shown()
     }
 
     fn open_section_menu(&mut self, key: SectionKey) -> Task<Message> {
@@ -839,7 +814,7 @@ impl App {
 
     /// The tags live on the homeserver, so this needs no sidebar layout.
     fn open_flat_room_menu(&mut self, room: RoomId) -> Task<Message> {
-        if self.screen != Screen::Main || self.any_overlay_open() || !self.flat_room_drawn(&room) {
+        if !self.can_open_card() || !self.flat_room_drawn(&room) {
             return Task::none();
         }
         self.list_drag.cancel();

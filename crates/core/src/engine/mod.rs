@@ -1,7 +1,12 @@
 //! The engine task: owns the SDK client and turns commands into events. SDK
 //! types never cross the public boundary.
 
+mod call_commands;
+mod room_commands;
+mod security;
+mod timeline_commands;
 mod typing;
+mod update_commands;
 mod video;
 
 use std::collections::HashMap;
@@ -55,7 +60,7 @@ use crate::ringtone::{RingGate, Ringer};
 use crate::room_list::{Registered, filter_for, loaded_event, map_batch, map_diff};
 use crate::rooms::{self, RoomTasks};
 use crate::secrets::{SecretError, SecretStore};
-use crate::security::{self, SecurityTasks};
+use crate::security::{SecurityTasks, dm_peer_of};
 use crate::session::{
     RECORD_VERSION, SessionAuth, SessionRecord, generate_session_id, generate_store_passphrase,
 };
@@ -64,7 +69,6 @@ use crate::sync::{CancelTrigger, SdkTarget, SyncControl, SyncPause, cancel_pair,
 use crate::threads::{self, OpenThread, Route, route_item};
 use crate::timeline::{map_item, normalize_reaction_key, parse_room_id, rank_members};
 use crate::upload;
-use crate::verification::Target;
 use typing::TypingWatch;
 
 pub(crate) const PAGINATION_BATCH: u16 = 20;
@@ -284,6 +288,31 @@ struct Active {
 }
 
 impl Active {
+    fn new(
+        client: Client,
+        record: SessionRecord,
+        changes: broadcast::Receiver<SessionChange>,
+    ) -> Self {
+        Self {
+            fetcher: Arc::new(SdkFetcher(client.clone())),
+            client,
+            record,
+            changes,
+            sync: None,
+            selected: None,
+            finishing: JoinSet::new(),
+            avatars: Avatars::new(),
+            security: SecurityTasks::new(),
+            media: MediaTasks::new(),
+            notifications: None,
+            rooms: RoomTasks::new(),
+        }
+    }
+
+    fn sync_pause(&self) -> Option<SyncPause> {
+        self.sync.as_ref().map(|s| s.pause.clone())
+    }
+
     /// Ends everything that holds a clone of the client, then the sync service,
     /// so nothing uses the store afterwards. The supervisor first finishes any
     /// `stop` or `restart` it is in the middle of; only then is the service
@@ -1024,11 +1053,7 @@ impl Engine {
                     return;
                 }
                 match self.login_password(&username, &password, server).await {
-                    Ok(event) => {
-                        self.emit(event).await;
-                        self.start_security().await;
-                        self.start_sync().await;
-                    }
+                    Ok(event) => self.begin_session(event).await,
                     Err(e) => self.emit(CoreEvent::LoginFailed(e)).await,
                 }
             }
@@ -1077,351 +1102,68 @@ impl Engine {
                 Some(active) => active.avatars.request(ids, &active.fetcher, &self.events),
                 None => answer_unavailable(ids, &self.events).await,
             },
-            Command::Send(message) => {
-                let room_id = message.room_id.clone();
-                // A threaded message goes through the thread's timeline, which
-                // adds the relation.
-                let root = match message.thread_root.as_ref().map(parse_event_id) {
-                    None => None,
-                    Some(Ok(root)) => Some(root),
-                    Some(Err(error)) => {
-                        self.fail(room_id, ActionKind::Send, error).await;
-                        return;
-                    }
-                };
-                let target = root
-                    .as_deref()
-                    .map_or(TimelineTarget::Main, TimelineTarget::Thread);
-                self.run_action_on(room_id, ActionKind::Send, target, |timeline| {
-                    send_task(timeline, message)
-                })
-                .await;
-            }
-            Command::RetrySend { room_id, item_id } => {
-                let target = TimelineTarget::Item(&item_id);
-                self.run_action_on(room_id, ActionKind::Retry, target, |timeline| {
-                    retry_task(timeline, item_id.clone())
-                })
-                .await;
-            }
-            Command::DiscardSend { room_id, item_id } => {
-                let target = TimelineTarget::Item(&item_id);
-                self.run_action_on(room_id, ActionKind::Discard, target, |timeline| {
-                    discard_task(timeline, item_id.clone())
-                })
-                .await;
-            }
-            Command::Edit { item_id, message } => {
-                let room_id = message.room_id.clone();
-                let target = TimelineTarget::Item(&item_id);
-                self.run_action_on(room_id, ActionKind::Edit, target, |timeline| {
-                    edit_task(timeline, item_id.clone(), message)
-                })
-                .await;
-            }
-            Command::Redact {
-                room_id,
-                item_id,
-                reason,
-            } => {
-                let target = TimelineTarget::Item(&item_id);
-                self.run_action_on(room_id, ActionKind::Redact, target, |timeline| {
-                    redact_task(timeline, item_id.clone(), reason)
-                })
-                .await;
-            }
-            Command::ToggleReaction {
-                room_id,
-                item_id,
-                key,
-            } => {
-                let target = TimelineTarget::Item(&item_id);
-                self.run_action_on(room_id, ActionKind::React, target, |timeline| {
-                    react_task(timeline, item_id.clone(), key)
-                })
-                .await;
-            }
-            Command::SearchMembers { room_id, query } => {
-                let query = MessageText::from(query);
-                let events = self.events.clone();
-                let synced = self
-                    .active
-                    .as_ref()
-                    .and_then(|a| a.selected.as_ref())
-                    .map(|s| s.members_synced.clone());
-                self.run_action(room_id, ActionKind::Members, |timeline| {
-                    // `run_action` only calls this with a selected room, so
-                    // `synced` is present then.
-                    members_task(timeline, synced.unwrap_or_default(), events, query)
-                })
-                .await;
-            }
-            Command::PaginateBackwards { room_id } => {
-                let flag = self
-                    .active
-                    .as_ref()
-                    .and_then(|a| a.selected.as_ref())
-                    .map(|s| s.paginating.clone())
-                    .unwrap_or_default();
-                self.run_action(room_id, ActionKind::Paginate, |timeline| {
-                    paginate_task(timeline, flag)
-                })
-                .await;
-            }
-            Command::MarkRead {
-                room_id,
-                fully_read,
-            } => {
-                self.run_action(room_id, ActionKind::Receipt, |timeline| {
-                    mark_read_task(timeline, fully_read)
-                })
-                .await;
-            }
-            Command::MoveReadMarker { room_id } => {
-                self.run_action(room_id, ActionKind::Receipt, move_marker_task)
-                    .await;
-            }
-            Command::SetTyping { room_id, typing } => {
-                self.run_action(room_id, ActionKind::Typing, |timeline| {
-                    typing_task(timeline, typing)
-                })
-                .await;
-            }
-            Command::BootstrapCrossSigning { password } => match self.active.as_mut() {
-                Some(active) => {
-                    let pause = active.sync.as_ref().map(|s| s.pause.clone());
-                    active
-                        .security
-                        .bootstrap(&active.client, pause, password, &self.events);
-                }
-                None => self.not_logged_in(ActionKind::CrossSigning).await,
-            },
-            Command::ResetIdentity { password } => match self.active.as_mut() {
-                Some(active) => {
-                    let pause = active.sync.as_ref().map(|s| s.pause.clone());
-                    active
-                        .security
-                        .reset(&active.client, pause, password, &self.events);
-                }
-                None => self.not_logged_in(ActionKind::CrossSigning).await,
-            },
-            Command::CancelIdentityReset => match self.active.as_mut() {
-                Some(active) => active.security.cancel_reset(),
-                None => self.not_logged_in(ActionKind::CrossSigning).await,
-            },
-            Command::EnableRecovery => match self.active.as_mut() {
-                Some(active) => active
-                    .security
-                    .enable_recovery(&active.client, &self.events),
-                None => self.not_logged_in(ActionKind::Recovery).await,
-            },
-            Command::Recover { key } => match self.active.as_mut() {
-                Some(active) => active.security.recover(&active.client, key, &self.events),
-                None => self.not_logged_in(ActionKind::Recovery).await,
-            },
-            Command::ChangeRecoveryKey => match self.active.as_mut() {
-                Some(active) => active
-                    .security
-                    .change_recovery_key(&active.client, &self.events),
-                None => self.not_logged_in(ActionKind::Recovery).await,
-            },
-            Command::RequestSelfVerification => match self.active.as_mut() {
-                Some(active) => {
-                    active
-                        .security
-                        .verification
-                        .request(&active.client, &self.events, Target::Own)
-                }
-                None => self.not_logged_in(ActionKind::Verification).await,
-            },
-            Command::RequestDeviceVerification { device_id } => match self.active.as_mut() {
-                Some(active) => active.security.verification.request(
-                    &active.client,
-                    &self.events,
-                    Target::Device(device_id),
-                ),
-                None => self.not_logged_in(ActionKind::Verification).await,
-            },
-            Command::RequestUserVerification { user_id } => match self.active.as_mut() {
-                Some(active) => active.security.verification.request(
-                    &active.client,
-                    &self.events,
-                    Target::User(user_id),
-                ),
-                None => self.not_logged_in(ActionKind::Verification).await,
-            },
-            Command::AcceptVerification { id } => match self.active.as_mut() {
-                Some(active) => active.security.verification.accept(&self.events, &id),
-                None => self.not_logged_in(ActionKind::Verification).await,
-            },
-            Command::StartSas { id } => match self.active.as_mut() {
-                Some(active) => active.security.verification.start_sas(&self.events, &id),
-                None => self.not_logged_in(ActionKind::Verification).await,
-            },
-            Command::ConfirmQrScanned { id } => match self.active.as_mut() {
-                Some(active) => active
-                    .security
-                    .verification
-                    .confirm_qr_scanned(&self.events, &id),
-                None => self.not_logged_in(ActionKind::Verification).await,
-            },
-            Command::ConfirmSas { id } => match self.active.as_mut() {
-                Some(active) => active.security.verification.confirm_sas(&self.events, &id),
-                None => self.not_logged_in(ActionKind::Verification).await,
-            },
-            Command::SasMismatch { id } => match self.active.as_mut() {
-                Some(active) => active.security.verification.mismatch(&self.events, &id),
-                None => self.not_logged_in(ActionKind::Verification).await,
-            },
-            Command::CancelVerification { id } => match self.active.as_mut() {
-                Some(active) => active.security.verification.cancel(&self.events, &id),
-                None => self.not_logged_in(ActionKind::Verification).await,
-            },
-            Command::WatchUserTrust { user_id } => match self.active.as_mut() {
-                Some(active) => {
-                    active
-                        .security
-                        .watch_user_trust(&active.client, &user_id, &self.events);
-                }
-                None => self.not_logged_in(ActionKind::Devices).await,
-            },
-            Command::ListDevices => match self.active.as_mut() {
-                Some(active) => active.security.list_devices(&active.client, &self.events),
-                None => self.not_logged_in(ActionKind::Devices).await,
-            },
-            Command::RenameDevice { device_id, name } => match self.active.as_mut() {
-                Some(active) => {
-                    active
-                        .security
-                        .rename_device(&active.client, &device_id, &name, &self.events);
-                }
-                None => self.not_logged_in(ActionKind::Devices).await,
-            },
-            Command::SignOutDevices {
-                device_ids,
-                password,
-            } => match self.active.as_mut() {
-                Some(active) => active.security.sign_out_devices(
-                    &active.client,
-                    &device_ids,
-                    password,
-                    &self.events,
-                ),
-                None => self.not_logged_in(ActionKind::SignOutDevices).await,
-            },
-            Command::GetAudioSettings => {
-                let settings = self.audio_settings().await.clone();
-                self.emit(CoreEvent::AudioSettings(settings)).await;
-            }
-            Command::ProbeGpuEnhancement => {
-                let running = self
-                    .audio_session
-                    .as_ref()
-                    .and_then(|s| s.enhancer_running());
-                let events = self.events.clone();
-                tokio::spawn(async move {
-                    let available = tokio::task::spawn_blocking(|| {
-                        twicecat_audio::default_model_dir()
-                            .map(|dir| crate::gpu_enhancement::probe(&dir))
-                            .unwrap_or_default()
-                    })
+            command @ (Command::Send(_)
+            | Command::RetrySend { .. }
+            | Command::DiscardSend { .. }
+            | Command::Edit { .. }
+            | Command::Redact { .. }
+            | Command::ToggleReaction { .. }
+            | Command::SearchMembers { .. }
+            | Command::PaginateBackwards { .. }
+            | Command::MarkRead { .. }
+            | Command::MoveReadMarker { .. }
+            | Command::SetTyping { .. }) => self.timeline_command(command).await,
+            command @ (Command::BootstrapCrossSigning { .. }
+            | Command::ResetIdentity { .. }
+            | Command::CancelIdentityReset) => {
+                self.security_command(ActionKind::CrossSigning, command)
                     .await
-                    .unwrap_or_default();
-                    let event = crate::api::GpuEnhancement { available, running };
-                    let _ = events.send(CoreEvent::GpuEnhancement(event)).await;
-                });
             }
-            Command::UpdateAudioSettings(settings) => {
-                self.store_audio_settings(settings.validated()).await;
+            command @ (Command::EnableRecovery
+            | Command::Recover { .. }
+            | Command::ChangeRecoveryKey) => {
+                self.security_command(ActionKind::Recovery, command).await
             }
-            Command::CheckForUpdates => {
-                let events = self.events.clone();
-                tokio::spawn(async move {
-                    if let Some(event) = crate::updates::check().await {
-                        let _ = events.send(event).await;
-                    }
-                });
+            command @ (Command::RequestSelfVerification
+            | Command::RequestDeviceVerification { .. }
+            | Command::RequestUserVerification { .. }
+            | Command::AcceptVerification { .. }
+            | Command::StartSas { .. }
+            | Command::ConfirmQrScanned { .. }
+            | Command::ConfirmSas { .. }
+            | Command::SasMismatch { .. }
+            | Command::CancelVerification { .. }) => {
+                self.security_command(ActionKind::Verification, command)
+                    .await
             }
-            Command::ScheduleUpdateChecks { last_checked_at } => {
-                if let Some(old) = self.update_checks.take() {
-                    old.abort();
-                }
-                let events = self.events.clone();
-                self.update_checks = Some(tokio::spawn(crate::updates::run_schedule(
-                    last_checked_at,
-                    crate::updates::unix_now,
-                    crate::updates::check,
-                    events,
-                )));
+            command @ (Command::WatchUserTrust { .. }
+            | Command::ListDevices
+            | Command::RenameDevice { .. }) => {
+                self.security_command(ActionKind::Devices, command).await
             }
-            Command::StopUpdateChecks => {
-                if let Some(old) = self.update_checks.take() {
-                    old.abort();
-                }
+            command @ Command::SignOutDevices { .. } => {
+                self.security_command(ActionKind::SignOutDevices, command)
+                    .await
             }
-            Command::InstallUpdate => {
-                let events = self.events.clone();
-                tokio::spawn(async move {
-                    let _ = events.send(crate::updates::install().await).await;
-                });
-            }
-            Command::SetUserVolume {
-                user_id,
-                source,
-                percent,
-            } => {
-                let mut settings = self.audio_settings().await.clone();
-                settings
-                    .volumes_of_mut(source)
-                    .insert(user_id.clone(), percent);
-                let settings = settings.validated();
-                let applied = settings
-                    .volumes_of(source)
-                    .get(&user_id)
-                    .copied()
-                    .unwrap_or(100);
-                self.store_audio_settings(settings).await;
-                if let Some(call) = &self.call {
-                    call.set_user_volume(&user_id, source, applied);
-                }
-            }
-            Command::SetUserCleaning { user_id, cleaning } => {
-                let mut settings = self.audio_settings().await.clone();
-                settings.user_cleaning.insert(user_id, cleaning);
-                self.store_audio_settings(settings.validated()).await;
-            }
-            Command::JoinCall { room_id, intent } => self.join_call(room_id, intent).await,
-            Command::LeaveCall => {
-                if self.call.is_some() {
-                    self.end_call(false, true).await;
-                } else {
-                    self.emit(CoreEvent::Error(CoreError::NotInCall)).await;
-                }
-            }
-            Command::SetMicMuted(muted) => {
-                if self.call.is_some() {
-                    self.mic_muted = muted;
-                    self.apply_mute();
-                } else {
-                    self.emit(CoreEvent::Error(CoreError::NotInCall)).await;
-                }
-            }
-            Command::SetDeafened(deafened) => {
-                if self.call.is_some() {
-                    self.deafened = deafened;
-                    self.apply_mute();
-                } else {
-                    self.emit(CoreEvent::Error(CoreError::NotInCall)).await;
-                }
-            }
-            Command::DeclineCall { room_id } => self.decline_call(room_id).await,
-            Command::SilenceRinging => {
-                if let Some(calls) = self.calls() {
-                    calls.silence();
-                }
-            }
-            Command::ListAudioDevices => self.list_audio_devices().await,
-            Command::StartMicTest { loopback } => self.start_mic_test(loopback).await,
+            command @ (Command::GetAudioSettings
+            | Command::ProbeGpuEnhancement
+            | Command::UpdateAudioSettings(_)
+            | Command::SetUserVolume { .. }
+            | Command::SetUserCleaning { .. }
+            | Command::ListAudioDevices
+            | Command::StartMicTest { .. }
+            | Command::StopMicTest
+            | Command::PushToTalk { .. }) => self.audio_command(command).await,
+            command @ (Command::CheckForUpdates
+            | Command::ScheduleUpdateChecks { .. }
+            | Command::StopUpdateChecks
+            | Command::InstallUpdate) => self.update_command(command).await,
+            command @ (Command::JoinCall { .. }
+            | Command::LeaveCall
+            | Command::SetMicMuted(_)
+            | Command::SetDeafened(_)
+            | Command::DeclineCall { .. }
+            | Command::SilenceRinging) => self.call_command(command).await,
             command @ (Command::ListVideoDevices
             | Command::ListScreenSources
             | Command::StartCamera { .. }
@@ -1434,24 +1176,6 @@ impl Engine {
             | Command::ProbeVideoEncoders
             | Command::StartCameraPreview { .. }
             | Command::StopCameraPreview) => self.video_command(command).await,
-            Command::StopMicTest => {
-                // The app may still ask after it sent `JoinCall`, whose audio
-                // has replaced the test by then.
-                if self
-                    .audio_session
-                    .as_ref()
-                    .is_some_and(|s| s.mode() != Mode::Call)
-                    && let Some(session) = self.audio_session.take()
-                {
-                    session.stop().await;
-                }
-                self.emit(CoreEvent::MicTest(None)).await;
-            }
-            Command::PushToTalk { pressed } => {
-                if let Some(session) = &self.audio_session {
-                    session.push_to_talk(pressed);
-                }
-            }
             Command::FetchMedia {
                 room_id,
                 item_id,
@@ -1463,150 +1187,28 @@ impl Engine {
                 path,
             } => self.save_media(room_id, item_id, path).await,
             Command::SendAttachment(attachment) => self.send_attachment(attachment).await,
-            Command::SetRoomNotificationMode { room_id, mode } => {
-                self.set_room_notification_mode(room_id, mode).await;
-            }
-            Command::SetRoomTag { room_id, tag } => {
-                self.room_job(room_id.clone(), ActionKind::RoomTag, |client| {
-                    Ok(rooms::Job::Tag(joined_room(client, &room_id)?, tag))
-                })
-                .await;
-            }
-            Command::SetDefaultNotificationMode { one_to_one, mode } => {
-                self.notification_job(
-                    RoomId::from(""),
-                    Ok(notifications::Job::DefaultMode { one_to_one, mode }),
-                )
-                .await;
-            }
-            Command::AddKeyword { keyword } => {
-                self.notification_job(
-                    RoomId::from(""),
-                    Ok(notifications::Job::AddKeyword(keyword)),
-                )
-                .await;
-            }
-            Command::RemoveKeyword { keyword } => {
-                self.notification_job(
-                    RoomId::from(""),
-                    Ok(notifications::Job::RemoveKeyword(keyword)),
-                )
-                .await;
-            }
+            command @ (Command::SetRoomNotificationMode { .. }
+            | Command::SetDefaultNotificationMode { .. }
+            | Command::AddKeyword { .. }
+            | Command::RemoveKeyword { .. }) => self.notification_command(command).await,
+            command @ (Command::SetRoomTag { .. }
+            | Command::CreateRoom(_)
+            | Command::CreateDm { .. }
+            | Command::JoinRoom { .. }
+            | Command::AcceptInvite { .. }
+            | Command::DeclineInvite { .. }
+            | Command::InviteUser { .. }
+            | Command::LeaveRoom { .. }
+            | Command::OpenRoomDetails { .. }
+            | Command::SetRoomName { .. }
+            | Command::SetRoomTopic { .. }
+            | Command::SetRoomAvatar { .. }
+            | Command::EnableRoomEncryption { .. }
+            | Command::ListRoomMembers { .. }) => self.room_command(command).await,
             Command::Shutdown => {}
-            Command::CreateRoom(request) => {
-                self.room_job(RoomId::from(""), ActionKind::Rooms, |_| {
-                    let request = rooms::create_room_request(&request)?;
-                    Ok(rooms::Job::Create(Box::new(request)))
-                })
-                .await;
-            }
-            Command::CreateDm { user_id } => {
-                self.room_job(RoomId::from(""), ActionKind::Rooms, |client| {
-                    let user = parse_user_id(user_id.as_str())?;
-                    if client.user_id() == Some(&user) {
-                        return Err(CoreError::NotAllowed);
-                    }
-                    Ok(rooms::Job::Dm(user))
-                })
-                .await;
-            }
-            Command::JoinRoom { target, via } => {
-                self.room_job(RoomId::from(""), ActionKind::Rooms, |_| {
-                    let mut target =
-                        rooms::parse_room_target(&target).ok_or(CoreError::NotAllowed)?;
-                    target.via = rooms::merge_via(std::mem::take(&mut target.via), &via);
-                    Ok(rooms::Job::Join(target))
-                })
-                .await;
-            }
-            Command::AcceptInvite { room_id } => {
-                self.room_job(room_id.clone(), ActionKind::Rooms, |client| {
-                    Ok(rooms::Job::Accept(invited_room(client, &room_id)?))
-                })
-                .await;
-            }
-            Command::DeclineInvite { room_id } => {
-                self.room_job(room_id.clone(), ActionKind::Rooms, |client| {
-                    Ok(rooms::Job::Decline(invited_room(client, &room_id)?))
-                })
-                .await;
-            }
-            Command::InviteUser { room_id, user_id } => {
-                self.room_job(room_id.clone(), ActionKind::Rooms, |client| {
-                    let user = parse_user_id(user_id.as_str())?;
-                    Ok(rooms::Job::Invite(joined_room(client, &room_id)?, user))
-                })
-                .await;
-            }
-            Command::LeaveRoom { room_id } => self.leave_room(room_id).await,
-            Command::OpenRoomDetails { room_id } => self.open_room_details(room_id).await,
-            Command::SetRoomName { room_id, name } => {
-                self.room_job(room_id.clone(), ActionKind::Rooms, |client| {
-                    let name = rooms::clean_name(&name)?;
-                    Ok(rooms::Job::Name(joined_room(client, &room_id)?, name))
-                })
-                .await;
-            }
-            Command::SetRoomTopic { room_id, topic } => {
-                self.room_job(room_id.clone(), ActionKind::Rooms, |client| {
-                    let topic = match topic {
-                        Some(topic) => rooms::clean_topic(&topic)?,
-                        None => None,
-                    };
-                    Ok(rooms::Job::Topic(
-                        joined_room(client, &room_id)?,
-                        topic.unwrap_or_default(),
-                    ))
-                })
-                .await;
-            }
-            Command::SetRoomAvatar {
-                room_id,
-                data,
-                mimetype,
-            } => {
-                self.room_job(room_id.clone(), ActionKind::Rooms, |client| {
-                    let mime = rooms::check_image(data.as_bytes(), &mimetype)?;
-                    Ok(rooms::Job::RoomAvatar(
-                        joined_room(client, &room_id)?,
-                        mime,
-                        data.as_bytes().to_vec(),
-                    ))
-                })
-                .await;
-            }
-            Command::EnableRoomEncryption { room_id } => {
-                self.room_job(room_id.clone(), ActionKind::Rooms, |client| {
-                    Ok(rooms::Job::Encrypt(joined_room(client, &room_id)?))
-                })
-                .await;
-            }
-            Command::ListRoomMembers { room_id } => {
-                self.room_job(room_id.clone(), ActionKind::Rooms, |client| {
-                    Ok(rooms::Job::Members(joined_room(client, &room_id)?))
-                })
-                .await;
-            }
-            Command::SetDisplayName { name } => {
-                self.room_job(RoomId::from(""), ActionKind::Profile, |_| {
-                    Ok(rooms::Job::DisplayName(rooms::clean_name(&name)?))
-                })
-                .await;
-            }
-            Command::SetAvatar { data, mimetype } => {
-                self.room_job(RoomId::from(""), ActionKind::Profile, |_| {
-                    let mime = rooms::check_image(data.as_bytes(), &mimetype)?;
-                    Ok(rooms::Job::OwnAvatar(mime, data.as_bytes().to_vec()))
-                })
-                .await;
-            }
-            Command::RemoveAvatar => {
-                self.room_job(RoomId::from(""), ActionKind::Profile, |_| {
-                    Ok(rooms::Job::RemoveOwnAvatar)
-                })
-                .await;
-            }
+            command @ (Command::SetDisplayName { .. }
+            | Command::SetAvatar { .. }
+            | Command::RemoveAvatar) => self.profile_command(command).await,
             Command::OpenThread { room_id, root } => self.open_thread(room_id, root).await,
             Command::CloseThread => self.close_thread().await,
             Command::PaginateThread { room_id, root } => {
@@ -1634,12 +1236,7 @@ impl Engine {
         match result {
             Ok(()) => true,
             Err(error) => {
-                self.emit(CoreEvent::ActionFailed {
-                    room_id,
-                    action,
-                    error,
-                })
-                .await;
+                self.fail(room_id, action, error).await;
                 false
             }
         }
@@ -1679,12 +1276,7 @@ impl Engine {
             }),
         };
         if let Err(error) = result {
-            self.emit(CoreEvent::ActionFailed {
-                room_id,
-                action: ActionKind::Rooms,
-                error,
-            })
-            .await;
+            self.fail(room_id, ActionKind::Rooms, error).await;
         }
     }
 
@@ -1998,15 +1590,7 @@ impl Engine {
     /// closes the SFU connection and the audio devices, so nothing more is
     /// sent.
     async fn fail_call(&mut self, room_id: RoomId, reason: &'static str) {
-        self.call_held = false;
-        if let Some(call) = self.call.take() {
-            if let Some(calls) = self.calls() {
-                calls.set_sent(&call.room_id, None);
-            }
-            let video = (call.has_video(), call.local_video());
-            call.leave().await;
-            self.video_ended(room_id.clone(), video).await;
-        }
+        self.take_down_call().await;
         self.stop_call_audio().await;
         self.update_ring_gate(false);
         self.emit(CoreEvent::CallState(CallState::Left {
@@ -2073,20 +1657,27 @@ impl Engine {
         self.end_call(false, false).await;
     }
 
+    /// Leaves the call and clears its video. The audio devices stay open. Returns
+    /// the room of the call there was.
+    async fn take_down_call(&mut self) -> Option<RoomId> {
+        self.call_held = false;
+        let call = self.call.take()?;
+        let room_id = call.room_id.clone();
+        if let Some(calls) = self.calls() {
+            calls.set_sent(&room_id, None);
+        }
+        let video = (call.has_video(), call.local_video());
+        call.leave().await;
+        self.video_ended(room_id.clone(), video).await;
+        Some(room_id)
+    }
+
     /// `joining_next` keeps the ringtone's gate closed for the call joined
     /// right after. With `leave_sound` the leave cue plays (when the settings
     /// allow it) and the devices close once it has played, without delaying
     /// `Left`.
     async fn end_call(&mut self, joining_next: bool, leave_sound: bool) {
-        self.call_held = false;
-        if let Some(call) = self.call.take() {
-            let room_id = call.room_id.clone();
-            if let Some(calls) = self.calls() {
-                calls.set_sent(&room_id, None);
-            }
-            let video = (call.has_video(), call.local_video());
-            call.leave().await;
-            self.video_ended(room_id.clone(), video).await;
+        if let Some(room_id) = self.take_down_call().await {
             match leave_sound.then(|| self.play_call_cue(Cue::Left)).flatten() {
                 Some(length) => self.close_after_cue(length),
                 None => self.stop_call_audio().await,
@@ -2108,11 +1699,10 @@ impl Engine {
             .audio_session
             .as_ref()
             .filter(|s| s.mode() == Mode::Call)?;
-        let samples = call_sounds::samples(cue);
-        if !session.play_cue(samples, volume) {
+        if !crate::call::queue_cue(&session.voice(), cue, volume) {
             return None;
         }
-        tracing::debug!(cue = cue.name(), "call sound");
+        let samples = call_sounds::samples(cue);
         let micros = samples.len() as u64 * 1_000_000 / u64::from(twicecat_audio::SAMPLE_RATE);
         Some(Duration::from_micros(micros))
     }
@@ -2155,12 +1745,7 @@ impl Engine {
             },
         };
         if let Err(error) = result {
-            self.emit(CoreEvent::ActionFailed {
-                room_id,
-                action: ActionKind::Notifications,
-                error,
-            })
-            .await;
+            self.fail(room_id, ActionKind::Notifications, error).await;
         }
     }
 
@@ -2216,14 +1801,11 @@ impl Engine {
         self.notification_job(room_id, job).await;
     }
 
-    /// For actions that belong to no room, so `room_id` is empty.
-    async fn not_logged_in(&self, action: ActionKind) {
-        self.emit(CoreEvent::ActionFailed {
-            room_id: RoomId::from(""),
-            action,
-            error: CoreError::NotLoggedIn,
-        })
-        .await;
+    /// Announces the session in `active` with `event` and starts its tasks.
+    async fn begin_session(&mut self, event: CoreEvent) {
+        self.emit(event).await;
+        self.start_security().await;
+        self.start_sync().await;
     }
 
     /// Runs before the sync starts, so that no notification is missed.
@@ -2316,12 +1898,7 @@ impl Engine {
         let room_id = attachment.room_id.clone();
         let result = self.try_queue_attachment(attachment);
         if let Err(error) = result {
-            self.emit(CoreEvent::ActionFailed {
-                room_id,
-                action: ActionKind::Upload,
-                error,
-            })
-            .await;
+            self.fail(room_id, ActionKind::Upload, error).await;
         }
     }
 
@@ -2398,12 +1975,7 @@ impl Engine {
             },
             Err(e) => e,
         };
-        self.emit(CoreEvent::ActionFailed {
-            room_id,
-            action: ActionKind::Media,
-            error,
-        })
-        .await;
+        self.fail(room_id, ActionKind::Media, error).await;
     }
 
     fn login_busy(&self) -> Option<CoreError> {
@@ -2494,9 +2066,7 @@ impl Engine {
         match outcome {
             Ok((active, event)) => {
                 self.active = Some(active);
-                self.emit(event).await;
-                self.start_security().await;
-                self.start_sync().await;
+                self.begin_session(event).await;
             }
             Err(e) => {
                 let paths = self.config.data.clone();
@@ -2651,7 +2221,7 @@ impl Engine {
             thread: None,
         });
         // A DM with exactly one other user shows that user's trust.
-        if let Some(peer) = security::dm_peer_of(&room, active.client.user_id()) {
+        if let Some(peer) = dm_peer_of(&room, active.client.user_id()) {
             active.security.watch_user_trust(
                 &active.client,
                 &crate::api::UserId::from(peer.as_str()),
@@ -2904,23 +2474,7 @@ impl Engine {
         match self.persist_new(&client, session_id, passphrase).await {
             Ok((record, event)) => {
                 let changes = client.subscribe_to_session_changes();
-                Ok((
-                    Active {
-                        fetcher: Arc::new(SdkFetcher(client.clone())),
-                        client,
-                        record,
-                        changes,
-                        sync: None,
-                        selected: None,
-                        finishing: JoinSet::new(),
-                        avatars: Avatars::new(),
-                        security: SecurityTasks::new(),
-                        media: MediaTasks::new(),
-                        notifications: None,
-                        rooms: RoomTasks::new(),
-                    },
-                    event,
-                ))
+                Ok((Active::new(client, record, changes), event))
             }
             // An existing record of another homeserver is left untouched, and
             // that server gets no request.
@@ -3026,9 +2580,7 @@ impl Engine {
         match self.try_restore().await {
             Ok(Some((active, event))) => {
                 self.active = Some(active);
-                self.emit(event).await;
-                self.start_security().await;
-                self.start_sync().await;
+                self.begin_session(event).await;
             }
             Ok(None) => self.emit(CoreEvent::NoSession).await,
             Err(e) => self.emit(CoreEvent::Error(e)).await,
@@ -3085,23 +2637,7 @@ impl Engine {
             restored: true,
         };
         let changes = client.subscribe_to_session_changes();
-        Ok(Some((
-            Active {
-                fetcher: Arc::new(SdkFetcher(client.clone())),
-                client,
-                record,
-                changes,
-                sync: None,
-                selected: None,
-                finishing: JoinSet::new(),
-                avatars: Avatars::new(),
-                security: SecurityTasks::new(),
-                media: MediaTasks::new(),
-                notifications: None,
-                rooms: RoomTasks::new(),
-            },
-            event,
-        )))
+        Ok(Some((Active::new(client, record, changes), event)))
     }
 
     async fn start_sync(&mut self) {
@@ -4393,7 +3929,7 @@ mod tests {
 
     /// One of every Phase 5 command, with the action kind and room it fails
     /// under while the core has no handler for it.
-    fn phase5_commands() -> Vec<(Command, ActionKind, RoomId)> {
+    fn room_and_media_commands() -> Vec<(Command, ActionKind, RoomId)> {
         use crate::api::{
             AttachmentData, CreateRoomRequest, EventId, MediaBytes, MediaKind, OutgoingAttachment,
             RoomNotificationModeView, RoomTagView, RoomVisibility,
@@ -4579,10 +4115,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn phase5_commands_without_a_session_fail_with_not_logged_in() {
+    async fn room_and_media_commands_without_a_session_fail_with_not_logged_in() {
         let tmp = tempfile::tempdir().unwrap();
         let (mut engine, mut rx) = oauth_engine(tmp.path());
-        for (cmd, kind, room) in phase5_commands() {
+        for (cmd, kind, room) in room_and_media_commands() {
             engine.handle(cmd).await;
             let got = drain(&mut rx).await;
             assert!(

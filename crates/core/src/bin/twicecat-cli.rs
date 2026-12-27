@@ -16,6 +16,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use calls::Reply;
 use tokio::sync::mpsc;
 use twicecat_core::api::{
     AUDIO_FRAME_LEN, AudioBackend, Command, CoreEvent, ListDiff, MessageText, Password, RoomId,
@@ -302,7 +303,7 @@ fn security_line(status: &SecurityStatus) -> String {
 
 /// One line for an event the CLI only counts, `None` for any other. Previews,
 /// names, file names, keywords and bytes are never printed.
-fn phase5_line(event: &CoreEvent) -> Option<String> {
+fn summary_line(event: &CoreEvent) -> Option<String> {
     Some(match event {
         CoreEvent::Media {
             size,
@@ -685,29 +686,7 @@ impl Cli {
     async fn on_line(&mut self, line: &str) -> Flow {
         let line = line.trim_end_matches(['\r', '\n']);
         if self.mode == Mode::Username && !line.starts_with('/') {
-            let username = line.trim().to_owned();
-            if username.is_empty() {
-                self.prompt_username();
-                return Flow::Continue;
-            }
-            let password = self.read_password().await;
-            if self.interrupted {
-                println!("Interrupted.");
-                return Flow::Quit;
-            }
-            let Some(password) = password else {
-                println!("No password given.");
-                self.mode = Mode::Idle;
-                return Flow::Continue;
-            };
-            self.mode = Mode::Busy;
-            return self
-                .send(Command::LoginPassword {
-                    username,
-                    password,
-                    server: None,
-                })
-                .await;
+            return self.on_username(line.trim()).await;
         }
         match parse_repl(line) {
             Repl::Login => {
@@ -735,27 +714,11 @@ impl Cli {
             Repl::Call(Ok(cmd)) => {
                 let selected = self.selected.as_ref().map(|s| &s.id);
                 let reply = self.calls.command(cmd, &self.rooms, selected);
-                for line in reply.lines {
-                    println!("{line}");
-                }
-                for command in reply.commands {
-                    if matches!(self.send(command).await, Flow::Quit) {
-                        return Flow::Quit;
-                    }
-                }
-                Flow::Continue
+                self.answer(reply).await
             }
             Repl::Video(Ok(cmd)) => {
-                let (commands, lines) = self.video.command(cmd);
-                for line in lines {
-                    println!("{line}");
-                }
-                for command in commands {
-                    if matches!(self.send(command).await, Flow::Quit) {
-                        return Flow::Quit;
-                    }
-                }
-                Flow::Continue
+                let reply = self.video.command(cmd);
+                self.answer(reply).await
             }
             Repl::Call(Err(usage)) | Repl::Video(Err(usage)) => {
                 println!("Usage: {usage}");
@@ -773,6 +736,43 @@ impl Cli {
                 Flow::Continue
             }
         }
+    }
+
+    async fn answer(&mut self, reply: Reply) -> Flow {
+        for line in reply.lines {
+            println!("{line}");
+        }
+        for command in reply.commands {
+            if matches!(self.send(command).await, Flow::Quit) {
+                return Flow::Quit;
+            }
+        }
+        Flow::Continue
+    }
+
+    /// Asks for the password and logs in.
+    async fn on_username(&mut self, username: &str) -> Flow {
+        if username.is_empty() {
+            self.prompt_username();
+            return Flow::Continue;
+        }
+        let password = self.read_password().await;
+        if self.interrupted {
+            println!("Interrupted.");
+            return Flow::Quit;
+        }
+        let Some(password) = password else {
+            println!("No password given.");
+            self.mode = Mode::Idle;
+            return Flow::Continue;
+        };
+        self.mode = Mode::Busy;
+        self.send(Command::LoginPassword {
+            username: username.to_owned(),
+            password,
+            server: None,
+        })
+        .await
     }
 
     async fn select(&mut self, arg: &str) -> Flow {
@@ -905,7 +905,7 @@ impl Cli {
             | CoreEvent::Spaces(_)
             | CoreEvent::ThreadDiff { .. }
             | CoreEvent::ThreadPagination { .. }) => {
-                if let Some(line) = phase5_line(&event) {
+                if let Some(line) = summary_line(&event) {
                     println!("{line}");
                 }
             }
@@ -1021,31 +1021,10 @@ async fn main() -> ExitCode {
         eprintln!("twicecat-cli: logging not started: {error}");
     }
 
-    let (data, secrets, cleanup): (DataPaths, Arc<dyn SecretStore>, Option<PathBuf>) =
-        if options.ephemeral {
-            let dir = ephemeral_dir();
-            (
-                DataPaths::at(&dir),
-                Arc::new(InMemorySecretStore::new()),
-                Some(dir),
-            )
-        } else {
-            let data = match options.data_dir {
-                Some(dir) => DataPaths::at(dir),
-                None => match DataPaths::from_os() {
-                    Some(data) => data,
-                    None => {
-                        eprintln!("twicecat-cli: no OS data directory; pass --data-dir");
-                        return ExitCode::FAILURE;
-                    }
-                },
-            };
-            (
-                data,
-                Arc::new(KeyringSecretStore::new(KEYCHAIN_SERVICE)),
-                None,
-            )
-        };
+    let Some((data, secrets, cleanup)) = open_storage(options.ephemeral, options.data_dir) else {
+        eprintln!("twicecat-cli: no OS data directory; pass --data-dir");
+        return ExitCode::FAILURE;
+    };
 
     let core = Core::start(
         CoreConfig {
@@ -1109,6 +1088,32 @@ async fn main() -> ExitCode {
     };
     cli.run().await;
 
+    shut_down(cli, cleanup).await;
+    ExitCode::SUCCESS
+}
+
+/// Where the session lives, its secrets, and the folder to delete at the end.
+type Storage = (DataPaths, Arc<dyn SecretStore>, Option<PathBuf>);
+
+/// `None` when the OS names no data directory.
+fn open_storage(ephemeral: bool, data_dir: Option<String>) -> Option<Storage> {
+    if ephemeral {
+        let dir = ephemeral_dir();
+        return Some((
+            DataPaths::at(&dir),
+            Arc::new(InMemorySecretStore::new()),
+            Some(dir),
+        ));
+    }
+    let data = match data_dir {
+        Some(dir) => DataPaths::at(dir),
+        None => DataPaths::from_os()?,
+    };
+    let secrets = Arc::new(KeyringSecretStore::new(KEYCHAIN_SERVICE));
+    Some((data, secrets, None))
+}
+
+async fn shut_down(mut cli: Cli, cleanup: Option<PathBuf>) {
     // An ephemeral session is thrown away, so revoke it on the server too.
     if cleanup.is_some() {
         cli.logout_and_wait().await;
@@ -1125,7 +1130,6 @@ async fn main() -> ExitCode {
     {
         eprintln!("twicecat-cli: could not remove the temporary data dir: {error}");
     }
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]
@@ -1403,7 +1407,7 @@ mod tests {
     }
 
     #[test]
-    fn phase5_events_print_one_line_without_content() {
+    fn summary_events_print_one_line_without_content() {
         use twicecat_core::api::{
             EventId, MediaBytes, MediaSize, NotificationKind, NotificationView, OwnProfileView,
             PaginationState, RoomNotificationModeView, SpaceView,
@@ -1497,7 +1501,7 @@ mod tests {
             },
         ];
         for event in events {
-            let line = phase5_line(&event).expect("a line for every Phase 5 event");
+            let line = summary_line(&event).expect("a line for every Phase 5 event");
             assert!(!line.contains('\n') && !line.is_empty(), "{line}");
             assert!(
                 !line.contains("secret-name-x") && !line.contains("secret-body-x"),
@@ -1505,14 +1509,14 @@ mod tests {
             );
         }
         assert_eq!(
-            phase5_line(&CoreEvent::UnreadTotals {
+            summary_line(&CoreEvent::UnreadTotals {
                 notifications: 3,
                 highlights: 1
             })
             .as_deref(),
             Some("[unread] 3 notifications, 1 highlights")
         );
-        let line = phase5_line(&CoreEvent::SpaceUnread {
+        let line = summary_line(&CoreEvent::SpaceUnread {
             spaces: Vec::new(),
             outside: twicecat_core::api::UnreadCountsView {
                 notifications: 1,
@@ -1524,7 +1528,7 @@ mod tests {
             line.as_deref(),
             Some("[space-unread] spaces=0 outside=(n=1,h=0)")
         );
-        assert!(phase5_line(&CoreEvent::LoggedOut).is_none());
+        assert!(summary_line(&CoreEvent::LoggedOut).is_none());
     }
 
     #[test]

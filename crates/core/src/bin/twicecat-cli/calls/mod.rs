@@ -53,21 +53,21 @@ pub(crate) struct Reply {
 }
 
 impl Reply {
-    fn line(line: impl Into<String>) -> Self {
+    pub(crate) fn line(line: impl Into<String>) -> Self {
         Self {
             commands: Vec::new(),
             lines: vec![line.into()],
         }
     }
 
-    fn send(command: Command, line: impl Into<String>) -> Self {
+    pub(crate) fn send(command: Command, line: impl Into<String>) -> Self {
         Self {
             commands: vec![command],
             lines: vec![line.into()],
         }
     }
 
-    fn quiet(command: Command) -> Self {
+    pub(crate) fn quiet(command: Command) -> Self {
         Self {
             commands: vec![command],
             lines: Vec::new(),
@@ -130,51 +130,9 @@ impl Calls {
                     vec!["Not in a call.".into()]
                 },
             },
-            CallCmd::Mute(on) => {
-                if self.call.is_none() {
-                    return Reply::line("Not in a call.");
-                }
-                self.muted = on.unwrap_or(!self.muted);
-                let line = if self.muted {
-                    "Microphone muted."
-                } else {
-                    "Microphone on."
-                };
-                Reply::send(Command::SetMicMuted(self.muted), line)
-            }
-            CallCmd::Deafen(on) => {
-                if self.call.is_none() {
-                    return Reply::line("Not in a call.");
-                }
-                self.deafened = on.unwrap_or(!self.deafened);
-                let line = if self.deafened {
-                    "Deafened: you hear nothing and your microphone is off."
-                } else {
-                    "Undeafened."
-                };
-                Reply::send(Command::SetDeafened(self.deafened), line)
-            }
-            CallCmd::Ptt(on) => {
-                let ptt = self
-                    .settings
-                    .as_ref()
-                    .is_some_and(|s| matches!(s.input_mode, InputMode::PushToTalk { .. }));
-                if !ptt {
-                    return Reply::line("Push-to-talk is off; turn it on with /gate ptt.");
-                }
-                self.transmitting = on.unwrap_or(!self.transmitting);
-                let line = if self.transmitting {
-                    "Transmitting (/ptt again to stop)."
-                } else {
-                    "Stopped transmitting."
-                };
-                Reply::send(
-                    Command::PushToTalk {
-                        pressed: self.transmitting,
-                    },
-                    line,
-                )
-            }
+            CallCmd::Mute(on) => self.mute(on),
+            CallCmd::Deafen(on) => self.deafen(on),
+            CallCmd::Ptt(on) => self.push_to_talk(on),
             CallCmd::Devices => {
                 self.show_devices = true;
                 Reply::quiet(Command::ListAudioDevices)
@@ -216,33 +174,7 @@ impl Calls {
                     SoundsArg::Volume(percent) => sounds.volume_percent = percent,
                 }
             }),
-            CallCmd::Gate(arg) => self.edit(|s| {
-                s.input_mode = match (arg, s.input_mode) {
-                    (GateArg::Auto, InputMode::VoiceActivity { threshold_db, .. }) => {
-                        InputMode::VoiceActivity {
-                            automatic: true,
-                            threshold_db,
-                        }
-                    }
-                    (GateArg::Auto, InputMode::PushToTalk { .. }) => InputMode::VoiceActivity {
-                        automatic: true,
-                        threshold_db: defaults::VAD_THRESHOLD_DB,
-                    },
-                    (GateArg::Threshold(threshold_db), _) => InputMode::VoiceActivity {
-                        automatic: false,
-                        threshold_db,
-                    },
-                    (GateArg::Ptt { release, toggle }, now) => InputMode::PushToTalk {
-                        release_delay_ms: release.unwrap_or(match now {
-                            InputMode::PushToTalk {
-                                release_delay_ms, ..
-                            } => release_delay_ms,
-                            InputMode::VoiceActivity { .. } => defaults::PTT_RELEASE_DELAY_MS,
-                        }),
-                        toggle,
-                    },
-                };
-            }),
+            CallCmd::Gate(arg) => self.edit(|s| s.input_mode = gate_mode(arg, s.input_mode)),
             CallCmd::Vol {
                 who,
                 percent,
@@ -270,37 +202,7 @@ impl Calls {
                 ),
                 None => Reply::line("No such participant. Use /who to list them."),
             },
-            CallCmd::Clean(CleanArg::Switch(on)) => self.edit(|s| {
-                let c = &mut s.remote_cleaning;
-                c.enabled = on.unwrap_or(!c.enabled);
-            }),
-            CallCmd::Clean(CleanArg::Limit(db)) => {
-                self.edit(|s| s.remote_cleaning.attenuation_limit_db = db)
-            }
-            CallCmd::Clean(CleanArg::Skip(policy)) => {
-                self.edit(|s| s.remote_cleaning.skip_cleaned = policy)
-            }
-            CallCmd::Clean(CleanArg::Announce(on)) => {
-                self.edit(|s| s.announce_cleaning.enabled = on)
-            }
-            CallCmd::Clean(CleanArg::Outside(on)) => {
-                self.edit(|s| s.announce_cleaning.cleaned_outside = on)
-            }
-            CallCmd::Clean(CleanArg::Gpu(on)) => self.edit(|s| s.remote_cleaning.gpu = on),
-            CallCmd::Clean(CleanArg::Person { who, choice }) => match self.user_of(&who) {
-                Some(user_id) => Reply::send(
-                    Command::SetUserCleaning {
-                        user_id: user_id.clone(),
-                        cleaning: choice,
-                    },
-                    format!(
-                        "Cleaning of {}: {}.",
-                        sanitize(user_id.as_str()),
-                        format!("{choice:?}").to_lowercase()
-                    ),
-                ),
-                None => Reply::line("No such participant. Use /who to list them."),
-            },
+            CallCmd::Clean(arg) => self.clean(arg),
             CallCmd::MicTest(Some(loopback)) => {
                 self.mic_test = true;
                 self.last_level = None;
@@ -324,6 +226,82 @@ impl Calls {
                     self.show_settings = true;
                     Reply::quiet(Command::GetAudioSettings)
                 }
+            },
+        }
+    }
+
+    fn mute(&mut self, on: Option<bool>) -> Reply {
+        if self.call.is_none() {
+            return Reply::line("Not in a call.");
+        }
+        self.muted = on.unwrap_or(!self.muted);
+        let line = if self.muted {
+            "Microphone muted."
+        } else {
+            "Microphone on."
+        };
+        Reply::send(Command::SetMicMuted(self.muted), line)
+    }
+
+    fn deafen(&mut self, on: Option<bool>) -> Reply {
+        if self.call.is_none() {
+            return Reply::line("Not in a call.");
+        }
+        self.deafened = on.unwrap_or(!self.deafened);
+        let line = if self.deafened {
+            "Deafened: you hear nothing and your microphone is off."
+        } else {
+            "Undeafened."
+        };
+        Reply::send(Command::SetDeafened(self.deafened), line)
+    }
+
+    fn push_to_talk(&mut self, on: Option<bool>) -> Reply {
+        let ptt = self
+            .settings
+            .as_ref()
+            .is_some_and(|s| matches!(s.input_mode, InputMode::PushToTalk { .. }));
+        if !ptt {
+            return Reply::line("Push-to-talk is off; turn it on with /gate ptt.");
+        }
+        self.transmitting = on.unwrap_or(!self.transmitting);
+        let line = if self.transmitting {
+            "Transmitting (/ptt again to stop)."
+        } else {
+            "Stopped transmitting."
+        };
+        Reply::send(
+            Command::PushToTalk {
+                pressed: self.transmitting,
+            },
+            line,
+        )
+    }
+
+    fn clean(&mut self, arg: CleanArg) -> Reply {
+        match arg {
+            CleanArg::Switch(on) => self.edit(|s| {
+                let c = &mut s.remote_cleaning;
+                c.enabled = on.unwrap_or(!c.enabled);
+            }),
+            CleanArg::Limit(db) => self.edit(|s| s.remote_cleaning.attenuation_limit_db = db),
+            CleanArg::Skip(policy) => self.edit(|s| s.remote_cleaning.skip_cleaned = policy),
+            CleanArg::Announce(on) => self.edit(|s| s.announce_cleaning.enabled = on),
+            CleanArg::Outside(on) => self.edit(|s| s.announce_cleaning.cleaned_outside = on),
+            CleanArg::Gpu(on) => self.edit(|s| s.remote_cleaning.gpu = on),
+            CleanArg::Person { who, choice } => match self.user_of(&who) {
+                Some(user_id) => Reply::send(
+                    Command::SetUserCleaning {
+                        user_id: user_id.clone(),
+                        cleaning: choice,
+                    },
+                    format!(
+                        "Cleaning of {}: {}.",
+                        sanitize(user_id.as_str()),
+                        format!("{choice:?}").to_lowercase()
+                    ),
+                ),
+                None => Reply::line("No such participant. Use /who to list them."),
             },
         }
     }
@@ -383,22 +361,7 @@ impl Calls {
                 if self.call.as_ref() != Some(&room_id) {
                     return Vec::new();
                 }
-                let before: Vec<Participant> = self.participants.clone();
-                for diff in &diffs {
-                    ListDiff::apply(diff, &mut self.participants);
-                }
-                let mut lines = Vec::new();
-                for p in &self.participants {
-                    if !p.is_local && !before.iter().any(|b| b.id == p.id) {
-                        lines.push(format!("+ {} joined the call.", person(p)));
-                    }
-                }
-                for p in &before {
-                    if !p.is_local && !self.participants.iter().any(|a| a.id == p.id) {
-                        lines.push(format!("- {} left the call.", person(p)));
-                    }
-                }
-                lines
+                self.participants_changed(&diffs)
             }
             CoreEvent::ActiveCall {
                 room_id,
@@ -489,6 +452,25 @@ impl Calls {
         }
     }
 
+    fn participants_changed(&mut self, diffs: &[ListDiff<Participant>]) -> Vec<String> {
+        let before: Vec<Participant> = self.participants.clone();
+        for diff in diffs {
+            ListDiff::apply(diff, &mut self.participants);
+        }
+        let mut lines = Vec::new();
+        for p in &self.participants {
+            if !p.is_local && !before.iter().any(|b| b.id == p.id) {
+                lines.push(format!("+ {} joined the call.", person(p)));
+            }
+        }
+        for p in &before {
+            if !p.is_local && !self.participants.iter().any(|a| a.id == p.id) {
+                lines.push(format!("- {} left the call.", person(p)));
+            }
+        }
+        lines
+    }
+
     fn call_state(&mut self, state: CallState, rooms: &[RoomSummary]) -> Vec<String> {
         match state {
             CallState::Idle => Vec::new(),
@@ -547,6 +529,35 @@ impl Calls {
         }
         self.last_level = Some(now);
         vec![show::level_line(level)]
+    }
+}
+
+/// What stays unsaid keeps its value in `now`, or the default.
+fn gate_mode(arg: GateArg, now: InputMode) -> InputMode {
+    match (arg, now) {
+        (GateArg::Auto, InputMode::VoiceActivity { threshold_db, .. }) => {
+            InputMode::VoiceActivity {
+                automatic: true,
+                threshold_db,
+            }
+        }
+        (GateArg::Auto, InputMode::PushToTalk { .. }) => InputMode::VoiceActivity {
+            automatic: true,
+            threshold_db: defaults::VAD_THRESHOLD_DB,
+        },
+        (GateArg::Threshold(threshold_db), _) => InputMode::VoiceActivity {
+            automatic: false,
+            threshold_db,
+        },
+        (GateArg::Ptt { release, toggle }, _) => InputMode::PushToTalk {
+            release_delay_ms: release.unwrap_or(match now {
+                InputMode::PushToTalk {
+                    release_delay_ms, ..
+                } => release_delay_ms,
+                InputMode::VoiceActivity { .. } => defaults::PTT_RELEASE_DELAY_MS,
+            }),
+            toggle,
+        },
     }
 }
 

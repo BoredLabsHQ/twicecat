@@ -9,7 +9,9 @@ use iced::widget::{
     text_editor, text_input,
 };
 use iced::{Element, Fill, Length};
-use twicecat_core::api::{MessageText, RoomEncryption, RoomId, SyncState, UserId, UserTrust};
+use twicecat_core::api::{
+    MessageText, RoomEncryption, RoomId, RoomSummary, SyncState, UserId, UserTrust,
+};
 
 use crate::actions::{self, Picker};
 use crate::audio_settings::AudioMessage;
@@ -23,19 +25,19 @@ use crate::rooms::RoomsMessage;
 use crate::screens::loading::sync_label;
 use crate::screens::timeline_pane::RichEnv;
 use crate::screens::{
-    call, media_viewer, room_dialogs, room_list_pane, room_panel, security, sessions,
+    call, media_viewer, room_dialogs, room_list_pane, room_panel, security, sessions, sidebar_menu,
     spaces_sidebar, stage, timeline_pane,
 };
 use crate::sessions::SessionsMessage;
 use crate::settings::SettingsMessage;
 use crate::sidebar_menu::SidebarMenuMessage;
 use crate::state::{App, Message};
-use crate::text_safety::{MAX_NAME_CHARS, name_or_placeholder, one_line_capped};
+use crate::text_safety::{MAX_NAME_CHARS, elide_middle, name_or_placeholder, one_line_capped};
 use crate::theme;
 use crate::ui::icons::{self, Icon};
 use crate::ui::kit::{self, Severity};
 use crate::ui::tokens;
-use crate::verification::{MAX_PEER_USER_ID_CHARS, elide_middle};
+use crate::verification::MAX_PEER_USER_ID_CHARS;
 
 pub const LIST_PANE_WIDTH: f32 = 300.0;
 
@@ -198,13 +200,7 @@ pub fn context_line(name: &str, encryption: RoomEncryption) -> String {
 /// header, so the room's name goes under the title; its trust tag is
 /// [`trust_strip`].
 pub fn panel_title<'a>(app: &'a App, title: text::Text<'a>, fills: bool) -> Element<'a, Message> {
-    let room = fills
-        .then(|| {
-            app.selected
-                .as_ref()
-                .and_then(|id| app.rooms.iter().find(|room| room.id == *id))
-        })
-        .flatten();
+    let room = fills.then(|| app.selected_room()).flatten();
     match room {
         Some(room) => column![
             title,
@@ -227,12 +223,38 @@ pub fn trust_strip(app: &App) -> Option<Element<'_, Message>> {
     Some(kit::severity_tag(badge.severity(), badge.label()))
 }
 
+/// A panel at the right of the room, or in its place when it `fills` a narrow
+/// window.
+pub(crate) fn side_panel<'a>(
+    header: impl Into<Element<'a, Message>>,
+    content: impl Into<Element<'a, Message>>,
+    width: f32,
+    fills: bool,
+) -> Element<'a, Message> {
+    let body = column![header.into(), content.into()]
+        .spacing(tokens::S)
+        .width(Fill)
+        .height(Fill);
+    row![
+        kit::vertical_divider(),
+        container(body)
+            .padding(tokens::S)
+            .width(Fill)
+            .height(Fill)
+            .style(kit::surface_style)
+    ]
+    .width(if fills {
+        Length::Fill
+    } else {
+        Length::Fixed(width)
+    })
+    .height(Fill)
+    .into()
+}
+
 fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
     let stacked = room_pane_width(app) < STACKED_HEADER_BELOW;
-    let selected = app
-        .selected
-        .as_ref()
-        .and_then(|id| app.rooms.iter().find(|room| room.id == *id));
+    let selected = app.selected_room();
     let trust = app
         .dm_peer_trust()
         .and_then(|(peer, trust)| trust_badge(trust).map(|badge| (peer, badge)));
@@ -244,33 +266,38 @@ fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
         let id = UserId::from(room.id.as_str());
         line = line.push(kit::avatar(&id, &title, room.avatar.as_ref(), &app.avatars));
     }
-    // The tags wrap rather than clip, so the trust tag is always seen.
-    let mut tag_list: Vec<Element<'a, Message>> = Vec::new();
-    if let Some(room) = selected {
-        if let Some(words) = unencrypted_words(room.encryption) {
-            tag_list.push(kit::severity_tag(Severity::Warning, words));
-        }
-        if room.is_call_room {
-            tag_list.push(kit::tag("Voice"));
-        }
+    let names = header_names(app, title, trust, stacked);
+    line = line.push(container(names).width(Fill).clip(!stacked));
+
+    let controls = header_controls(app);
+    if stacked {
+        let controls = Row::with_children(controls)
+            .spacing(tokens::S)
+            .align_y(iced::Center)
+            .wrap()
+            .vertical_spacing(tokens::XS);
+        return Column::from_vec(vec![line.into(), controls.into()])
+            .spacing(tokens::XS)
+            .width(Fill)
+            .into();
     }
-    if let Some((_, badge)) = trust {
-        tag_list.push(kit::severity_tag(badge.severity(), badge.label()));
+    for control in controls {
+        line = line.push(control);
     }
-    // Verify is in the row that wraps: in the header's own row it would take
-    // the width the tag and the ID need.
-    if let Some((peer, _)) = trust.filter(|(_, badge)| badge.can_verify()) {
-        tag_list.push(
-            kit::secondary_button("Verify", Some(HeaderAction::Verify(peer.clone()).message()))
-                .into(),
-        );
-    }
-    let tags = Row::with_children(tag_list)
-        .spacing(tokens::S)
-        .align_y(iced::Center)
-        .wrap()
-        .vertical_spacing(2.0);
-    let mut under = Column::new().spacing(2.0).push(tags);
+    line.into()
+}
+
+type PeerTrust<'a> = (&'a UserId, Badge);
+
+fn header_names<'a>(
+    app: &'a App,
+    title: String,
+    trust: Option<PeerTrust<'a>>,
+    stacked: bool,
+) -> Column<'a, Message> {
+    let mut under = Column::new()
+        .spacing(2.0)
+        .push(header_tags(app.selected_room(), trust));
     match trust {
         // If the pane is narrower than the cut ID, the line wraps: no part of
         // it is lost.
@@ -298,7 +325,7 @@ fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
             }
         }
     }
-    let names = Column::from_vec(vec![
+    Column::from_vec(vec![
         text(title)
             .size(tokens::TITLE)
             .wrapping(if stacked {
@@ -308,10 +335,44 @@ fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
             })
             .into(),
         under.into(),
-    ]);
-    line = line.push(container(names).width(Fill).clip(!stacked));
+    ])
+}
 
-    let mut controls: Vec<Element<'a, Message>> = Vec::new();
+/// They wrap rather than clip, so the trust tag is always seen. Verify is among
+/// them: in the header's own row it would take the width the tag and the ID need.
+fn header_tags<'a>(
+    selected: Option<&RoomSummary>,
+    trust: Option<PeerTrust<'a>>,
+) -> Element<'a, Message> {
+    let mut tag_list: Vec<Element<'a, Message>> = Vec::new();
+    if let Some(room) = selected {
+        if let Some(words) = unencrypted_words(room.encryption) {
+            tag_list.push(kit::severity_tag(Severity::Warning, words));
+        }
+        if room.is_call_room {
+            tag_list.push(kit::tag("Voice"));
+        }
+    }
+    if let Some((_, badge)) = trust {
+        tag_list.push(kit::severity_tag(badge.severity(), badge.label()));
+    }
+    if let Some((peer, _)) = trust.filter(|(_, badge)| badge.can_verify()) {
+        tag_list.push(
+            kit::secondary_button("Verify", Some(HeaderAction::Verify(peer.clone()).message()))
+                .into(),
+        );
+    }
+    Row::with_children(tag_list)
+        .spacing(tokens::S)
+        .align_y(iced::Center)
+        .wrap()
+        .vertical_spacing(2.0)
+        .into()
+}
+
+fn header_controls(app: &App) -> Vec<Element<'_, Message>> {
+    let selected = app.selected_room();
+    let mut controls: Vec<Element<'_, Message>> = Vec::new();
     if let Some(room) = selected.filter(|room| !room.is_invite) {
         controls.push(notification_menu(app, &room.id));
         let words = header_labels(room_pane_width(app));
@@ -352,21 +413,7 @@ fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
     if let Some(room) = selected.filter(|room| room.is_invite) {
         controls.push(invite_buttons(app, &room.id));
     }
-    if stacked {
-        let controls = Row::with_children(controls)
-            .spacing(tokens::S)
-            .align_y(iced::Center)
-            .wrap()
-            .vertical_spacing(tokens::XS);
-        return Column::from_vec(vec![line.into(), controls.into()])
-            .spacing(tokens::XS)
-            .width(Fill)
-            .into();
-    }
-    for control in controls {
-        line = line.push(control);
-    }
-    line.into()
+    controls
 }
 
 pub fn call_message(call: &CallButton) -> Option<Message> {
@@ -503,10 +550,7 @@ fn main_column<'a>(
 }
 
 fn room_pane(app: &App, hidden: bool) -> Element<'_, Message> {
-    let selected = app
-        .selected
-        .as_ref()
-        .and_then(|id| app.rooms.iter().find(|room| room.id == *id));
+    let selected = app.selected_room();
     let title = selected.map_or_else(
         || "Select a room".to_owned(),
         |room| display_name(&room.name),
@@ -523,6 +567,28 @@ fn room_pane(app: &App, hidden: bool) -> Element<'_, Message> {
     let timeline = container(timeline_pane::view(&app.timeline, env)).height(timeline_height);
     // A thread item's picker is drawn by the thread panel.
     let picker = picker_layer(app, false);
+    // A hidden editor with focus would send what is typed, so it takes no keys
+    // while a panel, dialog or screen covers the room.
+    let enabled = selected.is_some() && !hidden && !app.any_overlay_open();
+    let body = room_column(
+        header(app, title),
+        stage::slot(app),
+        timeline_layer(timeline.into(), picker),
+        room_bars(app),
+        editor(app, enabled),
+    );
+    // Hidden behind a panel in a narrow window: no width, but it keeps its
+    // place in the tree.
+    container(body)
+        .width(if hidden { Length::Fixed(0.0) } else { Fill })
+        .height(Fill)
+        .padding(if hidden { 0.0 } else { ROOM_PANE_PADDING })
+        .clip(hidden)
+        .into()
+}
+
+/// What stands between the timeline and the composer.
+fn room_bars(app: &App) -> Vec<Element<'_, Message>> {
     let mut bars: Vec<Element<'_, Message>> = Vec::new();
     if let Some(bar) = &app.link_bar {
         bars.push(link_bar(bar));
@@ -542,9 +608,6 @@ fn room_pane(app: &App, hidden: bool) -> Element<'_, Message> {
     if let Some(notice) = &app.actions.notice {
         bars.push(kit::banner(Severity::Danger, notice.text.as_str()));
     }
-    // A hidden editor with focus would send what is typed, so it takes no keys
-    // while a panel, dialog or screen covers the room.
-    let enabled = selected.is_some() && !hidden && !app.any_overlay_open();
     if let Some(line) = timeline_pane::typing_line(&app.typing) {
         bars.push(
             text(line)
@@ -561,21 +624,7 @@ fn room_pane(app: &App, hidden: bool) -> Element<'_, Message> {
     if let Some(bar) = mode_bar(app) {
         bars.push(bar);
     }
-    let body = room_column(
-        header(app, title),
-        stage::slot(app),
-        timeline_layer(timeline.into(), picker),
-        bars,
-        editor(app, enabled),
-    );
-    // Hidden behind a panel in a narrow window: no width, but it keeps its
-    // place in the tree.
-    container(body)
-        .width(if hidden { Length::Fixed(0.0) } else { Fill })
-        .height(Fill)
-        .padding(if hidden { 0.0 } else { ROOM_PANE_PADDING })
-        .clip(hidden)
-        .into()
+    bars
 }
 
 /// The room pane's column, always `[title, stage, timeline, bars, editor]`.
@@ -729,11 +778,7 @@ fn composer_field<'a>(
 
 /// Disabled without a selected room.
 fn editor(app: &App, enabled: bool) -> Element<'_, Message> {
-    let name = app
-        .selected
-        .as_ref()
-        .and_then(|id| app.rooms.iter().find(|room| room.id == *id))
-        .map(|room| room.name.as_str());
+    let name = app.selected_room().map(|room| room.name.as_str());
     let can_send = !app.composer.text().trim().is_empty();
     composer_field(
         app.composer.content(),
@@ -1045,7 +1090,6 @@ impl fmt::Display for AccountAction {
 /// Every choice sends [`SidebarMenuMessage::Account`], which closes the card
 /// and then acts.
 pub fn account_card(app: &App, window_height: f32) -> Element<'_, Message> {
-    let close = || Message::SidebarMenu(SidebarMenuMessage::Close);
     let entry = |action: AccountAction| {
         let press = Some(Message::SidebarMenu(SidebarMenuMessage::Account(action)));
         if action == AccountAction::LogOut {
@@ -1064,22 +1108,12 @@ pub fn account_card(app: &App, window_height: f32) -> Element<'_, Message> {
     ]
     .spacing(tokens::S);
     let label = account_label(app.user_id.as_ref());
-    kit::dialog(
-        kit::dialog_header(
-            if label.is_empty() {
-                "Account".to_owned()
-            } else {
-                label
-            },
-            close(),
-        ),
-        body.into(),
-        Some(kit::dialog_footer(vec![
-            kit::secondary_button("Close", Some(close())).into(),
-        ])),
-        crate::screens::sidebar_menu::CARD_WIDTH,
-        window_height,
-    )
+    let title = if label.is_empty() {
+        "Account".to_owned()
+    } else {
+        label
+    };
+    sidebar_menu::frame(title, body, window_height)
 }
 
 /// The colour of the status dot; the words next to it say the same.

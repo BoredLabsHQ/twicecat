@@ -12,6 +12,7 @@ mod e2ee;
 mod encoder;
 mod jwt;
 mod media;
+mod media_thread;
 pub(crate) mod membership;
 mod own_membership;
 mod participants;
@@ -42,7 +43,7 @@ pub(crate) use self::capture::{Capture, CaptureSink, PreviewSink, PusherSlot, ne
 pub(crate) use self::capture::{CaptureEnded, CaptureSerial, Captured};
 use self::cleaning::Cleaning;
 pub(crate) use self::cleaning::announcement;
-pub(crate) use self::cue::CueHandle;
+pub(crate) use self::cue::{CueHandle, queue as queue_cue};
 use self::e2ee::KeyPlanner;
 pub(crate) use self::e2ee::SECRET_LOG_TARGETS;
 pub(crate) use self::encoder::{Available as VideoEncodersAvailable, Sending, tuned};
@@ -196,6 +197,41 @@ async fn own_livekit_service(
         .ok_or_else(|| CoreError::Call("this homeserver offers no call service".into()))
 }
 
+async fn is_encrypted(room: &Room) -> Result<bool, CoreError> {
+    bounded("checking the room's encryption", async {
+        room.latest_encryption_state()
+            .await
+            .map(|state| state.is_encrypted())
+            .map_err(|_| CoreError::Call("could not check whether the room is encrypted".into()))
+    })
+    .await
+}
+
+/// Our first media key, already set, and the plan for the next ones.
+fn own_keys(own_identity: &str) -> (KeyProvider, KeyPlanner) {
+    let provider = KeyProvider::new(e2ee::key_provider_options());
+    let first = e2ee::random_key();
+    provider.set_key(
+        &ParticipantIdentity(own_identity.to_owned()),
+        0,
+        first.to_vec(),
+    );
+    (provider, KeyPlanner::new(first, Instant::now()))
+}
+
+/// Gives the others' media keys to `provider` as they arrive.
+fn receive_keys(client: &Client, room_id: &RoomId, provider: &KeyProvider) -> EventHandlerHandle {
+    let provider = provider.clone();
+    let room_id = room_id.as_str().to_owned();
+    client.add_event_handler(
+        move |event: Raw<AnyToDeviceEvent>, info: Option<EncryptionInfo>| {
+            let provider = provider.clone();
+            let room_id = room_id.clone();
+            async move { e2ee::receive_key(&event, info.as_ref(), &room_id, &provider) }
+        },
+    )
+}
+
 impl CallSession {
     /// Publishes on `service_override`, or our homeserver's call service. On
     /// failure nothing stays published.
@@ -223,13 +259,7 @@ impl CallSession {
             own_livekit_service(client, service_override),
         )
         .await?;
-        let encrypted = bounded("checking the room's encryption", async {
-            room.latest_encryption_state().await.map_err(|_| {
-                CoreError::Call("could not check whether the room is encrypted".into())
-            })
-        })
-        .await?
-        .is_encrypted();
+        let encrypted = is_encrypted(&room).await?;
         let version = room
             .version()
             .map_or_else(|| "1".to_owned(), |v| v.as_str().to_owned());
@@ -243,15 +273,6 @@ impl CallSession {
         )
         .await?;
         let joined_ms = now_ms();
-        let content = membership::join_content(
-            &user_id,
-            &device_id,
-            &service_url,
-            room_id.as_str(),
-            None,
-            MEMBERSHIP_EXPIRES,
-            intent,
-        );
         let delay_id = Arc::new(Mutex::new(delay_id));
         let flags = SharedFlags::default();
         let (cleaning_settings, cleaning_choices) = audio.cleaning.clone();
@@ -292,44 +313,28 @@ impl CallSession {
         // Kept from now on: joining (the SFU above all) can take longer than
         // the delayed leave, and the server would send our leave meanwhile.
         let own_gone = Arc::new(Notify::new());
-        session.tasks.push(tokio::spawn(keep_membership(
-            OwnMembership {
-                client: client.clone(),
-                room: room.clone(),
-                state_key: state_key.clone(),
-                user_id: user_id.clone(),
-                device_id: device_id.clone(),
-                service_url: service_url.clone(),
-                intent,
-                delay_id,
-                gone: own_gone.clone(),
-                notices: to_engine.clone(),
-                give_up_after: REJOIN_GIVE_UP,
-            },
-            joined_ms,
-        )));
+        let membership = OwnMembership {
+            client: client.clone(),
+            room: room.clone(),
+            state_key: state_key.clone(),
+            user_id,
+            device_id,
+            service_url: service_url.clone(),
+            intent,
+            delay_id,
+            gone: own_gone.clone(),
+            notices: to_engine.clone(),
+            give_up_after: REJOIN_GIVE_UP,
+        };
+        let content = membership.content(None, MEMBERSHIP_EXPIRES);
+        session
+            .tasks
+            .push(tokio::spawn(keep_membership(membership, joined_ms)));
         // Registered before anyone can see us join, so no key is missed.
-        let keys = encrypted.then(|| KeyProvider::new(e2ee::key_provider_options()));
-        let planner = keys.as_ref().map(|provider| {
-            let first = e2ee::random_key();
-            provider.set_key(
-                &ParticipantIdentity(own_identity.clone()),
-                0,
-                first.to_vec(),
-            );
-            KeyPlanner::new(first, Instant::now())
-        });
-        if let Some(provider) = &keys {
-            let provider = provider.clone();
-            let room_id = room_id.as_str().to_owned();
-            session.key_handler = Some(client.add_event_handler(
-                move |event: Raw<AnyToDeviceEvent>, info: Option<EncryptionInfo>| {
-                    let provider = provider.clone();
-                    let room_id = room_id.clone();
-                    async move { e2ee::receive_key(&event, info.as_ref(), &room_id, &provider) }
-                },
-            ));
-        }
+        let keys = encrypted.then(|| own_keys(&own_identity));
+        session.key_handler = keys
+            .as_ref()
+            .map(|(provider, _)| receive_keys(client, &room_id, provider));
         // The first member rings the others (js-sdk `sendCallNotify`).
         let first = active_memberships(&room)
             .await
@@ -351,7 +356,7 @@ impl CallSession {
             session.notification = send_notification(&room, &membership_event, intent).await;
         }
         let shared = ConnectionShared {
-            encryption: keys.as_ref().map(|provider| E2eeOptions {
+            encryption: keys.as_ref().map(|(provider, _)| E2eeOptions {
                 encryption_type: EncryptionType::Gcm,
                 key_provider: provider.clone(),
             }),
@@ -364,24 +369,18 @@ impl CallSession {
         };
         let (own_expected, own_expected_rx) = watch::channel(BTreeSet::new());
         let (key_index, key_index_rx) = watch::channel(0);
-        let own = match jwt::sfu_access(client, &service_url, room_id.as_str()).await {
-            Ok(sfu) => {
-                SfuConnection::connect(
-                    service_url.clone(),
-                    &sfu,
-                    Some(Publish {
-                        outgoing: audio.outgoing,
-                        bitrate_kbps: audio.bitrate_kbps,
-                        key_index: encrypted.then_some(key_index_rx),
-                        announce: announce_rx,
-                    }),
-                    own_expected_rx,
-                    &shared,
-                )
-                .await
-            }
-            Err(e) => Err(e),
+        let publish = Publish {
+            outgoing: audio.outgoing,
+            bitrate_kbps: audio.bitrate_kbps,
+            key_index: encrypted.then_some(key_index_rx),
+            announce: announce_rx,
         };
+        let own = async {
+            let sfu = jwt::sfu_access(client, &service_url, room_id.as_str()).await?;
+            let service = service_url.clone();
+            SfuConnection::connect(service, &sfu, Some(publish), own_expected_rx, &shared).await
+        }
+        .await;
         match own {
             Ok(own) => session.own = Some(own),
             Err(e) => {
@@ -391,7 +390,7 @@ impl CallSession {
         }
         let (expected_tx, expected_rx) = watch::channel(Expected::new());
         let (recipients, recipients_rx) = watch::channel(Vec::new());
-        if let (Some(provider), Some(planner)) = (keys, planner) {
+        if let Some((provider, planner)) = keys {
             session.tasks.push(tokio::spawn(e2ee::distribute_keys(
                 client.clone(),
                 room_id.as_str().to_owned(),

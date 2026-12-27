@@ -355,7 +355,7 @@ pub fn to_span(model: &SpanModel, theme: &Theme) -> Span<'static, LinkTarget> {
 }
 
 /// U+202F NARROW NO-BREAK SPACE.
-const PILL_MARGIN: char = '\u{202F}';
+pub(crate) const PILL_MARGIN: char = '\u{202F}';
 
 pub fn list_marker(ordered: bool, start: Option<u64>, index: usize) -> String {
     if ordered {

@@ -20,7 +20,9 @@ use crate::api::{
 };
 #[cfg(target_os = "linux")]
 use crate::call::{Capture, CaptureSink, PreviewSink, PusherSlot, next_serial};
-use crate::call::{CaptureEnded, Captured, Sending, VideoEncodersAvailable, VideoSource};
+use crate::call::{
+    CaptureEnded, CaptureSerial, Captured, Sending, VideoEncodersAvailable, VideoSource,
+};
 use crate::video_settings;
 
 fn pattern_camera() -> VideoDevice {
@@ -58,6 +60,14 @@ fn feature(kind: VideoKind) -> &'static str {
     }
 }
 
+fn no_such_source(kind: VideoKind) -> CoreError {
+    let what = match kind {
+        VideoKind::Camera => "that camera is not available",
+        VideoKind::Screen => "that screen or window is not available",
+    };
+    CoreError::Call(what.into())
+}
+
 /// `None` when the person cancelled (nothing to say).
 fn capture_error(kind: VideoKind, e: &CaptureError) -> Option<CoreError> {
     let what = match kind {
@@ -66,13 +76,7 @@ fn capture_error(kind: VideoKind, e: &CaptureError) -> Option<CoreError> {
     };
     match e {
         CaptureError::Cancelled => None,
-        CaptureError::NoSuchSource => Some(CoreError::Call(
-            match kind {
-                VideoKind::Camera => "that camera is not available",
-                VideoKind::Screen => "that screen or window is not available",
-            }
-            .into(),
-        )),
+        CaptureError::NoSuchSource => Some(no_such_source(kind)),
         CaptureError::Unavailable(why) => Some(CoreError::Call(format!(
             "{what} is not available here ({why})"
         ))),
@@ -125,7 +129,7 @@ fn pick_camera<'a>(
         return cameras
             .iter()
             .find(|c| c.id == asked)
-            .ok_or_else(|| CoreError::Call("that camera is not available".into()));
+            .ok_or_else(|| no_such_source(VideoKind::Camera));
     }
     saved
         .and_then(|saved| cameras.iter().find(|c| c.id == saved))
@@ -244,8 +248,11 @@ pub(super) enum CaptureEvent {
     Ended(CaptureEnded),
     CamerasChanged,
     /// The portal's picker was answered (or its task failed).
-    Opened(Result<Result<(Captured, Option<String>), CaptureError>, tokio::task::JoinError>),
+    Opened(OpenedShare),
 }
+
+/// The capture, and the token that restores the choice next time.
+type OpenedShare = Result<Result<(Captured, Option<String>), CaptureError>, tokio::task::JoinError>;
 
 /// Never resolves while there is nothing to wait for. Cancellation safe.
 pub(super) async fn next_capture_event(captures: &mut Captures) -> CaptureEvent {
@@ -359,7 +366,7 @@ impl Engine {
         }
     }
 
-    async fn not_supported(&self, what: &str) {
+    pub(super) async fn not_supported(&self, what: &str) {
         self.emit(CoreEvent::Error(CoreError::NotSupported(what.into())))
             .await;
     }
@@ -399,17 +406,8 @@ impl Engine {
     }
 
     async fn start_pattern(&mut self, kind: VideoKind, id: Option<&str>, quality: VideoQuality) {
-        if self.config.video != VideoBackend::TestPattern {
-            self.not_supported(feature(kind)).await;
-            return;
-        }
         if id.is_some_and(|id| id != TEST_PATTERN_ID) {
-            let what = match kind {
-                VideoKind::Camera => "that camera is not available",
-                VideoKind::Screen => "that screen or window is not available",
-            };
-            self.emit(CoreEvent::Error(CoreError::Call(what.into())))
-                .await;
+            self.emit(CoreEvent::Error(no_such_source(kind))).await;
             return;
         }
         if self.call.is_none() {
@@ -613,33 +611,7 @@ impl Engine {
     pub(super) async fn on_capture_event(&mut self, event: CaptureEvent) {
         match event {
             CaptureEvent::Ended((kind, serial, end)) => {
-                #[cfg(target_os = "linux")]
-                if kind == VideoKind::Camera
-                    && self
-                        .captures
-                        .preview
-                        .as_ref()
-                        .is_some_and(|p| p.serial == serial)
-                {
-                    self.stop_preview().await;
-                    if let Some(error) = ended_error(kind, end) {
-                        self.emit(CoreEvent::Error(error)).await;
-                    }
-                    return;
-                }
-                let Some(call) = self.call.as_mut() else {
-                    return;
-                };
-                // An older capture of a share since replaced is no news.
-                if call.capture_serial(kind) != Some(serial) {
-                    return;
-                }
-                call.stop_video(kind).await;
-                let local = call.local_video();
-                self.emit(CoreEvent::LocalVideo(local)).await;
-                if let Some(error) = ended_error(kind, end) {
-                    self.emit(CoreEvent::Error(error)).await;
-                }
+                self.on_capture_ended(kind, serial, end).await;
             }
             CaptureEvent::CamerasChanged =>
             {
@@ -650,42 +622,75 @@ impl Engine {
                         .await;
                 }
             }
-            CaptureEvent::Opened(result) => {
-                let Some(pending) = self.captures.pending.take() else {
-                    return;
-                };
-                let opened = match result {
-                    Ok(Ok(opened)) => opened,
-                    Ok(Err(e)) => {
-                        self.share_not_started(capture_error(VideoKind::Screen, &e))
-                            .await;
-                        return;
-                    }
-                    // Aborted by `StopScreenShare`, which answered already.
-                    Err(e) if e.is_cancelled() => return,
-                    Err(_) => {
-                        let error = CoreError::Internal("the screen picker task failed".into());
-                        self.share_not_started(Some(error)).await;
-                        return;
-                    }
-                };
-                let (captured, token) = opened;
-                self.keep_restore_token(token).await;
-                if self.call.is_none() {
-                    // The call ended while the picker was up.
-                    captured.capture.stop().await;
-                    return;
-                }
-                self.publish_share(
-                    pending.quality,
-                    pending.audio,
-                    pending.sending,
-                    pending.changes,
-                    captured,
-                )
-                .await;
-            }
+            CaptureEvent::Opened(result) => self.on_share_opened(result).await,
         }
+    }
+
+    async fn on_capture_ended(&mut self, kind: VideoKind, serial: CaptureSerial, end: CaptureEnd) {
+        #[cfg(target_os = "linux")]
+        if kind == VideoKind::Camera
+            && self
+                .captures
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.serial == serial)
+        {
+            self.stop_preview().await;
+            if let Some(error) = ended_error(kind, end) {
+                self.emit(CoreEvent::Error(error)).await;
+            }
+            return;
+        }
+        let Some(call) = self.call.as_mut() else {
+            return;
+        };
+        // An older capture of a share since replaced is no news.
+        if call.capture_serial(kind) != Some(serial) {
+            return;
+        }
+        call.stop_video(kind).await;
+        let local = call.local_video();
+        self.emit(CoreEvent::LocalVideo(local)).await;
+        if let Some(error) = ended_error(kind, end) {
+            self.emit(CoreEvent::Error(error)).await;
+        }
+    }
+
+    /// The person picked a screen, or closed the picker.
+    async fn on_share_opened(&mut self, result: OpenedShare) {
+        let Some(pending) = self.captures.pending.take() else {
+            return;
+        };
+        let opened = match result {
+            Ok(Ok(opened)) => opened,
+            Ok(Err(e)) => {
+                self.share_not_started(capture_error(VideoKind::Screen, &e))
+                    .await;
+                return;
+            }
+            // Aborted by `StopScreenShare`, which answered already.
+            Err(e) if e.is_cancelled() => return,
+            Err(_) => {
+                let error = CoreError::Internal("the screen picker task failed".into());
+                self.share_not_started(Some(error)).await;
+                return;
+            }
+        };
+        let (captured, token) = opened;
+        self.keep_restore_token(token).await;
+        if self.call.is_none() {
+            // The call ended while the picker was up.
+            captured.capture.stop().await;
+            return;
+        }
+        self.publish_share(
+            pending.quality,
+            pending.audio,
+            pending.sending,
+            pending.changes,
+            captured,
+        )
+        .await;
     }
 
     #[cfg(target_os = "linux")]
@@ -917,12 +922,7 @@ impl Engine {
         let local = call.local_video();
         let sent = result.is_ok();
         match result {
-            Ok(_) => {
-                self.emit(CoreEvent::LocalVideo(local)).await;
-                if !changes.is_empty() {
-                    self.emit(CoreEvent::VideoSending { kind, changes }).await;
-                }
-            }
+            Ok(_) => self.report_sent(kind, local, changes).await,
             Err(e) => self.emit(CoreEvent::Error(e)).await,
         }
         self.report_encoder_change(before).await;
@@ -932,6 +932,13 @@ impl Engine {
     /// Our hardware encoder for `kind` stopped or was replaced: the track is
     /// sent again on the software path, once, from the same source (a capture
     /// keeps running).
+    async fn report_sent(&self, kind: VideoKind, local: LocalVideo, changes: Vec<VideoAdjustment>) {
+        self.emit(CoreEvent::LocalVideo(local)).await;
+        if !changes.is_empty() {
+            self.emit(CoreEvent::VideoSending { kind, changes }).await;
+        }
+    }
+
     pub(super) async fn video_encoder_lost(&mut self, kind: VideoKind) {
         let Some((quality, backend)) = self.call.as_ref().and_then(|c| c.video_sending(kind))
         else {
@@ -950,12 +957,7 @@ impl Engine {
         let result = call.resend_video(kind, quality, &sending).await;
         let local = call.local_video();
         match result {
-            Ok(_) => {
-                self.emit(CoreEvent::LocalVideo(local)).await;
-                if !changes.is_empty() {
-                    self.emit(CoreEvent::VideoSending { kind, changes }).await;
-                }
-            }
+            Ok(_) => self.report_sent(kind, local, changes).await,
             Err(e) => {
                 self.emit(CoreEvent::Error(e)).await;
                 self.emit(CoreEvent::LocalVideo(local)).await;

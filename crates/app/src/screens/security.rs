@@ -17,7 +17,7 @@ use crate::state::{App, Message};
 use crate::ui::fonts;
 use crate::ui::kit::{
     self, Severity, banner, banner_with, danger_button, dialog, dialog_header, ghost_button, modal,
-    muted, primary_button, secondary_button, surface_style, words,
+    muted, primary_button, secondary_button, words,
 };
 use crate::ui::tokens;
 
@@ -168,22 +168,6 @@ fn header<'a>(title: &'a str, close: Option<SecurityMessage>) -> Element<'a, Mes
     }
 }
 
-/// The way back at the left, the main action at the right. A slot with nothing
-/// is an empty space, so the other keeps its place.
-pub(crate) fn split_footer<'a>(
-    left: Option<Element<'a, Message>>,
-    right: Option<Element<'a, Message>>,
-) -> Element<'a, Message> {
-    row![
-        left.unwrap_or_else(|| space().into()),
-        space().width(Fill),
-        right.unwrap_or_else(|| space().into()),
-    ]
-    .spacing(tokens::M)
-    .align_y(iced::Center)
-    .into()
-}
-
 /// The last failure, in a slot that is always there.
 fn notice_slot(model: &SecurityModel) -> Element<'_, Message> {
     let mut slot = Column::new();
@@ -265,7 +249,7 @@ fn identity_screen(model: &SecurityModel) -> Parts<'_> {
             (!restoring).then_some(SecurityMessage::SkipIdentity),
         ),
         body.into(),
-        split_footer(None, Some(skip.into())),
+        kit::split_footer(None, Some(skip.into())),
     )
 }
 
@@ -295,7 +279,7 @@ fn restore_screen(model: &SecurityModel) -> Parts<'_> {
             (!busy).then_some(SecurityMessage::Back),
         ),
         body.into(),
-        split_footer(
+        kit::split_footer(
             Some(secondary_button("Back", (!busy).then(|| msg(SecurityMessage::Back))).into()),
             Some(primary_button("Restore", submit).into()),
         ),
@@ -337,7 +321,7 @@ fn reset_screen(model: &SecurityModel) -> Parts<'_> {
             (!resetting).then_some(SecurityMessage::Back),
         ),
         body.into(),
-        split_footer(left, right),
+        kit::split_footer(left, right),
     )
 }
 
@@ -364,7 +348,7 @@ fn change_key_screen(model: &SecurityModel) -> Parts<'_> {
             (!changing).then_some(SecurityMessage::ChangeKeyCancelled),
         ),
         body.into(),
-        split_footer(left, right),
+        kit::split_footer(left, right),
     )
 }
 
@@ -396,7 +380,7 @@ fn reauth_screen(model: &SecurityModel) -> Parts<'_> {
             (!prompt.waiting).then_some(SecurityMessage::ReauthCancelled),
         ),
         body.into(),
-        split_footer(
+        kit::split_footer(
             Some(
                 secondary_button(
                     "Cancel",
@@ -432,19 +416,8 @@ fn key_block(setup: &RecoverySetup) -> Element<'_, Message> {
     container(lines)
         .padding(tokens::L)
         .width(Fill)
-        .style(surface_style_boxed)
+        .style(kit::panel_style)
         .into()
-}
-
-fn surface_style_boxed(theme: &iced::Theme) -> container::Style {
-    container::Style {
-        border: iced::Border {
-            color: crate::theme::semantic(theme).border,
-            width: 1.0,
-            radius: tokens::MEDIUM.into(),
-        },
-        ..surface_style(theme)
-    }
 }
 
 fn key_screen(model: &SecurityModel) -> Parts<'_> {
@@ -484,7 +457,7 @@ fn key_screen(model: &SecurityModel) -> Parts<'_> {
         header(crate::security::key_title(setup), None),
         body.into(),
         // Done is a whole card away from the box above it.
-        split_footer(None, Some(primary_button("Done", done).into())),
+        kit::split_footer(None, Some(primary_button("Done", done).into())),
     )
 }
 

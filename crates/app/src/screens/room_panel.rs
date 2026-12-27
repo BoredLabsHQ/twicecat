@@ -4,9 +4,10 @@
 use chrono::Local;
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, Row, button, column, container, row, space, text, text_input};
-use iced::{Element, Fill, Length};
+use iced::{Element, Fill};
 use twicecat_core::api::MessageText;
 
+use crate::dates;
 use crate::layout::PaneLayout;
 use crate::room_panel::{RoomPanelMessage, RoomPanelTab};
 use crate::screens::main_view::{self, rich_env};
@@ -91,34 +92,15 @@ fn view(app: &App, fills: bool) -> Element<'_, Message> {
         (RoomPanelTab::Info, _) => room_settings::view(app),
         (tab, _) => text(tab_label(tab)).size(tokens::BODY).into(),
     };
-    let body: Column<'_, Message> = Column::from_vec(vec![header(app, fills), content])
-        .spacing(8)
-        .width(Fill)
-        .height(Fill);
-    row![
-        kit::vertical_divider(),
-        container(body)
-            .padding(tokens::S)
-            .width(Fill)
-            .height(Fill)
-            .style(kit::surface_style)
-    ]
-    .width(if fills {
-        Length::Fill
-    } else {
-        Length::Fixed(PANEL_WIDTH)
-    })
-    .height(Fill)
-    .into()
+    main_view::side_panel(header(app, fills), content, PANEL_WIDTH, fills)
 }
 
 fn thread_body<'a>(app: &'a App, panel: &'a ThreadPanel) -> Element<'a, Message> {
     let theme = app.current_theme();
-    let now = Local::now().timestamp_millis();
     let timeline = container(main_view::timeline_layer(
         timeline_pane::view_pane(
             &panel.timeline,
-            u64::try_from(now).unwrap_or(0),
+            dates::now_ms(),
             &Local,
             rich_env(app, &theme),
             Pane::THREAD,

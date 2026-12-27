@@ -200,28 +200,7 @@ impl Arrivals {
         own_seen: bool,
         now: Instant,
     ) -> bool {
-        let candidates: BTreeSet<(&str, &str)> = active
-            .iter()
-            .filter(|m| !m.user_id.is_empty() && m.user_id != own_user)
-            .map(|m| (m.user_id.as_str(), m.backend_identity.as_str()))
-            .collect();
-        let mut per_user = 0usize;
-        let mut previous_user = None;
-        let mut current: BTreeMap<&str, &str> = BTreeMap::new();
-        for (user, identity) in candidates {
-            if previous_user != Some(user) {
-                previous_user = Some(user);
-                per_user = 0;
-            }
-            per_user += 1;
-            if per_user > MAX_PER_USER {
-                continue;
-            }
-            current.insert(identity, user);
-            if current.len() >= MAX_TRACKED {
-                break;
-            }
-        }
+        let current = bounded_devices(active, own_user);
         let was_baselined = std::mem::replace(&mut self.baselined, true);
 
         self.left
@@ -235,17 +214,7 @@ impl Arrivals {
         {
             self.left.insert(gone.clone(), now);
         }
-        while self.left.len() > MAX_TRACKED {
-            let Some(oldest) = self
-                .left
-                .iter()
-                .min_by_key(|(id, left_at)| (**left_at, (*id).clone()))
-                .map(|(id, _)| id.clone())
-            else {
-                break;
-            };
-            self.left.remove(&oldest);
-        }
+        forget_oldest(&mut self.left);
 
         let mut arrived = false;
         for (id, user) in &current {
@@ -264,17 +233,7 @@ impl Arrivals {
         for user in current.values() {
             self.users.insert((*user).to_owned(), now);
         }
-        while self.users.len() > MAX_TRACKED {
-            let Some(oldest) = self
-                .users
-                .iter()
-                .min_by_key(|(user, seen_at)| (**seen_at, (*user).clone()))
-                .map(|(user, _)| user.clone())
-            else {
-                break;
-            };
-            self.users.remove(&oldest);
-        }
+        forget_oldest(&mut self.users);
         self.present = current.keys().map(|id| (*id).to_owned()).collect();
 
         let due = arrived
@@ -287,6 +246,48 @@ impl Arrivals {
             self.last_cue = Some(now);
         }
         due
+    }
+}
+
+/// The others' devices by identity, with their user: at most [`MAX_PER_USER`] a
+/// user and [`MAX_TRACKED`] in all.
+fn bounded_devices<'a>(active: &'a [Membership], own_user: &str) -> BTreeMap<&'a str, &'a str> {
+    let candidates: BTreeSet<(&str, &str)> = active
+        .iter()
+        .filter(|m| !m.user_id.is_empty() && m.user_id != own_user)
+        .map(|m| (m.user_id.as_str(), m.backend_identity.as_str()))
+        .collect();
+    let mut per_user = 0usize;
+    let mut previous_user = None;
+    let mut current: BTreeMap<&str, &str> = BTreeMap::new();
+    for (user, identity) in candidates {
+        if previous_user != Some(user) {
+            previous_user = Some(user);
+            per_user = 0;
+        }
+        per_user += 1;
+        if per_user > MAX_PER_USER {
+            continue;
+        }
+        current.insert(identity, user);
+        if current.len() >= MAX_TRACKED {
+            break;
+        }
+    }
+    current
+}
+
+/// Down to [`MAX_TRACKED`] entries.
+fn forget_oldest(seen: &mut BTreeMap<String, Instant>) {
+    while seen.len() > MAX_TRACKED {
+        let oldest = seen
+            .iter()
+            .min_by_key(|(id, at)| (**at, (*id).clone()))
+            .map(|(id, _)| id.clone());
+        let Some(oldest) = oldest else {
+            break;
+        };
+        seen.remove(&oldest);
     }
 }
 

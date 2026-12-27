@@ -7,6 +7,7 @@ use twicecat_core::api::{
     VideoTrackView,
 };
 
+use super::calls::Reply;
 use super::sanitize;
 
 pub(crate) const USAGE: &str = "/video | /video pattern <720p|1080p|1440p|2160p> <30|60> [screen] \
@@ -135,14 +136,19 @@ fn kind_name(kind: VideoKind) -> &'static str {
     }
 }
 
-fn track_line(n: usize, t: &VideoTrackView) -> String {
-    let who = if t.is_local {
-        "you".to_owned()
+/// `own` for our own tracks.
+fn owner(t: &VideoTrackView, own: &str) -> String {
+    if t.is_local {
+        own.to_owned()
     } else {
         sanitize(t.user_id.as_str())
-    };
+    }
+}
+
+fn track_line(n: usize, t: &VideoTrackView) -> String {
     let mut line = format!(
-        "  {n}. {who} ({}) {}",
+        "  {n}. {} ({}) {}",
+        owner(t, "you"),
         sanitize(t.device_id.as_str()),
         kind_name(t.kind)
     );
@@ -162,103 +168,70 @@ fn track_line(n: usize, t: &VideoTrackView) -> String {
 }
 
 impl Video {
-    /// The commands to send and the lines to print.
-    pub(crate) fn command(&mut self, cmd: VideoCmd) -> (Vec<Command>, Vec<String>) {
+    pub(crate) fn command(&mut self, cmd: VideoCmd) -> Reply {
         match cmd {
-            VideoCmd::List if self.tracks.is_empty() => {
-                (Vec::new(), vec!["No video in the call.".into()])
-            }
-            VideoCmd::List => (
-                Vec::new(),
-                self.tracks
+            VideoCmd::List if self.tracks.is_empty() => Reply::line("No video in the call."),
+            VideoCmd::List => Reply {
+                commands: Vec::new(),
+                lines: self
+                    .tracks
                     .iter()
                     .enumerate()
                     .map(|(i, t)| track_line(i + 1, t))
                     .collect(),
-            ),
-            VideoCmd::Pattern { kind, quality } => {
-                let command = match kind {
-                    VideoKind::Camera => Command::StartCamera {
-                        device: None,
-                        quality,
-                    },
-                    VideoKind::Screen => Command::StartScreenShare {
-                        source: None,
-                        quality,
-                        audio: false,
-                    },
-                };
-                (vec![command], Vec::new())
-            }
-            VideoCmd::Sources => (vec![Command::ListScreenSources], Vec::new()),
+            },
+            VideoCmd::Pattern { kind, quality } => Reply::quiet(match kind {
+                VideoKind::Camera => Command::StartCamera {
+                    device: None,
+                    quality,
+                },
+                VideoKind::Screen => Command::StartScreenShare {
+                    source: None,
+                    quality,
+                    audio: false,
+                },
+            }),
+            VideoCmd::Sources => Reply::quiet(Command::ListScreenSources),
             VideoCmd::Share {
                 quality,
                 source,
                 sound,
-            } => {
-                let source = match source {
-                    None => None,
-                    Some(n) => match n.checked_sub(1).and_then(|i| self.sources.get(i)) {
-                        Some(s) => Some(s.id.clone()),
-                        None => {
-                            return (
-                                Vec::new(),
-                                vec!["No such source. Use /video sources to list them.".into()],
-                            );
-                        }
-                    },
-                };
-                (
-                    vec![Command::StartScreenShare {
-                        source,
-                        quality,
-                        audio: sound,
-                    }],
-                    Vec::new(),
-                )
-            }
-            VideoCmd::Cameras => (vec![Command::ListVideoDevices], Vec::new()),
-            VideoCmd::Camera { quality, device } => {
-                let device = match device {
-                    None => None,
-                    Some(n) => match n.checked_sub(1).and_then(|i| self.cameras.get(i)) {
-                        Some(c) => Some(c.id.clone()),
-                        None => {
-                            return (
-                                Vec::new(),
-                                vec!["No such camera. Use /video cameras to list them.".into()],
-                            );
-                        }
-                    },
-                };
-                (vec![Command::StartCamera { device, quality }], Vec::new())
-            }
-            VideoCmd::Off(VideoKind::Camera) => (vec![Command::StopCamera], Vec::new()),
-            VideoCmd::Off(VideoKind::Screen) => (vec![Command::StopScreenShare], Vec::new()),
-            VideoCmd::View { n, size } => match n.checked_sub(1).and_then(|i| self.tracks.get(i)) {
+            } => match source.map(|n| nth(&self.sources, n)) {
+                Some(None) => Reply::line("No such source. Use /video sources to list them."),
+                source => Reply::quiet(Command::StartScreenShare {
+                    source: source.flatten().map(|s| s.id.clone()),
+                    quality,
+                    audio: sound,
+                }),
+            },
+            VideoCmd::Cameras => Reply::quiet(Command::ListVideoDevices),
+            VideoCmd::Camera { quality, device } => match device.map(|n| nth(&self.cameras, n)) {
+                Some(None) => Reply::line("No such camera. Use /video cameras to list them."),
+                device => Reply::quiet(Command::StartCamera {
+                    device: device.flatten().map(|c| c.id.clone()),
+                    quality,
+                }),
+            },
+            VideoCmd::Off(VideoKind::Camera) => Reply::quiet(Command::StopCamera),
+            VideoCmd::Off(VideoKind::Screen) => Reply::quiet(Command::StopScreenShare),
+            VideoCmd::View { n, size } => match nth(&self.tracks, n) {
                 Some(t) if !t.is_local => {
                     let (width, height) = size.unwrap_or((0, 0));
-                    (
-                        vec![Command::SetVideoView {
-                            track: t.id.clone(),
-                            width,
-                            height,
-                            visible: size.is_some(),
-                        }],
-                        Vec::new(),
-                    )
+                    Reply::quiet(Command::SetVideoView {
+                        track: t.id.clone(),
+                        width,
+                        height,
+                        visible: size.is_some(),
+                    })
                 }
-                Some(_) => (Vec::new(), vec!["That is your own video.".into()]),
-                None => (
-                    Vec::new(),
-                    vec!["No such video track. Use /video to list them.".into()],
-                ),
+                Some(_) => Reply::line("That is your own video."),
+                None => Reply::line("No such video track. Use /video to list them."),
             },
             VideoCmd::Stats => {
                 self.show_stats = true;
-                (Vec::new(), Vec::new())
+                Reply::default()
             }
-            VideoCmd::Encoders => (vec![Command::ProbeVideoEncoders], Vec::new()),
+            VideoCmd::Encoders => Reply::quiet(Command::ProbeVideoEncoders),
         }
     }
 
@@ -270,11 +243,7 @@ impl Video {
                 for t in tracks.iter().filter(|t| !self.has(&t.id)) {
                     lines.push(format!(
                         "[video] + {} {}",
-                        if t.is_local {
-                            "your".to_owned()
-                        } else {
-                            sanitize(t.user_id.as_str())
-                        },
+                        owner(t, "your"),
                         kind_name(t.kind)
                     ));
                 }
@@ -285,11 +254,7 @@ impl Video {
                 {
                     lines.push(format!(
                         "[video] - {} {}",
-                        if t.is_local {
-                            "your".to_owned()
-                        } else {
-                            sanitize(t.user_id.as_str())
-                        },
+                        owner(t, "your"),
                         kind_name(t.kind)
                     ));
                 }
@@ -413,6 +378,11 @@ impl Video {
     }
 }
 
+/// The `n`th of a numbered list, counted from 1.
+fn nth<T>(list: &[T], n: usize) -> Option<&T> {
+    list.get(n.checked_sub(1)?)
+}
+
 fn encoder_lines(encoders: &VideoEncoders) -> Vec<String> {
     let mut lines: Vec<String> = encoders
         .encoders
@@ -529,7 +499,7 @@ mod tests {
     #[test]
     fn sources_are_listed_and_shared_by_number() {
         let mut video = Video::default();
-        let (commands, lines) = video.command(VideoCmd::Share {
+        let Reply { commands, lines } = video.command(VideoCmd::Share {
             quality: VideoQuality::Auto,
             source: Some(1),
             sound: false,
@@ -550,7 +520,7 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains("window") && lines[0].contains("800x600"));
         assert!(!lines[0].contains('\u{1b}'), "titles are sanitised");
-        let (commands, _) = video.command(VideoCmd::Share {
+        let Reply { commands, .. } = video.command(VideoCmd::Share {
             quality: VideoQuality::Auto,
             source: Some(1),
             sound: true,
@@ -579,13 +549,13 @@ mod tests {
         );
         assert_eq!(parse("camera 720p 30 two"), Err(USAGE));
         let mut video = Video::default();
-        let (commands, lines) = video.command(VideoCmd::Camera {
+        let Reply { commands, lines } = video.command(VideoCmd::Camera {
             quality: VideoQuality::Hd720p30,
             device: Some(1),
         });
         assert!(commands.is_empty(), "nothing listed yet");
         assert_eq!(lines.len(), 1);
-        let (commands, _) = video.command(VideoCmd::Camera {
+        let Reply { commands, .. } = video.command(VideoCmd::Camera {
             quality: VideoQuality::Hd720p30,
             device: None,
         });
@@ -606,7 +576,7 @@ mod tests {
             }],
         }));
         assert_eq!(lines, ["  1. Webcam?[31m (default): 1280x720@30"]);
-        let (commands, _) = video.command(VideoCmd::Camera {
+        let Reply { commands, .. } = video.command(VideoCmd::Camera {
             quality: VideoQuality::Hd720p30,
             device: Some(1),
         });
@@ -626,9 +596,9 @@ mod tests {
             tracks: vec![track("mine", true), track("theirs", false)],
         });
         assert_eq!(lines, ["[video] + your camera", "[video] + @bob:x camera"]);
-        let (_, listed) = video.command(VideoCmd::List);
+        let Reply { lines: listed, .. } = video.command(VideoCmd::List);
         assert_eq!(listed[1], "  2. @bob:x (DEV) camera 640x360");
-        let (sent, _) = video.command(VideoCmd::View {
+        let Reply { commands: sent, .. } = video.command(VideoCmd::View {
             n: 2,
             size: Some((320, 180)),
         });
@@ -641,7 +611,10 @@ mod tests {
                 ..
             }]
         ));
-        let (sent, lines) = video.command(VideoCmd::View { n: 1, size: None });
+        let Reply {
+            commands: sent,
+            lines,
+        } = video.command(VideoCmd::View { n: 1, size: None });
         assert!(sent.is_empty() && lines == ["That is your own video."]);
         let gone = video.event(CoreEvent::VideoTracks {
             room_id: "!r:x".into(),

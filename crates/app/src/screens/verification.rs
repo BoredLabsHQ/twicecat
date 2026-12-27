@@ -7,13 +7,12 @@ use iced::widget::{Row, column, container, responsive, row, space, stack, text};
 use iced::{Center, Element, Fill, Length};
 use twicecat_core::api::CancelReason;
 
-use crate::screens::security::split_footer;
 use crate::state::{App, Message};
 use crate::ui::fonts;
 use crate::ui::icons::Icon;
 use crate::ui::kit::{
     self, Severity, banner, danger_button, dialog, dialog_header, ghost_button, icon_tag,
-    outline_tag, primary_button, secondary_button, severity_tag, surface_style, tag, words,
+    outline_tag, primary_button, secondary_button, severity_tag, tag, words,
 };
 use crate::ui::tokens;
 use crate::verification::{Phase, VerificationMessage, VerificationModel};
@@ -185,19 +184,8 @@ fn peer_block(model: &VerificationModel) -> Element<'_, Message> {
     container(lines)
         .padding(tokens::M)
         .width(Fill)
-        .style(surface_style_boxed)
+        .style(kit::panel_style)
         .into()
-}
-
-fn surface_style_boxed(theme: &iced::Theme) -> container::Style {
-    container::Style {
-        border: iced::Border {
-            color: crate::theme::semantic(theme).border,
-            width: 1.0,
-            radius: tokens::MEDIUM.into(),
-        },
-        ..surface_style(theme)
-    }
 }
 
 fn cell<'a>(symbol: &'a str, name: &'a str, symbol_size: f32) -> Element<'a, Message> {
@@ -215,7 +203,7 @@ fn cell<'a>(symbol: &'a str, name: &'a str, symbol_size: f32) -> Element<'a, Mes
     )
     .padding([tokens::S, tokens::XS])
     .width(Fill)
-    .style(surface_style_boxed)
+    .style(kit::panel_style)
     .into()
 }
 
@@ -231,7 +219,7 @@ fn decimals(numbers: [u16; 3]) -> Element<'static, Message> {
         container(text(n.to_string()).size(tokens::DISPLAY).font(fonts::MONO))
             .padding([tokens::M, tokens::S])
             .center_x(Fill)
-            .style(surface_style_boxed)
+            .style(kit::panel_style)
             .into()
     });
     Row::from_iter(cells).spacing(tokens::M).width(Fill).into()
@@ -253,7 +241,7 @@ fn cancel_line<'a>(hint: &'a str) -> Element<'a, Message> {
 
 /// The two answers of a comparison, a free stretch apart.
 fn answers(armed: bool) -> Element<'static, Message> {
-    split_footer(
+    kit::split_footer(
         Some(danger_button("They don't match", Some(msg(VerificationMessage::NoMatch))).into()),
         Some(primary_button("They match", armed.then(|| msg(VerificationMessage::Match))).into()),
     )
@@ -283,7 +271,7 @@ fn parts(model: &VerificationModel) -> Parts<'_> {
             .into(),
             // Decline and Accept share no spot, and Accept waits for the card
             // to settle.
-            split_footer(
+            kit::split_footer(
                 Some(secondary_button("Decline", Some(msg(VerificationMessage::Cancel))).into()),
                 Some(
                     primary_button("Accept", armed.then(|| msg(VerificationMessage::Accept)))
@@ -293,7 +281,7 @@ fn parts(model: &VerificationModel) -> Parts<'_> {
         ),
         Phase::Requested { incoming: false } | Phase::Ready | Phase::Waiting | Phase::Confirmed => (
             waiting_hint(),
-            split_footer(Some(cancel()), None),
+            kit::split_footer(Some(cancel()), None),
         ),
         Phase::ShowQr => {
             let mut body = column![].spacing(tokens::M).align_x(Center);
@@ -310,7 +298,7 @@ fn parts(model: &VerificationModel) -> Parts<'_> {
             }
             (
                 body.into(),
-                split_footer(
+                kit::split_footer(
                     Some(cancel()),
                     Some(
                         secondary_button(
@@ -329,7 +317,7 @@ fn parts(model: &VerificationModel) -> Parts<'_> {
                     .style(kit::muted),
             ]
             .into(),
-            split_footer(
+            kit::split_footer(
                 Some(danger_button("No", Some(msg(VerificationMessage::Cancel))).into()),
                 Some(
                     primary_button("Yes", armed.then(|| msg(VerificationMessage::QrConfirmed)))
@@ -366,14 +354,14 @@ fn parts(model: &VerificationModel) -> Parts<'_> {
                     "Verified. You can trust this person's messages are from their own devices."
                 },
             ),
-            split_footer(
+            kit::split_footer(
                 None,
                 Some(primary_button("Done", Some(msg(VerificationMessage::Close))).into()),
             ),
         ),
         Phase::Cancelled(reason) => (
             banner(cancel_severity(*reason), cancel_text(*reason)),
-            split_footer(
+            kit::split_footer(
                 None,
                 Some(primary_button("Close", Some(msg(VerificationMessage::Close))).into()),
             ),

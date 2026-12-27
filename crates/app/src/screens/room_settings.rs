@@ -11,12 +11,11 @@ use crate::screens::main_view::notification_menu;
 use crate::screens::room_dialogs::{error_line, msg};
 use crate::screens::room_list_pane::avatar_view;
 use crate::state::{App, Message};
-use crate::text_safety::multi_line_capped;
+use crate::text_safety::{elide_middle, multi_line_capped};
 use crate::ui::kit::{
     self, danger_button, dialog_footer, divider, empty_state, field, muted, secondary_button, words,
 };
 use crate::ui::tokens;
-use crate::verification::elide_middle;
 
 /// A longer address is cut in the middle, so its server name stays.
 const ADDRESS_CHARS: usize = 128;
@@ -50,13 +49,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 /// The room list's name for the panel's room, or its ID.
 fn room_title(app: &App, panel: &SettingsPanel) -> String {
-    app.rooms
-        .iter()
-        .find(|room| room.id == panel.room)
-        .map_or_else(
-            || crate::verification::elide_middle(panel.room.as_str(), 64),
-            |room| row_name(&room.name),
-        )
+    app.room(&panel.room).map_or_else(
+        || crate::text_safety::elide_middle(panel.room.as_str(), 64),
+        |room| row_name(&room.name),
+    )
 }
 
 /// Only a room known to be unencrypted gets the warning; an unknown one gets no
@@ -78,7 +74,7 @@ fn summary<'a>(app: &'a App, panel: &'a SettingsPanel) -> Element<'a, Message> {
         .as_ref()
         .filter(|d| d.room_id == panel.room);
     let name = room_title(app, panel);
-    let picture: Element<'a, Message> = match app.rooms.iter().find(|r| r.id == panel.room) {
+    let picture: Element<'a, Message> = match app.room(&panel.room) {
         Some(room) => avatar_view(room, &name, &app.avatars, PICTURE),
         None => iced::widget::space().width(PICTURE).into(),
     };

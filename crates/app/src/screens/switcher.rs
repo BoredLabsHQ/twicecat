@@ -8,9 +8,9 @@ use crate::room_list::badge_for;
 use crate::screens::room_list_pane::{badge_view, call_pill};
 use crate::state::{App, Message};
 use crate::switcher::{INPUT_ID, LIST_ID, SwitcherMessage};
+use crate::text_safety::elide_middle;
 use crate::ui::kit::{self, empty_state, muted, palette, words};
 use crate::ui::tokens;
-use crate::verification::elide_middle;
 
 pub const CARD_WIDTH: f32 = 560.0;
 /// One height for every row: `App::scroll_to_selected` relies on it.

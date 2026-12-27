@@ -8,6 +8,7 @@ use twicecat_core::api::RoomEncryption;
 
 use crate::media::{file_title, kind_label, size_label};
 use crate::state::{App, Message};
+use crate::text_safety::elide_middle;
 use crate::ui::icons::{self, Icon};
 use crate::ui::kit::{
     Severity, banner, dialog, dialog_footer, dialog_header, muted, primary_button,
@@ -15,7 +16,6 @@ use crate::ui::kit::{
 };
 use crate::ui::tokens;
 use crate::upload::{Entry, EntryState, PREVIEW_MAX, Prepared, UploadDialog};
-use crate::verification::elide_middle;
 
 pub const CARD_WIDTH: f32 = 520.0;
 pub const EXIF_NOTE: &str = "JPEG photos can carry camera details such as the place where they \
@@ -64,13 +64,10 @@ fn encryption_words(encryption: Option<RoomEncryption>) -> Option<&'static str> 
 /// The dialog's own room, not the one on screen: its name in the room list,
 /// else its ID.
 pub fn target_name(app: &App, dialog: &UploadDialog) -> String {
-    app.rooms
-        .iter()
-        .find(|room| room.id == dialog.room_id)
-        .map_or_else(
-            || elide_middle(dialog.room_id.as_str(), ROOM_CHARS),
-            |room| elide_middle(&room.name, ROOM_CHARS),
-        )
+    app.room(&dialog.room_id).map_or_else(
+        || elide_middle(dialog.room_id.as_str(), ROOM_CHARS),
+        |room| elide_middle(&room.name, ROOM_CHARS),
+    )
 }
 
 /// Whether the room on screen is the one the files were picked for.
@@ -166,11 +163,7 @@ fn confirmation<'a>(
         |entry| matches!(&entry.state, EntryState::Ready(prepared) if prepared.has_exif_note()),
     );
     let matches = room_matches(app, dialog_state);
-    let encrypted = app
-        .rooms
-        .iter()
-        .find(|room| room.id == dialog_state.room_id)
-        .map(|room| room.encryption);
+    let encrypted = app.room(&dialog_state.room_id).map(|room| room.encryption);
     let mut target = row![
         words("To").size(tokens::CAPTION).style(muted),
         words(target_name(app, dialog_state))

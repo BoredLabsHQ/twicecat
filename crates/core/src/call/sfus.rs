@@ -54,51 +54,98 @@ pub(super) async fn manage_sfus(
     mut notices: mpsc::Receiver<(String, MediaNotice)>,
     to_engine: mpsc::Sender<MediaNotice>,
 ) {
-    let mut wanted: HashMap<String, Remote> = HashMap::new();
-    let mut attempts: JoinSet<(String, Result<SfuConnection, CoreError>)> = JoinSet::new();
+    let own_service = m.own_service.clone();
+    let mut others = OtherSfus {
+        m,
+        wanted: HashMap::new(),
+        attempts: JoinSet::new(),
+    };
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     loop {
-        let now = expected.borrow_and_update().clone();
-        let own = now.get(&m.own_service).cloned().unwrap_or_default();
-        own_expected.send_if_modified(|e| {
-            let changed = *e != own;
-            *e = own;
-            changed
-        });
-        let gone: Vec<String> = wanted
+        let mut now = expected.borrow_and_update().clone();
+        set_expected(&own_expected, &now.remove(&own_service).unwrap_or_default());
+        others.close_unwanted(&now).await;
+        others.open_wanted(&now);
+        tokio::select! {
+            changed = expected.changed() => if changed.is_err() { return },
+            Some(done) = others.attempts.join_next() => {
+                // An aborted attempt (its SFU no longer wanted) ends here too.
+                if let Ok((url, result)) = done {
+                    others.on_attempt(url, result).await;
+                }
+            }
+            Some((url, notice)) = notices.recv() => {
+                if url == own_service {
+                    let _ = to_engine.send(notice).await;
+                } else if notice == MediaNotice::Disconnected {
+                    others.on_lost(&url).await;
+                }
+            }
+            _ = ticker.tick() => {}
+        }
+    }
+}
+
+fn set_expected(sender: &watch::Sender<BTreeSet<String>>, ids: &BTreeSet<String>) {
+    sender.send_if_modified(|e| {
+        let changed = e != ids;
+        e.clone_from(ids);
+        changed
+    });
+}
+
+/// The SFUs we only subscribe on, by service URL.
+struct OtherSfus {
+    m: SfuManager,
+    wanted: HashMap<String, Remote>,
+    attempts: JoinSet<(String, Result<SfuConnection, CoreError>)>,
+}
+
+impl OtherSfus {
+    async fn close(&self, url: &str) {
+        let closed = self.m.remotes.lock().expect("remotes lock").remove(url);
+        if let Some(connection) = closed {
+            connection.close().await;
+        }
+    }
+
+    async fn close_unwanted(&mut self, now: &Expected) {
+        let gone: Vec<String> = self
+            .wanted
             .keys()
             .filter(|url| !now.contains_key(*url))
             .cloned()
             .collect();
         for url in gone {
-            if let Some(handle) = wanted.remove(&url).and_then(|r| r.connecting) {
+            if let Some(handle) = self.wanted.remove(&url).and_then(|r| r.connecting) {
                 handle.abort();
             }
-            let closed = m.remotes.lock().expect("remotes lock").remove(&url);
-            if let Some(connection) = closed {
-                connection.close().await;
-            }
+            self.close(&url).await;
         }
-        for (url, ids) in now.iter().filter(|(url, _)| **url != m.own_service) {
-            let remote = wanted.entry(url.clone()).or_insert_with(|| Remote {
+    }
+
+    fn open_wanted(&mut self, now: &Expected) {
+        for (url, ids) in now {
+            let remote = self.wanted.entry(url.clone()).or_insert_with(|| Remote {
                 expected: watch::channel(BTreeSet::new()).0,
                 connecting: None,
                 retry: None,
             });
-            remote.expected.send_if_modified(|e| {
-                let changed = e != ids;
-                e.clone_from(ids);
-                changed
-            });
-            let connected = m.remotes.lock().expect("remotes lock").contains_key(url);
+            set_expected(&remote.expected, ids);
+            let connected = self
+                .m
+                .remotes
+                .lock()
+                .expect("remotes lock")
+                .contains_key(url);
             let due = remote.retry.is_none_or(|(at, _)| at <= Instant::now());
             if !connected && remote.connecting.is_none() && due {
-                let client = m.client.clone();
-                let room_id = m.room_id.clone();
+                let client = self.m.client.clone();
+                let room_id = self.m.room_id.clone();
                 let url = url.clone();
                 let rx = remote.expected.subscribe();
-                let shared = m.shared.clone();
-                remote.connecting = Some(attempts.spawn(async move {
+                let shared = self.m.shared.clone();
+                remote.connecting = Some(self.attempts.spawn(async move {
                     let result = match jwt::subscribe_access(&client, &url, &room_id).await {
                         Ok(sfu) => {
                             SfuConnection::connect(url.clone(), &sfu, None, rx, &shared).await
@@ -109,42 +156,31 @@ pub(super) async fn manage_sfus(
                 }));
             }
         }
-        tokio::select! {
-            changed = expected.changed() => if changed.is_err() { return },
-            Some(done) = attempts.join_next() => {
-                // An aborted attempt (its SFU no longer wanted) ends here too.
-                if let Ok((url, result)) = done {
-                    match (wanted.get_mut(&url), result) {
-                        (Some(remote), Ok(connection)) => {
-                            remote.connecting = None;
-                            remote.retry = None;
-                            m.remotes.lock().expect("remotes lock").insert(url, connection);
-                        }
-                        (Some(remote), Err(_)) => {
-                            remote.connecting = None;
-                            let failures = remote.retry.map_or(0, |(_, n)| n);
-                            remote.retry = Some((Instant::now() + retry_delay(failures), failures + 1));
-                            tracing::warn!("could not connect to another member's call server; retrying");
-                        }
-                        (None, Ok(connection)) => connection.close().await,
-                        (None, Err(_)) => {}
-                    }
-                }
+    }
+
+    async fn on_attempt(&mut self, url: String, result: Result<SfuConnection, CoreError>) {
+        match (self.wanted.get_mut(&url), result) {
+            (Some(remote), Ok(connection)) => {
+                remote.connecting = None;
+                remote.retry = None;
+                let mut remotes = self.m.remotes.lock().expect("remotes lock");
+                remotes.insert(url, connection);
             }
-            Some((url, notice)) = notices.recv() => {
-                if url == m.own_service {
-                    let _ = to_engine.send(notice).await;
-                } else if notice == MediaNotice::Disconnected {
-                    let lost = m.remotes.lock().expect("remotes lock").remove(&url);
-                    if let Some(connection) = lost {
-                        connection.close().await;
-                    }
-                    if let Some(remote) = wanted.get_mut(&url) {
-                        remote.retry = Some((Instant::now() + REMOTE_RETRY_FIRST, 1));
-                    }
-                }
+            (Some(remote), Err(_)) => {
+                remote.connecting = None;
+                let failures = remote.retry.map_or(0, |(_, n)| n);
+                remote.retry = Some((Instant::now() + retry_delay(failures), failures + 1));
+                tracing::warn!("could not connect to another member's call server; retrying");
             }
-            _ = ticker.tick() => {}
+            (None, Ok(connection)) => connection.close().await,
+            (None, Err(_)) => {}
+        }
+    }
+
+    async fn on_lost(&mut self, url: &str) {
+        self.close(url).await;
+        if let Some(remote) = self.wanted.get_mut(url) {
+            remote.retry = Some((Instant::now() + REMOTE_RETRY_FIRST, 1));
         }
     }
 }

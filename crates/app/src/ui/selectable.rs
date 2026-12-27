@@ -29,12 +29,9 @@ use iced::widget::rich_text;
 use iced::widget::text::{Alignment, LineHeight, Shaping, Span, Wrapping};
 use iced::{Element, Event, Length, Pixels, Point, Rectangle, Size, Theme, Vector, alignment};
 
+use crate::rich_text::PILL_MARGIN;
 use crate::theme;
 use crate::ui::tokens;
-
-/// The space a pill carries on both sides of its label
-/// (`rich_text::PILL_MARGIN`): layout, not text, so it is never copied.
-const PILL_MARGIN: char = '\u{202F}';
 
 /// The largest char boundary of `text` that is at most `i`.
 pub fn floor_boundary(text: &str, i: usize) -> usize {

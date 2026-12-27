@@ -20,7 +20,7 @@ use crate::list_drop::{self, ListKey, Verdict};
 use crate::rail_drop;
 use crate::rail_reorder::{self, RailColumn, RailReorder, ReorderEvent};
 use crate::sections::{Header, Line};
-use crate::sidebar::{Op as SidebarOp, SidebarState};
+use crate::sidebar::Op as SidebarOp;
 use crate::state::{App, Message};
 use crate::view_store::ViewAnswer;
 
@@ -236,35 +236,41 @@ impl SpacesModel {
 }
 
 fn sub_space_index(spaces: &[SpaceView]) -> HashMap<RoomId, Vec<usize>> {
-    let level_1: Vec<usize> = spaces
-        .iter()
-        .enumerate()
-        .filter(|(_, space)| space.level == 1)
-        .map(|(at, _)| at)
-        .collect();
     let mut index = HashMap::new();
-    if level_1.is_empty() {
-        return index;
-    }
     for parent in spaces.iter().filter(|space| space.level == 0) {
         if index.contains_key(&parent.id) {
             continue;
         }
-        let held: HashSet<&RoomId> = parent.rooms.iter().collect();
-        let mut seen: HashSet<&RoomId> = HashSet::new();
-        let kids: Vec<usize> = level_1
-            .iter()
-            .copied()
-            .filter(|&at| {
-                let id = &spaces[at].id;
-                *id != parent.id && held.contains(id) && seen.insert(id)
-            })
-            .collect();
+        let kids = sub_spaces_at(parent, spaces);
         if !kids.is_empty() {
             index.insert(parent.id.clone(), kids);
         }
     }
     index
+}
+
+/// Where the sub-spaces of `parent` are in `spaces`. A level 1 space has none,
+/// whatever its list holds.
+fn sub_spaces_at(parent: &SpaceView, spaces: &[SpaceView]) -> Vec<usize> {
+    if parent.level != 0 {
+        return Vec::new();
+    }
+    let held: HashSet<&RoomId> = parent.rooms.iter().collect();
+    let mut seen: HashSet<&RoomId> = HashSet::new();
+    let is_sub =
+        |space: &&SpaceView| space.level == 1 && space.id != parent.id && held.contains(&space.id);
+    spaces
+        .iter()
+        .enumerate()
+        .filter(|(_, space)| is_sub(space))
+        .filter(|(_, space)| seen.insert(&space.id))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+pub(crate) fn sub_spaces_of<'a>(parent: &SpaceView, spaces: &'a [SpaceView]) -> Vec<&'a SpaceView> {
+    let at = sub_spaces_at(parent, spaces);
+    at.into_iter().map(|at| &spaces[at]).collect()
 }
 
 /// For the room list's drag. The rail's sweeten columns see their whole drag
@@ -511,11 +517,7 @@ impl App {
                 Task::none()
             }
             SpacesMessage::ListPress(key) => {
-                let draggable = self.sections_shown()
-                    && matches!(
-                        self.sidebar.state(),
-                        SidebarState::Loaded | SidebarState::Full
-                    );
+                let draggable = self.sections_shown() && self.sidebar.can_change();
                 // One pointer: a press here ends any press tracked on the rail.
                 self.cancel_rail_reorder();
                 self.list_drag.press(key, draggable);
@@ -681,7 +683,7 @@ impl App {
         self.list_drag.retain(|key| drawn.contains(key));
     }
 
-    fn known_spaces(&self) -> Vec<RoomId> {
+    pub(crate) fn known_spaces(&self) -> Vec<RoomId> {
         self.spaces.entries().iter().map(|s| s.id.clone()).collect()
     }
 
@@ -689,10 +691,7 @@ impl App {
         match event {
             ReorderEvent::Picked { index } => {
                 self.rail_press = None;
-                let customizable = matches!(
-                    self.sidebar.state(),
-                    SidebarState::Loaded | SidebarState::Full
-                );
+                let customizable = self.sidebar.can_change();
                 let items = self.spaces.rail_items(self.sidebar.layout());
                 let keys = rail_reorder::column_keys(&items, column)
                     .filter(|keys| customizable && index < keys.len());
@@ -865,17 +864,13 @@ impl App {
     pub(crate) fn on_spaces(&mut self, spaces: Vec<SpaceView>) -> Task<Message> {
         self.spaces.set(spaces);
         self.clear_stale_rail_keys();
-        let ids = self.avatars.take_unrequested(
-            self.spaces
-                .spaces()
-                .iter()
-                .filter_map(|space| space.avatar.clone()),
-        );
-        let fetch = if ids.is_empty() {
-            Task::none()
-        } else {
-            self.send(Command::FetchAvatars(ids))
-        };
+        let ids: Vec<_> = self
+            .spaces
+            .spaces()
+            .iter()
+            .filter_map(|space| space.avatar.clone())
+            .collect();
+        let fetch = self.fetch_avatars(ids);
         let reset = match &self.query.space {
             Some(id) if !self.spaces.contains(id) => self.select_space(None),
             _ => Task::none(),

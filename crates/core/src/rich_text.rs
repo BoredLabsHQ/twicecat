@@ -7,7 +7,7 @@
 
 use std::mem;
 
-use matrix_sdk::ruma::html::{Html, NodeData, NodeRef};
+use matrix_sdk::ruma::html::{ElementData, Html, NodeData, NodeRef};
 use matrix_sdk::ruma::matrix_uri::MatrixId;
 use matrix_sdk::ruma::{MatrixToUri, MatrixUri};
 use serde_json::Value;
@@ -385,7 +385,7 @@ fn local_name(node: &NodeRef) -> Option<&str> {
     }
 }
 
-fn attr(el: &matrix_sdk::ruma::html::ElementData, name: &str) -> Option<String> {
+fn attr(el: &ElementData, name: &str) -> Option<String> {
     el.attrs
         .borrow()
         .iter()
@@ -550,6 +550,16 @@ impl Builder {
         }
     }
 
+    /// As much of `s` as the budget leaves, marked with an ellipsis when cut.
+    fn take_text(&mut self, s: &str) -> String {
+        let (kept, cut) = self.budget(s);
+        let mut text = kept.to_owned();
+        if cut {
+            text.push('…');
+        }
+        text
+    }
+
     fn inline_room(&mut self) -> bool {
         if self.inlines_left == 0 {
             self.done = true;
@@ -609,11 +619,7 @@ impl Builder {
         if self.done {
             return;
         }
-        let (kept, cut) = self.budget(s);
-        let mut text = kept.to_owned();
-        if cut {
-            text.push('…');
-        }
+        let text = self.take_text(s);
         if text.is_empty() {
             return;
         }
@@ -633,11 +639,7 @@ impl Builder {
         if self.done {
             return;
         }
-        let (kept, cut) = self.budget(text);
-        let mut text = kept.to_owned();
-        if cut {
-            text.push('…');
-        }
+        let text = self.take_text(text);
         self.push_inline(Inline::Link { text, url, style });
     }
 
@@ -645,11 +647,7 @@ impl Builder {
         if self.done {
             return;
         }
-        let (kept, cut) = self.budget(label);
-        let mut label = kept.to_owned();
-        if cut {
-            label.push('…');
-        }
+        let label = self.take_text(label);
         self.push_inline(Inline::Mention { target, label });
     }
 
@@ -676,13 +674,7 @@ impl Builder {
         }
     }
 
-    fn element(
-        &mut self,
-        node: &NodeRef,
-        el: &matrix_sdk::ruma::html::ElementData,
-        style: TextStyle,
-        depth: usize,
-    ) {
+    fn element(&mut self, node: &NodeRef, el: &ElementData, style: TextStyle, depth: usize) {
         let name: &str = &el.name.local;
         if DROPPED.contains(&name) {
             return;
@@ -693,57 +685,11 @@ impl Builder {
             return;
         }
         let blocks_ok = self.spoiler == 0;
+        if let Some(style) = styled(name, style) {
+            self.walk_children(node, style, depth);
+            return;
+        }
         match name {
-            "b" | "strong" => {
-                self.walk_children(
-                    node,
-                    TextStyle {
-                        bold: true,
-                        ..style
-                    },
-                    depth,
-                );
-            }
-            "i" | "em" => {
-                self.walk_children(
-                    node,
-                    TextStyle {
-                        italic: true,
-                        ..style
-                    },
-                    depth,
-                );
-            }
-            "del" | "s" | "strike" => {
-                self.walk_children(
-                    node,
-                    TextStyle {
-                        strike: true,
-                        ..style
-                    },
-                    depth,
-                );
-            }
-            "u" => {
-                self.walk_children(
-                    node,
-                    TextStyle {
-                        underline: true,
-                        ..style
-                    },
-                    depth,
-                );
-            }
-            "code" => {
-                self.walk_children(
-                    node,
-                    TextStyle {
-                        code: true,
-                        ..style
-                    },
-                    depth,
-                );
-            }
             "a" => self.anchor(node, el, style, depth),
             "br" => self.push_inline(Inline::LineBreak),
             "img" => {
@@ -754,77 +700,18 @@ impl Builder {
             "span" if blocks_ok && attr(el, "data-mx-spoiler").is_some() => {
                 self.spoiler(node, style, depth);
             }
-            // As Element sends text colour: `data-mx-color`, or the older `font
-            // color`.
-            "span" | "font" => {
-                let color = attr(el, "data-mx-color")
-                    .or_else(|| (name == "font").then(|| attr(el, "color")).flatten())
-                    .and_then(|value| parse_hex_color(&value));
-                self.walk_children(
-                    node,
-                    TextStyle {
-                        color: color.or(style.color),
-                        ..style
-                    },
-                    depth,
-                );
-            }
-            "pre" if blocks_ok => {
-                self.flush(true);
-                let mut code = collect_text(node, true);
-                if code.ends_with('\n') {
-                    code.pop();
-                }
-                if !code.trim().is_empty() {
-                    let (kept, cut) = self.budget(&code);
-                    let mut text = kept.to_owned();
-                    if cut {
-                        text.push('…');
-                    }
-                    self.leaf(Block::Code { text });
-                }
-            }
+            "span" | "font" => self.colored(node, el, style, depth),
+            "pre" if blocks_ok => self.code_block(node),
             "hr" if blocks_ok => {
                 self.flush(true);
                 self.leaf(Block::Rule);
             }
-            "blockquote" if blocks_ok => {
-                self.flush(true);
-                self.enter();
-                self.walk_children(node, style, depth);
-                let inner = self.exit();
-                if !inner.is_empty() {
-                    self.top().blocks.push(Block::Quote(inner));
-                }
-            }
+            "blockquote" if blocks_ok => self.quote(node, style, depth),
             "ul" | "ol" if blocks_ok => self.list(node, el, style, depth),
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" if blocks_ok => {
-                self.flush(true);
-                self.walk_children(node, style, depth);
-                let mut inlines = mem::take(&mut self.top().inlines);
-                trim_inlines(&mut inlines);
-                if !inlines.is_empty() {
-                    let level = name.as_bytes()[1] - b'0';
-                    self.leaf(Block::Heading { level, inlines });
-                }
+                self.heading(name, node, style, depth)
             }
-            "tr" if blocks_ok => {
-                self.flush(true);
-                let mut first_cell = true;
-                for child in node.children() {
-                    if self.done {
-                        break;
-                    }
-                    if matches!(local_name(&child), Some("td" | "th")) {
-                        if !first_cell {
-                            self.text_keep("  ", style);
-                        }
-                        first_cell = false;
-                    }
-                    self.walk(&child, style, depth + 1);
-                }
-                self.flush(true);
-            }
+            "tr" if blocks_ok => self.table_row(node, style, depth),
             "p" | "div" | "li" | "table" | "thead" | "tbody" | "tfoot" if blocks_ok => {
                 self.flush(true);
                 self.walk_children(node, style, depth);
@@ -834,13 +721,77 @@ impl Builder {
         }
     }
 
-    fn anchor(
-        &mut self,
-        node: &NodeRef,
-        el: &matrix_sdk::ruma::html::ElementData,
-        style: TextStyle,
-        depth: usize,
-    ) {
+    /// As Element sends text colour: `data-mx-color`, or the older `font color`.
+    fn colored(&mut self, node: &NodeRef, el: &ElementData, style: TextStyle, depth: usize) {
+        let color = attr(el, "data-mx-color")
+            .or_else(|| {
+                (&*el.name.local == "font")
+                    .then(|| attr(el, "color"))
+                    .flatten()
+            })
+            .and_then(|value| parse_hex_color(&value));
+        self.walk_children(
+            node,
+            TextStyle {
+                color: color.or(style.color),
+                ..style
+            },
+            depth,
+        );
+    }
+
+    fn code_block(&mut self, node: &NodeRef) {
+        self.flush(true);
+        let mut code = collect_text(node, true);
+        if code.ends_with('\n') {
+            code.pop();
+        }
+        if !code.trim().is_empty() {
+            let text = self.take_text(&code);
+            self.leaf(Block::Code { text });
+        }
+    }
+
+    fn quote(&mut self, node: &NodeRef, style: TextStyle, depth: usize) {
+        self.flush(true);
+        self.enter();
+        self.walk_children(node, style, depth);
+        let inner = self.exit();
+        if !inner.is_empty() {
+            self.top().blocks.push(Block::Quote(inner));
+        }
+    }
+
+    fn heading(&mut self, name: &str, node: &NodeRef, style: TextStyle, depth: usize) {
+        self.flush(true);
+        self.walk_children(node, style, depth);
+        let mut inlines = mem::take(&mut self.top().inlines);
+        trim_inlines(&mut inlines);
+        if !inlines.is_empty() {
+            let level = name.as_bytes()[1] - b'0';
+            self.leaf(Block::Heading { level, inlines });
+        }
+    }
+
+    fn table_row(&mut self, node: &NodeRef, style: TextStyle, depth: usize) {
+        self.flush(true);
+        let mut first_cell = true;
+        for child in node.children() {
+            if self.done {
+                break;
+            }
+            if matches!(local_name(&child), Some("td" | "th")) {
+                if !first_cell {
+                    self.text_keep("  ", style);
+                }
+                first_cell = false;
+            }
+            self.walk(&child, style, depth + 1);
+        }
+        self.flush(true);
+    }
+
+    fn anchor(&mut self, node: &NodeRef, el: &ElementData, style: TextStyle, depth: usize) {
         if let Some(href) = attr(el, "href").filter(|h| h.len() <= MAX_LINK_URL_BYTES) {
             let label = || collapse_ws(&collect_text(node, false)).trim().to_owned();
             if let Some(target) = mention_target(&href) {
@@ -876,13 +827,7 @@ impl Builder {
         }
     }
 
-    fn list(
-        &mut self,
-        node: &NodeRef,
-        el: &matrix_sdk::ruma::html::ElementData,
-        style: TextStyle,
-        depth: usize,
-    ) {
+    fn list(&mut self, node: &NodeRef, el: &ElementData, style: TextStyle, depth: usize) {
         self.flush(true);
         let ordered = &*el.name.local == "ol";
         let start = if ordered {
@@ -926,6 +871,19 @@ impl Builder {
             });
         }
     }
+}
+
+/// `style` with what the tag `name` adds, for tags that only change the style.
+fn styled(name: &str, mut style: TextStyle) -> Option<TextStyle> {
+    match name {
+        "b" | "strong" => style.bold = true,
+        "i" | "em" => style.italic = true,
+        "del" | "s" | "strike" => style.strike = true,
+        "u" => style.underline = true,
+        "code" => style.code = true,
+        _ => return None,
+    }
+    Some(style)
 }
 
 #[cfg(test)]

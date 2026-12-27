@@ -105,6 +105,7 @@ impl Slider {
         }
     }
 
+    /// For the minus and plus buttons.
     pub fn step(self) -> f32 {
         match self {
             Self::InputGain => 1.0,
@@ -112,6 +113,19 @@ impl Slider {
             Self::CallSoundsVolume => 5.0,
             Self::MicCleaningLimit | Self::OthersCleaningLimit | Self::AutoGainMax => 5.0,
             Self::Threshold => 1.0,
+            Self::ReleaseDelay => 50.0,
+        }
+    }
+
+    /// For the slider itself, finer than [`Self::step`].
+    pub fn drag_step(self) -> f32 {
+        match self {
+            Self::InputGain => 0.5,
+            Self::MasterVolume | Self::CallSoundsVolume => 5.0,
+            Self::MicCleaningLimit
+            | Self::OthersCleaningLimit
+            | Self::AutoGainMax
+            | Self::Threshold => 1.0,
             Self::ReleaseDelay => 50.0,
         }
     }
@@ -1517,17 +1531,6 @@ impl App {
         }
     }
 }
-
-/// In dB.
-pub const INPUT_GAIN_RANGE: (f32, f32) = limits::INPUT_GAIN_DB;
-/// In dB.
-pub const CLEANING_LIMIT_RANGE: (f32, f32) = limits::DF_ATTENUATION_DB;
-/// The most boost, dB.
-pub const AUTO_GAIN_MAX_RANGE: (f32, f32) = limits::AUTO_GAIN_MAX_DB;
-/// In dBFS.
-pub const THRESHOLD_RANGE: (f32, f32) = limits::VAD_THRESHOLD_DB;
-/// In ms.
-pub const RELEASE_DELAY_RANGE: (f32, f32) = (0.0, limits::PTT_RELEASE_DELAY_MS as f32);
 
 #[cfg(test)]
 mod tests {

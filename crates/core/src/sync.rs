@@ -465,13 +465,7 @@ pub(crate) async fn supervise<C, S, K>(
     let mut states = states;
     let mut pending = Some(initial);
     let mut last: Option<SyncState> = None;
-    let mut attempt: u32 = 0;
-    let mut unstable_cycles: u32 = 0;
-    let mut running_since: Option<Instant> = None;
-    let mut last_was_running = false;
-    // The `Running` that our own `restart` produces is expected, not a repeat.
-    let mut own_restart = false;
-    let mut expect_idle = false;
+    let mut health = Health::default();
     loop {
         let state = match pending.take() {
             Some(state) => state,
@@ -490,67 +484,9 @@ pub(crate) async fn supervise<C, S, K>(
         if cancel.is_cancelled() {
             return;
         }
-        let now = control.now();
-        let mut action = Action::None;
-        let mut throttle_check = false;
-        let was_running = std::mem::replace(&mut last_was_running, false);
-        let next = match state {
-            State::Running => {
-                expect_idle = false;
-                last_was_running = true;
-                if std::mem::take(&mut own_restart) {
-                    // The window already started when `restart` returned.
-                } else if was_running {
-                    unstable_cycles = unstable_cycles.saturating_add(1);
-                    running_since = Some(now);
-                    throttle_check = true;
-                } else {
-                    running_since = Some(now);
-                }
-                map_state(&state)
-            }
-            State::Idle if expect_idle => {
-                // Our own `stop` below; the restart follows.
-                expect_idle = false;
-                last_was_running = was_running;
-                continue;
-            }
-            State::Idle => {
-                own_restart = false;
-                running_since = None;
-                map_state(&state)
-            }
-            State::Error(_) | State::Terminated => {
-                own_restart = false;
-                let was_stable = take_stable(&mut running_since, now);
-                if was_stable == Some(true) {
-                    attempt = 0;
-                    unstable_cycles = 0;
-                }
-                attempt = attempt.saturating_add(1);
-                action = Action::Restart;
-                SyncState::Reconnecting { attempt }
-            }
-            State::Offline => {
-                own_restart = false;
-                match take_stable(&mut running_since, now) {
-                    Some(true) => {
-                        attempt = 0;
-                        unstable_cycles = 0;
-                    }
-                    Some(false) | None => unstable_cycles = unstable_cycles.saturating_add(1),
-                }
-                throttle_check = true;
-                map_state(&state)
-            }
+        let Some((next, action)) = health.on_state(&state, control.now()) else {
+            continue;
         };
-        if throttle_check && unstable_cycles >= OFFLINE_CYCLE_LIMIT {
-            // One short of the limit, so that the next unstable cycle is
-            // throttled again, with a longer delay.
-            unstable_cycles = OFFLINE_CYCLE_LIMIT - 1;
-            attempt = attempt.saturating_add(1);
-            action = Action::StopAndRestart;
-        }
         if last.as_ref() != Some(&next) {
             last = Some(next.clone());
             if !sink.publish(next) {
@@ -558,35 +494,132 @@ pub(crate) async fn supervise<C, S, K>(
             }
         }
         if action == Action::StopAndRestart {
-            let reconnecting = SyncState::Reconnecting { attempt };
+            let reconnecting = SyncState::Reconnecting {
+                attempt: health.attempt,
+            };
             last = Some(reconnecting.clone());
             if !sink.publish(reconnecting) {
                 return;
             }
-            expect_idle = true;
+            health.expect_idle = true;
             control.stop().await;
         }
         if action != Action::None {
-            let delay = backoff_delay(attempt, control.jitter_unit());
-            warn!(
-                attempt,
-                delay_ms = delay.as_millis() as u64,
-                "sync failing; reconnecting"
-            );
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => return,
-                () = control.sleep(delay) => {}
-            }
-            if cancel.is_cancelled() {
+            if !back_off(control, health.attempt, cancel).await {
                 return;
             }
             control.restart().await;
-            info!(attempt, "sync restart requested");
-            // The service is `Running` now, whether or not the stream shows it.
-            own_restart = true;
-            running_since = Some(control.now());
+            info!(attempt = health.attempt, "sync restart requested");
+            health.restarted(control.now());
         }
+    }
+}
+
+/// Returns false on cancellation.
+async fn back_off<C: SyncControl>(control: &C, attempt: u32, cancel: &mut Cancel) -> bool {
+    let delay = backoff_delay(attempt, control.jitter_unit());
+    warn!(
+        attempt,
+        delay_ms = delay.as_millis() as u64,
+        "sync failing; reconnecting"
+    );
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => return false,
+        () = control.sleep(delay) => {}
+    }
+    !cancel.is_cancelled()
+}
+
+/// What [`supervise`] remembers of the states so far.
+#[derive(Default)]
+struct Health {
+    attempt: u32,
+    unstable_cycles: u32,
+    running_since: Option<Instant>,
+    last_was_running: bool,
+    /// The `Running` that our own `restart` produces is expected, not a repeat.
+    own_restart: bool,
+    /// Likewise the `Idle` that our own `stop` produces.
+    expect_idle: bool,
+}
+
+impl Health {
+    /// What to publish and to do about `state`; `None` for the `Idle` of our
+    /// own `stop`.
+    fn on_state(&mut self, state: &State, now: Instant) -> Option<(SyncState, Action)> {
+        let was_running = std::mem::replace(&mut self.last_was_running, false);
+        match state {
+            State::Running => {
+                self.expect_idle = false;
+                self.last_was_running = true;
+                if std::mem::take(&mut self.own_restart) {
+                    // The window already started when `restart` returned.
+                    return Some((map_state(state), Action::None));
+                }
+                self.running_since = Some(now);
+                if !was_running {
+                    return Some((map_state(state), Action::None));
+                }
+                self.unstable_cycles = self.unstable_cycles.saturating_add(1);
+                Some((map_state(state), self.throttle()))
+            }
+            State::Idle if self.expect_idle => {
+                self.expect_idle = false;
+                self.last_was_running = was_running;
+                None
+            }
+            State::Idle => {
+                self.own_restart = false;
+                self.running_since = None;
+                Some((map_state(state), Action::None))
+            }
+            State::Error(_) | State::Terminated => {
+                self.own_restart = false;
+                self.end_running(now);
+                self.attempt = self.attempt.saturating_add(1);
+                let attempt = self.attempt;
+                Some((SyncState::Reconnecting { attempt }, Action::Restart))
+            }
+            State::Offline => {
+                self.own_restart = false;
+                if !self.end_running(now) {
+                    self.unstable_cycles = self.unstable_cycles.saturating_add(1);
+                }
+                Some((map_state(state), self.throttle()))
+            }
+        }
+    }
+
+    /// Ends the current `Running` period. One that lasted [`STABLE_RESET`]
+    /// resets the counts and returns true.
+    fn end_running(&mut self, now: Instant) -> bool {
+        let stable = self
+            .running_since
+            .take()
+            .is_some_and(|since| now.saturating_duration_since(since) >= STABLE_RESET);
+        if stable {
+            self.attempt = 0;
+            self.unstable_cycles = 0;
+        }
+        stable
+    }
+
+    /// At the limit, leaves the count one short of it, so that the next unstable
+    /// cycle is throttled again, with a longer delay.
+    fn throttle(&mut self) -> Action {
+        if self.unstable_cycles < OFFLINE_CYCLE_LIMIT {
+            return Action::None;
+        }
+        self.unstable_cycles = OFFLINE_CYCLE_LIMIT - 1;
+        self.attempt = self.attempt.saturating_add(1);
+        Action::StopAndRestart
+    }
+
+    /// The service is `Running` now, whether or not the stream shows it.
+    fn restarted(&mut self, now: Instant) {
+        self.own_restart = true;
+        self.running_since = Some(now);
     }
 }
 
@@ -595,14 +628,6 @@ enum Action {
     None,
     Restart,
     StopAndRestart,
-}
-
-/// Ends the current `Running` period: whether it lasted [`STABLE_RESET`], or
-/// `None` when the service was not running.
-fn take_stable(running_since: &mut Option<Instant>, now: Instant) -> Option<bool> {
-    running_since
-        .take()
-        .map(|since| now.saturating_duration_since(since) >= STABLE_RESET)
 }
 
 #[cfg(test)]

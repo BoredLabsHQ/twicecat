@@ -15,6 +15,8 @@ use twicecat_core::api::{
 
 use crate::calls::CallModel;
 use crate::room_list::{Badge, Sorting, clamp_window, order, row_height, voice_badge};
+use crate::sidebar::insert_missing;
+use crate::spaces::sub_spaces_of;
 use crate::state::App;
 use crate::ui::tokens::Density;
 
@@ -228,19 +230,7 @@ fn build_placed<'a>(
     #[cfg(test)]
     BUILDS.with(|n| n.set(n.get() + 1));
     let own = &space.id;
-    // A level 1 space has no sub-spaces, whatever its list holds.
-    let held: HashSet<&RoomId> = space.rooms.iter().collect();
-    let mut seen_subs: HashSet<&RoomId> = HashSet::new();
-    let subs: Vec<&SpaceView> = if space.level == 0 {
-        spaces
-            .iter()
-            .filter(|s| {
-                s.level == 1 && s.id != *own && held.contains(&s.id) && seen_subs.insert(&s.id)
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let subs = sub_spaces_of(space, spaces);
     // The first sub-space that holds each room, in the core's order. A space's
     // own ID is not a room.
     let mut sub_of: HashMap<&RoomId, &RoomId> = HashMap::new();
@@ -267,31 +257,7 @@ fn build_placed<'a>(
         }
     }
 
-    // In their default order.
-    let mut buckets: Vec<Bucket<'a>> = Vec::new();
-    let mut slot: HashMap<SectionKey, usize> = HashMap::new();
-    let mut add = |key: SectionKey, name: &'a str, hide_empty: bool| {
-        if !slot.contains_key(&key) {
-            slot.insert(key.clone(), buckets.len());
-            buckets.push(Bucket {
-                key,
-                name,
-                hide_empty,
-                rooms: Vec::new(),
-            });
-        }
-    };
-    add(SectionKey::Starred, "Starred", true);
-    add(SectionKey::Favourites, "Favourites", true);
-    add(SectionKey::Channels, "Channels", true);
-    for sub in &subs {
-        add(SectionKey::SubSpace(sub.id.clone()), &sub.name, true);
-    }
-    for custom in layout.map_or(&[][..], |l| l.custom.as_slice()) {
-        add(SectionKey::Custom(custom.id), custom.name.as_str(), false);
-    }
-    add(SectionKey::Direct, "Direct messages", true);
-    add(SectionKey::LowPriority, "Low priority", true);
+    let mut buckets = new_buckets(&subs, layout);
 
     let mut placed: HashSet<&RoomId> = HashSet::new();
     for (n, room) in rooms.iter().enumerate() {
@@ -313,35 +279,80 @@ fn build_placed<'a>(
         } else {
             (SectionKey::Channels, n)
         };
-        if let Some(&i) = slot.get(&key) {
-            buckets[i].rooms.push((at, room));
+        if let Some(bucket) = buckets.iter_mut().find(|b| b.key == key) {
+            bucket.rooms.push((at, room));
         }
     }
     for bucket in &mut buckets {
-        if matches!(bucket.key, SectionKey::Starred | SectionKey::Custom(_)) {
-            bucket.rooms.sort_by_key(|(at, _)| *at);
-        } else if !sorting.is_default() {
-            // Low priority last is a rule of the flat list only.
-            let refs: Vec<&RoomSummary> = bucket.rooms.iter().map(|(_, room)| *room).collect();
-            let picked = order(&refs, sorting.by, sorting.unread_first, false);
-            bucket.rooms = picked.into_iter().map(|i| bucket.rooms[i]).collect();
-        }
-        if !matches!(bucket.key, SectionKey::Starred | SectionKey::Custom(_)) {
-            // Voice after text; stable, so each group keeps the order the sort
-            // gave it.
-            let (voice, text): (Vec<_>, Vec<_>) =
-                bucket.rooms.iter().partition(|(_, room)| voice_badge(room));
-            bucket.rooms = text.into_iter().chain(voice).copied().collect();
-        }
+        sort_bucket(bucket, sorting);
     }
 
+    draw(&buckets, layout, calls, selected)
+}
+
+/// In their default order.
+fn new_buckets<'a>(subs: &[&'a SpaceView], layout: Option<&'a SpaceLayout>) -> Vec<Bucket<'a>> {
+    let mut buckets: Vec<Bucket<'a>> = Vec::new();
+    let mut add = |key: SectionKey, name: &'a str, hide_empty: bool| {
+        if !buckets.iter().any(|b| b.key == key) {
+            buckets.push(Bucket {
+                key,
+                name,
+                hide_empty,
+                rooms: Vec::new(),
+            });
+        }
+    };
+    add(SectionKey::Starred, "Starred", true);
+    add(SectionKey::Favourites, "Favourites", true);
+    add(SectionKey::Channels, "Channels", true);
+    for sub in subs {
+        add(SectionKey::SubSpace(sub.id.clone()), &sub.name, true);
+    }
+    for custom in layout.map_or(&[][..], |l| l.custom.as_slice()) {
+        add(SectionKey::Custom(custom.id), custom.name.as_str(), false);
+    }
+    add(SectionKey::Direct, "Direct messages", true);
+    add(SectionKey::LowPriority, "Low priority", true);
+    buckets
+}
+
+/// The user's order in the sections that have one, else `sorting`.
+fn sort_bucket(bucket: &mut Bucket<'_>, sorting: Sorting) {
+    if matches!(bucket.key, SectionKey::Starred | SectionKey::Custom(_)) {
+        bucket.rooms.sort_by_key(|(at, _)| *at);
+    } else if !sorting.is_default() {
+        // Low priority last is a rule of the flat list only.
+        let refs: Vec<&RoomSummary> = bucket.rooms.iter().map(|(_, room)| *room).collect();
+        let picked = order(&refs, sorting.by, sorting.unread_first, false);
+        bucket.rooms = picked.into_iter().map(|i| bucket.rooms[i]).collect();
+    }
+    if !matches!(bucket.key, SectionKey::Starred | SectionKey::Custom(_)) {
+        // Voice after text; stable, so each group keeps the order the sort
+        // gave it.
+        let (voice, text): (Vec<_>, Vec<_>) =
+            bucket.rooms.iter().partition(|(_, room)| voice_badge(room));
+        bucket.rooms = text.into_iter().chain(voice).copied().collect();
+    }
+}
+
+/// A collapsed section shows its badge, and the rooms that are open or in the
+/// call.
+fn draw<'a>(
+    buckets: &[Bucket<'a>],
+    layout: Option<&SpaceLayout>,
+    calls: Option<&'a CallModel>,
+    selected: Option<&RoomId>,
+) -> Vec<Line<'a>> {
     let collapsed: &[SectionKey] = layout.map_or(&[], |l| l.collapsed.as_slice());
     let call_room = calls
         .and_then(|calls| calls.call.as_ref())
         .map(|call| &call.room_id);
     let mut lines = Vec::new();
-    for key in section_order(&buckets, layout) {
-        let bucket = &buckets[slot[&key]];
+    for key in section_order(buckets, layout) {
+        let Some(bucket) = buckets.iter().find(|b| b.key == key) else {
+            continue;
+        };
         let is_collapsed = collapsed.contains(&key);
         let badge = if is_collapsed {
             let all: Vec<&RoomSummary> = bucket.rooms.iter().map(|(_, r)| *r).collect();
@@ -410,27 +421,18 @@ fn push_people<'a>(lines: &mut Vec<Line<'a>>, room: &'a RoomSummary, calls: &'a 
 /// after the one that precedes it by default. Unknown stored keys are skipped
 /// here and kept in the file.
 fn section_order(buckets: &[Bucket<'_>], layout: Option<&SpaceLayout>) -> Vec<SectionKey> {
-    let defaults: Vec<&SectionKey> = buckets
+    let defaults: Vec<SectionKey> = buckets
         .iter()
         .filter(|b| !(b.hide_empty && b.rooms.is_empty()))
-        .map(|b| &b.key)
+        .map(|b| b.key.clone())
         .collect();
     let mut order: Vec<SectionKey> = Vec::new();
     for key in layout.map_or(&[][..], |l| l.order.as_slice()) {
-        if defaults.contains(&key) && !order.contains(key) {
+        if defaults.contains(key) && !order.contains(key) {
             order.push(key.clone());
         }
     }
-    for (i, key) in defaults.iter().enumerate() {
-        if order.contains(key) {
-            continue;
-        }
-        let after = defaults[..i]
-            .iter()
-            .rev()
-            .find_map(|earlier| order.iter().position(|k| k == *earlier));
-        order.insert(after.map_or(0, |p| p + 1), (*key).clone());
-    }
+    insert_missing(&mut order, &defaults);
     order
 }
 
@@ -446,15 +448,7 @@ pub fn section_badge(rooms: &[&RoomSummary]) -> Badge {
         highlights = highlights.saturating_add(room.highlights);
         unread |= room.unread_messages > 0 || room.marked_unread;
     }
-    if highlights > 0 {
-        Badge::Highlight(highlights)
-    } else if notifications > 0 {
-        Badge::Count(notifications)
-    } else if unread {
-        Badge::Dot
-    } else {
-        Badge::None
-    }
+    Badge::from_counts(highlights, notifications, unread)
 }
 
 pub fn drawn_sections(lines: &[Line<'_>]) -> Vec<SectionKey> {
@@ -568,11 +562,6 @@ pub fn line_spacers(offsets: &[f32], range: &Range<usize>) -> (f32, f32) {
     let top = offsets.get(range.start).copied().unwrap_or(0.0);
     let end = offsets.get(range.end).copied().unwrap_or(total);
     (top, (total - end).max(0.0))
-}
-
-/// Sections load every page: every room of the space is needed to place them.
-pub fn must_load_all(len: usize, total: Option<u32>) -> bool {
-    total.is_some_and(|total| usize::try_from(total).unwrap_or(usize::MAX) > len)
 }
 
 impl App {
@@ -2378,11 +2367,11 @@ mod tests {
 
     #[test]
     fn the_load_all_rule() {
-        assert!(!must_load_all(10, None));
-        assert!(!must_load_all(10, Some(10)));
-        assert!(!must_load_all(10, Some(3)));
-        assert!(must_load_all(10, Some(11)));
-        assert!(must_load_all(0, Some(1)));
+        assert!(!crate::room_list::more_on_server(10, None));
+        assert!(!crate::room_list::more_on_server(10, Some(10)));
+        assert!(!crate::room_list::more_on_server(10, Some(3)));
+        assert!(crate::room_list::more_on_server(10, Some(11)));
+        assert!(crate::room_list::more_on_server(0, Some(1)));
     }
 
     #[test]

@@ -601,17 +601,14 @@ impl SecurityTasks {
 
     /// Afterwards nothing holds the client.
     pub(crate) async fn stop(&mut self) {
-        if let Some(forwarder) = self.forwarder.take() {
-            forwarder.abort();
-            let _ = forwarder.await;
-        }
-        if let Some(watch) = self.trust_watch.take() {
-            watch.abort();
-            let _ = watch.await;
-        }
-        if let Some(watch) = self.devices_watch.take() {
-            watch.abort();
-            let _ = watch.await;
+        let watchers = [
+            self.forwarder.take(),
+            self.trust_watch.take(),
+            self.devices_watch.take(),
+        ];
+        for task in watchers.into_iter().flatten() {
+            task.abort();
+            let _ = task.await;
         }
         self.verification.stop().await;
         self.tasks.shutdown().await;
@@ -957,11 +954,32 @@ async fn query_own_identity(client: &Client) {
     }
 }
 
+/// Why a call that may need the password failed.
 #[derive(Debug)]
-enum AttemptError {
+enum UiaError {
     /// The homeserver wants user-interactive authentication.
     Uia(Box<UiaaInfo>),
     Failed(CoreError),
+}
+
+impl UiaError {
+    /// From the SDK error's `as_uiaa_response`. Otherwise it says only `failed`:
+    /// the SDK's text can quote the request.
+    fn of(uia: Option<&UiaaInfo>, failed: &str) -> Self {
+        match uia {
+            Some(info) => Self::Uia(Box::new(info.clone())),
+            None => Self::Failed(CoreError::Internal(failed.into())),
+        }
+    }
+
+    /// The answer to the retry with a password.
+    fn into_stop(self, failed: &str) -> Stop {
+        Stop::Failed(match self {
+            Self::Uia(info) if auth_rejected(Some(&info)) => CoreError::ReauthFailed,
+            Self::Uia(_) => CoreError::Internal(failed.into()),
+            Self::Failed(error) => error,
+        })
+    }
 }
 
 /// The calls a bootstrap makes, so that the sequence can be tested.
@@ -972,22 +990,15 @@ trait BootstrapApi {
     /// Fetches the own identity into the local store (best effort).
     async fn sync_identity(&self);
     /// Creates the identity unless the store has one, and uploads it.
-    async fn first_attempt(&self) -> Result<(), AttemptError>;
+    async fn first_attempt(&self) -> Result<(), UiaError>;
     /// Uploads the identity of the store, which keeps the keys a failed first
     /// attempt made.
-    async fn upload(&self, auth: Option<AuthData>) -> Result<(), AttemptError>;
+    async fn upload(&self, auth: Option<AuthData>) -> Result<(), UiaError>;
 }
 
 struct ClientBootstrap<'a> {
     client: &'a Client,
     me: &'a UserId,
-}
-
-fn attempt_error(error: &matrix_sdk::Error) -> AttemptError {
-    match error.as_uiaa_response() {
-        Some(info) => AttemptError::Uia(Box::new(info.clone())),
-        None => AttemptError::Failed(CoreError::Internal(BOOTSTRAP_FAILED.into())),
-    }
 }
 
 impl BootstrapApi for ClientBootstrap<'_> {
@@ -1013,20 +1024,20 @@ impl BootstrapApi for ClientBootstrap<'_> {
             .await;
     }
 
-    async fn first_attempt(&self) -> Result<(), AttemptError> {
+    async fn first_attempt(&self) -> Result<(), UiaError> {
         self.client
             .encryption()
             .bootstrap_cross_signing_if_needed(None)
             .await
-            .map_err(|e| attempt_error(&e))
+            .map_err(|e| UiaError::of(e.as_uiaa_response(), BOOTSTRAP_FAILED))
     }
 
-    async fn upload(&self, auth: Option<AuthData>) -> Result<(), AttemptError> {
+    async fn upload(&self, auth: Option<AuthData>) -> Result<(), UiaError> {
         self.client
             .encryption()
             .bootstrap_cross_signing(auth)
             .await
-            .map_err(|e| attempt_error(&e))
+            .map_err(|e| UiaError::of(e.as_uiaa_response(), BOOTSTRAP_FAILED))
     }
 }
 
@@ -1085,8 +1096,8 @@ async fn bootstrap_flow<A: BootstrapApi>(
     };
     let info = match first {
         Ok(()) => return Ok(()),
-        Err(AttemptError::Failed(error)) => return Err(error.into()),
-        Err(AttemptError::Uia(info)) => info,
+        Err(UiaError::Failed(error)) => return Err(error.into()),
+        Err(UiaError::Uia(info)) => info,
     };
     match uia_step(&info, me, password) {
         ResetStep::NeedPassword => Err(Stop::Reauth(ReauthAction::BootstrapCrossSigning)),
@@ -1094,13 +1105,9 @@ async fn bootstrap_flow<A: BootstrapApi>(
             // Asked again: the retry must not replace an identity without the
             // reset's intent.
             bootstrap_retry_allowed(api.server_has_identity().await)?;
-            api.upload(Some(auth)).await.map_err(|error| match error {
-                AttemptError::Uia(info) if auth_rejected(Some(&info)) => {
-                    Stop::Failed(CoreError::ReauthFailed)
-                }
-                AttemptError::Uia(_) => Stop::Failed(CoreError::Internal(BOOTSTRAP_FAILED.into())),
-                AttemptError::Failed(error) => Stop::Failed(error),
-            })
+            api.upload(Some(auth))
+                .await
+                .map_err(|error| error.into_stop(BOOTSTRAP_FAILED))
         }
         ResetStep::Done | ResetStep::Approve(..) | ResetStep::Unsupported => {
             Err(CoreError::Internal(BOOTSTRAP_FAILED.into()).into())
@@ -1182,16 +1189,12 @@ fn bootstrap_retry_allowed(identity_exists: Option<bool>) -> Result<(), CoreErro
 /// keys first: a query answered with the old identity between making the new
 /// keys and uploading them makes the SDK drop the new private keys, and asking
 /// first leaves nothing pending.
-///
-/// The OAuth approval polls until the user approves, two minutes are up or the
-/// reset is cancelled.
 async fn reset_task(
     client: &Client,
     op: &Arc<IdentityOp>,
     password: Option<&Password>,
     events: &mpsc::Sender<CoreEvent>,
 ) -> Result<(), Stop> {
-    const FAILED: &str = "the identity could not be reset";
     let me = client.user_id().ok_or(CoreError::NotLoggedIn)?;
     let oauth = matches!(client.auth_api(), Some(AuthApi::OAuth(_)));
     if reset_needs_password_first(oauth, password) {
@@ -1204,7 +1207,7 @@ async fn reset_task(
         .recovery()
         .reset_identity()
         .await
-        .map_err(|e| Stop::Failed(map_recovery_error(&e, FAILED)))?;
+        .map_err(|e| Stop::Failed(map_recovery_error(&e, RESET_FAILED)))?;
     let step = reset_outcome(
         handle
             .as_ref()
@@ -1218,48 +1221,70 @@ async fn reset_task(
         (ResetStep::Retry(auth), Some(handle)) => handle
             .reset(auth)
             .await
-            .map_err(|e| Stop::Failed(map_recovery_error(&e, FAILED))),
+            .map_err(|e| Stop::Failed(map_recovery_error(&e, RESET_FAILED))),
         (ResetStep::Approve(url, poll_auth), Some(handle)) => {
-            let url = approval_url(&url)?;
-            let handle = Arc::new(handle);
-            *op.waiting.lock().await = Some(handle.clone());
-            // A cancel that arrived before the handle was stored.
-            if op.cancelled.load(Ordering::Acquire) {
-                handle.cancel().await;
-                *op.waiting.lock().await = None;
-                return Err(CoreError::Cancelled.into());
-            }
-            let _ = events.send(CoreEvent::OpenAccountManagement(url)).await;
-            let result = handle.reset(poll_auth).await;
-            *op.waiting.lock().await = None;
-            let cancelled = op.cancelled.load(Ordering::Acquire);
-            let uploaded = if result.is_ok() && cancelled {
-                // A public identity alone can be the old one put back by a
-                // query, and after a real cancel the old one is complete on
-                // both sides.
-                let complete = client
-                    .encryption()
-                    .cross_signing_status()
-                    .await
-                    .is_some_and(|status| status.is_complete());
-                reset_uploaded(
-                    complete,
-                    server_master_key(client, me).await,
-                    local_master_key(client, me).await,
-                    before.as_deref(),
-                )
-            } else {
-                None
-            };
-            match reset_end(result.is_ok(), cancelled, uploaded) {
-                ResetEnd::Success => Ok(()),
-                ResetEnd::Cancelled => Err(CoreError::Cancelled.into()),
-                ResetEnd::Failed => {
-                    result.map_err(|e| Stop::Failed(map_recovery_error(&e, FAILED)))
-                }
-            }
+            approve_in_browser(
+                client,
+                op,
+                handle,
+                (url, poll_auth),
+                before.as_deref(),
+                events,
+            )
+            .await
         }
-        (ResetStep::Unsupported, _) => Err(CoreError::Internal(FAILED.into()).into()),
+        (ResetStep::Unsupported, _) => Err(CoreError::Internal(RESET_FAILED.into()).into()),
+    }
+}
+
+const RESET_FAILED: &str = "the identity could not be reset";
+
+/// Opens the account page and polls until the user approves, two minutes are up
+/// or the reset is cancelled. `before` is the master key before the reset.
+async fn approve_in_browser(
+    client: &Client,
+    op: &Arc<IdentityOp>,
+    handle: IdentityResetHandle,
+    (url, poll_auth): (url::Url, AuthData),
+    before: Option<&str>,
+    events: &mpsc::Sender<CoreEvent>,
+) -> Result<(), Stop> {
+    let me = client.user_id().ok_or(CoreError::NotLoggedIn)?;
+    let url = approval_url(&url)?;
+    let handle = Arc::new(handle);
+    *op.waiting.lock().await = Some(handle.clone());
+    // A cancel that arrived before the handle was stored.
+    if op.cancelled.load(Ordering::Acquire) {
+        handle.cancel().await;
+        *op.waiting.lock().await = None;
+        return Err(CoreError::Cancelled.into());
+    }
+    let _ = events.send(CoreEvent::OpenAccountManagement(url)).await;
+    let result = handle.reset(poll_auth).await;
+    *op.waiting.lock().await = None;
+    let cancelled = op.cancelled.load(Ordering::Acquire);
+    let uploaded = if result.is_ok() && cancelled {
+        // A public identity alone can be the old one put back by a
+        // query, and after a real cancel the old one is complete on
+        // both sides.
+        let complete = client
+            .encryption()
+            .cross_signing_status()
+            .await
+            .is_some_and(|status| status.is_complete());
+        reset_uploaded(
+            complete,
+            server_master_key(client, me).await,
+            local_master_key(client, me).await,
+            before,
+        )
+    } else {
+        None
+    };
+    match reset_end(result.is_ok(), cancelled, uploaded) {
+        ResetEnd::Success => Ok(()),
+        ResetEnd::Cancelled => Err(CoreError::Cancelled.into()),
+        ResetEnd::Failed => result.map_err(|e| Stop::Failed(map_recovery_error(&e, RESET_FAILED))),
     }
 }
 
@@ -1426,16 +1451,9 @@ pub(crate) fn dm_peer_of(room: &matrix_sdk::Room, own: Option<&UserId>) -> Optio
 const SIGN_OUT_FAILED: &str = "the devices could not be signed out";
 const MANAGE_ON_ACCOUNT_PAGE: &str = "manage your devices on your account page";
 
-#[derive(Debug)]
-enum DeleteError {
-    /// The homeserver wants user-interactive authentication.
-    Uia(Box<UiaaInfo>),
-    Failed(CoreError),
-}
-
 /// The call a sign-out makes, so that the sequence can be tested.
 trait DeleteApi {
-    async fn delete(&self, auth: Option<AuthData>) -> Result<(), DeleteError>;
+    async fn delete(&self, auth: Option<AuthData>) -> Result<(), UiaError>;
 }
 
 struct ClientDelete<'a> {
@@ -1444,14 +1462,10 @@ struct ClientDelete<'a> {
 }
 
 impl DeleteApi for ClientDelete<'_> {
-    async fn delete(&self, auth: Option<AuthData>) -> Result<(), DeleteError> {
+    async fn delete(&self, auth: Option<AuthData>) -> Result<(), UiaError> {
         match self.client.delete_devices(self.devices, auth).await {
             Ok(_) => Ok(()),
-            Err(error) => Err(match error.as_uiaa_response() {
-                Some(info) => DeleteError::Uia(Box::new(info.clone())),
-                // The SDK's text can quote the request.
-                None => DeleteError::Failed(CoreError::Internal(SIGN_OUT_FAILED.into())),
-            }),
+            Err(error) => Err(UiaError::of(error.as_uiaa_response(), SIGN_OUT_FAILED)),
         }
     }
 }
@@ -1465,18 +1479,15 @@ async fn delete_flow<A: DeleteApi>(
 ) -> Result<(), Stop> {
     let info = match api.delete(None).await {
         Ok(()) => return Ok(()),
-        Err(DeleteError::Failed(error)) => return Err(error.into()),
-        Err(DeleteError::Uia(info)) => info,
+        Err(UiaError::Failed(error)) => return Err(error.into()),
+        Err(UiaError::Uia(info)) => info,
     };
     match uia_step(&info, me, password) {
         ResetStep::NeedPassword => Err(Stop::Reauth(ReauthAction::DeleteDevices)),
-        ResetStep::Retry(auth) => api.delete(Some(auth)).await.map_err(|error| match error {
-            DeleteError::Uia(info) if auth_rejected(Some(&info)) => {
-                Stop::Failed(CoreError::ReauthFailed)
-            }
-            DeleteError::Uia(_) => Stop::Failed(CoreError::Internal(SIGN_OUT_FAILED.into())),
-            DeleteError::Failed(error) => Stop::Failed(error),
-        }),
+        ResetStep::Retry(auth) => api
+            .delete(Some(auth))
+            .await
+            .map_err(|error| error.into_stop(SIGN_OUT_FAILED)),
         ResetStep::Done | ResetStep::Approve(..) | ResetStep::Unsupported => {
             Err(CoreError::Internal(SIGN_OUT_FAILED.into()).into())
         }
@@ -2407,8 +2418,8 @@ mod tests {
             self.calls.lock().unwrap().push(call.to_owned());
         }
 
-        fn uia() -> AttemptError {
-            AttemptError::Uia(Box::new(UiaaInfo::new(vec![AuthFlow::new(vec![
+        fn uia() -> UiaError {
+            UiaError::Uia(Box::new(UiaaInfo::new(vec![AuthFlow::new(vec![
                 AuthType::Password,
             ])])))
         }
@@ -2428,7 +2439,7 @@ mod tests {
             self.log("sync");
         }
 
-        async fn first_attempt(&self) -> Result<(), AttemptError> {
+        async fn first_attempt(&self) -> Result<(), UiaError> {
             self.log("first");
             // Like the SDK: the identity is saved locally before the upload.
             let had = self.local.swap(true, Ordering::AcqRel);
@@ -2442,7 +2453,7 @@ mod tests {
             Ok(())
         }
 
-        async fn upload(&self, auth: Option<AuthData>) -> Result<(), AttemptError> {
+        async fn upload(&self, auth: Option<AuthData>) -> Result<(), UiaError> {
             self.log(if auth.is_some() {
                 "upload+auth"
             } else {
@@ -2526,10 +2537,10 @@ mod tests {
             async fn sync_identity(&self) {
                 self.0.sync_identity().await;
             }
-            async fn first_attempt(&self) -> Result<(), AttemptError> {
+            async fn first_attempt(&self) -> Result<(), UiaError> {
                 self.0.first_attempt().await
             }
-            async fn upload(&self, auth: Option<AuthData>) -> Result<(), AttemptError> {
+            async fn upload(&self, auth: Option<AuthData>) -> Result<(), UiaError> {
                 self.0.upload(auth).await
             }
         }
@@ -2736,12 +2747,12 @@ mod device_tests {
     }
 
     impl DeleteApi for FakeDelete {
-        async fn delete(&self, auth: Option<AuthData>) -> Result<(), DeleteError> {
+        async fn delete(&self, auth: Option<AuthData>) -> Result<(), UiaError> {
             self.seen.lock().unwrap().push(auth.clone());
             match auth {
-                None if self.demands_uia => Err(DeleteError::Uia(self.info(false))),
+                None if self.demands_uia => Err(UiaError::Uia(self.info(false))),
                 None => Ok(()),
-                Some(_) if self.refuses => Err(DeleteError::Uia(self.info(true))),
+                Some(_) if self.refuses => Err(UiaError::Uia(self.info(true))),
                 Some(_) => Ok(()),
             }
         }

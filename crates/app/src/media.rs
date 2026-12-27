@@ -543,7 +543,7 @@ pub fn card_name(filename: &str) -> String {
 /// A sanitised file name for a dialog, cut in the middle so that its extension is
 /// always shown.
 pub fn file_title(filename: &str) -> String {
-    crate::verification::elide_middle(filename, MAX_NAME_CHARS)
+    crate::text_safety::elide_middle(filename, MAX_NAME_CHARS)
 }
 
 pub fn kind_label(kind: MediaKind) -> &'static str {

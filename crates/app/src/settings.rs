@@ -2,6 +2,7 @@
 //! device's `settings.json`, apply at once and are written off the UI thread. Display names and
 //! keywords are user content and never reach `Debug` or a log.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -57,14 +58,23 @@ pub enum SettingsError {
 }
 
 impl SettingsError {
-    pub fn text(self) -> &'static str {
-        match self {
+    pub fn text(self) -> Cow<'static, str> {
+        let fixed = match self {
+            Self::NameTooLong => {
+                return format!("A display name has at most {MAX_NAME_CHARS} characters.").into();
+            }
+            Self::KeywordTooLong => {
+                return format!("A keyword has at most {MAX_KEYWORD_CHARS} characters.").into();
+            }
+            Self::TooManyKeywords => {
+                return format!(
+                    "You have the most keywords the account can hold ({MAX_KEYWORDS})."
+                )
+                .into();
+            }
             Self::NameEmpty => "Enter a display name.",
-            Self::NameTooLong => "A display name has at most 255 characters.",
             Self::NameUnsafe => "A display name cannot contain control characters.",
-            Self::KeywordTooLong => "A keyword has at most 64 characters.",
             Self::KeywordUnsafe => "A keyword cannot contain control characters.",
-            Self::TooManyKeywords => "You have the most keywords the account can hold (50).",
             Self::Picture(refusal) => refusal.text(),
             Self::ProfileFailed => "Your profile could not be changed.",
             Self::NotificationFailed => "The notification setting could not be changed.",
@@ -73,7 +83,8 @@ impl SettingsError {
             Self::SidebarResetFailed => {
                 "The saved sidebar layout could not be removed from this device."
             }
-        }
+        };
+        Cow::Borrowed(fixed)
     }
 }
 
@@ -649,10 +660,7 @@ impl App {
 
     /// The layout is loaded; a newer or foreign file is never touched.
     pub fn sidebar_reset_allowed(&self) -> bool {
-        matches!(
-            self.sidebar.state(),
-            crate::sidebar::SidebarState::Loaded | crate::sidebar::SidebarState::Full
-        )
+        self.sidebar.can_change()
     }
 
     pub fn settings_open(&self) -> bool {

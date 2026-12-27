@@ -6,7 +6,7 @@ use std::fmt;
 
 use twicecat_core::api::{RoomId, RoomTagView, SectionKey, SidebarLayout};
 
-use crate::drag::{Target, Zone};
+use crate::drag::{Target, Zone, step_toward};
 use crate::sections::{Line, drawn_sections, spot_of};
 use crate::sidebar::{self, Dir, Op};
 use crate::sidebar_menu::{Entry, tag_change};
@@ -314,18 +314,6 @@ fn header_over_header(
         ops.push(op);
     }
     verdict_of(ops)
-}
-
-/// The step that brings item `i` right before or after item `t`, or `None` when
-/// it is there.
-fn step_toward(i: usize, t: usize, zone: Zone) -> Option<Dir> {
-    match zone {
-        Zone::Before if i + 1 == t => None,
-        Zone::After if i == t + 1 => None,
-        Zone::Into => None,
-        Zone::Before | Zone::After if i < t => Some(Dir::Down),
-        Zone::Before | Zone::After => Some(Dir::Up),
-    }
 }
 
 fn verdict_of(ops: Vec<Op>) -> Verdict {

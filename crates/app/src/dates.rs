@@ -5,6 +5,10 @@ use chrono::{DateTime, Datelike, TimeZone, Utc};
 /// For a timestamp outside the range chrono can represent.
 pub const UNKNOWN_DATE: &str = "Unknown date";
 
+pub fn now_ms() -> u64 {
+    u64::try_from(Utc::now().timestamp_millis()).unwrap_or(0)
+}
+
 fn at<Tz: TimeZone>(ms: u64, tz: &Tz) -> Option<DateTime<Tz>> {
     let ms = i64::try_from(ms).ok()?;
     Some(DateTime::<Utc>::from_timestamp_millis(ms)?.with_timezone(tz))
