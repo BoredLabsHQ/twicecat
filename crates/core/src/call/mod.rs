@@ -46,7 +46,7 @@ pub(crate) use self::cleaning::announcement;
 pub(crate) use self::cue::{CueHandle, queue as queue_cue};
 use self::e2ee::KeyPlanner;
 pub(crate) use self::e2ee::SECRET_LOG_TARGETS;
-pub(crate) use self::encoder::{Available as VideoEncodersAvailable, Sending, tuned};
+pub(crate) use self::encoder::{Available as VideoEncodersAvailable, Planned, Sending, tuned};
 use self::media::{ConnectionShared, Publish, SfuConnection, SharedFlags};
 pub(crate) use self::media::{MediaNotice, VideoSource};
 use self::membership::MEMBERSHIP_EXPIRES;
@@ -58,9 +58,8 @@ use self::participants::{Ours, watch_participants};
 use self::sfus::{Expected, Remotes, SfuManager, manage_sfus};
 use self::video::Videos;
 use crate::api::{
-    AudioSettings, CallIntent, CallSounds, CoreError, CoreEvent, EncoderBackend, LocalVideo,
-    RemoteCleaning, RoomId, SoundSource, UserId, VideoKind, VideoQuality, VideoTrackId,
-    VoiceCleaning,
+    AudioSettings, CallIntent, CallSounds, CoreError, CoreEvent, LocalVideo, RemoteCleaning,
+    RoomId, SoundSource, UserId, VideoKind, VideoTrackId, VoiceCleaning,
 };
 
 pub(crate) fn now_ms() -> u64 {
@@ -551,12 +550,11 @@ impl CallSession {
     pub(crate) async fn start_video(
         &mut self,
         kind: VideoKind,
-        quality: VideoQuality,
-        sending: &Sending,
+        planned: &Planned,
         source: VideoSource,
     ) -> Result<VideoTrackId, CoreError> {
         match self.own.as_mut() {
-            Some(own) => own.start_video(kind, quality, sending, source).await,
+            Some(own) => own.start_video(kind, planned, source).await,
             None => {
                 if let VideoSource::Captured(c) = source {
                     c.capture.stop().await;
@@ -566,16 +564,14 @@ impl CallSession {
         }
     }
 
-    /// Sends our track of `kind` again from the same source: the encoder in use
-    /// was lost.
+    /// Sends our track of `kind` again from the same source.
     pub(crate) async fn resend_video(
         &mut self,
         kind: VideoKind,
-        quality: VideoQuality,
-        sending: &Sending,
+        planned: &Planned,
     ) -> Result<VideoTrackId, CoreError> {
         match self.own.as_mut() {
-            Some(own) => own.resend_video(kind, quality, sending).await,
+            Some(own) => own.resend_video(kind, planned).await,
             None => Err(CoreError::NotInCall),
         }
     }
@@ -592,8 +588,8 @@ impl CallSession {
         }
     }
 
-    pub(crate) fn video_sending(&self, kind: VideoKind) -> Option<(VideoQuality, EncoderBackend)> {
-        self.own.as_ref().and_then(|own| own.video_sending(kind))
+    pub(crate) fn video_planned(&self, kind: VideoKind) -> Option<&Planned> {
+        self.own.as_ref().and_then(|own| own.video_planned(kind))
     }
 
     pub(crate) async fn stop_video(&mut self, kind: VideoKind) {

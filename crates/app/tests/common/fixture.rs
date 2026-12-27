@@ -3822,7 +3822,7 @@ fn emojis() -> Box<[SasEmoji; 7]> {
         one("\u{1F434}", "Horse"),
         one("\u{1F984}", "Unicorn"),
         one("\u{1F437}", "Pig"),
-        one("\u{1F418}", "Elephant"),
+        one("\u{1F3A7}", "Headphones"),
     ])
 }
 

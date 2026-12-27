@@ -37,14 +37,14 @@ use twicecat_audio::{FRAME_LEN, Outgoing, SAMPLE_RATE, SILENCE, SourceId};
 
 use super::capture::{Capture, CaptureSerial, Captured, PusherSlot};
 use super::cleaning::{ANNOUNCE_KEY, Claim, Cleaning};
-use super::encoder::{self, Sending};
+use super::encoder::{self, Planned, Sending};
 use super::jwt::SfuAccess;
 use super::media_thread;
 use super::video::{FramePusher, LocalSend, PatternSender, Videos};
 use super::{UserVolumes, user_volume};
 use crate::api::{
-    CleaningStatus, CoreError, DegradationChoice, EncoderBackend, SoundSource, UserId, VideoCodec,
-    VideoFeed, VideoFeedSender, VideoKind, VideoQuality, VideoTrackId,
+    CleaningStatus, CoreError, DegradationChoice, SoundSource, UserId, VideoCodec, VideoFeed,
+    VideoFeedSender, VideoKind, VideoTrackId,
 };
 use crate::audio_session::{self, Voice};
 
@@ -349,8 +349,7 @@ struct SentVideo {
     held: bool,
     id: VideoTrackId,
     track: LocalVideoTrack,
-    quality: VideoQuality,
-    backend: EncoderBackend,
+    planned: Planned,
     frames: Frames,
 }
 
@@ -535,17 +534,17 @@ impl SfuConnection {
     }
 
     /// Replaces the track of that kind we already send. A captured source is
-    /// published at its own size when it fits in what `sending` allows, else
+    /// published at its own size when it fits in what `planned` allows, else
     /// scaled down to fit (keeping its shape); a capture that cannot be
     /// published is stopped.
     pub(crate) async fn start_video(
         &mut self,
         kind: VideoKind,
-        quality: VideoQuality,
-        sending: &Sending,
+        planned: &Planned,
         source: VideoSource,
     ) -> Result<VideoTrackId, CoreError> {
         self.stop_video_track(kind).await;
+        let sending = &planned.sent;
         let (max_w, max_h, fps) = sending.mode();
         let (width, height) = match &source {
             VideoSource::Pattern => (max_w, max_h),
@@ -605,8 +604,7 @@ impl SfuConnection {
                 held: false,
                 id: id.clone(),
                 track,
-                quality,
-                backend: sending.backend,
+                planned: planned.clone(),
                 frames,
             },
         );
@@ -695,13 +693,13 @@ impl SfuConnection {
     }
 
     /// Publishes our track of `kind` again from the same source, for another
-    /// encoder after the one in use was lost. A capture keeps running, and a
-    /// share's sound goes on unless the picture cannot be sent again.
+    /// encoder or bitrate: LiveKit changes neither on a track being sent. A
+    /// capture keeps running, and a share's sound goes on unless the picture
+    /// cannot be sent again.
     pub(crate) async fn resend_video(
         &mut self,
         kind: VideoKind,
-        quality: VideoQuality,
-        sending: &Sending,
+        planned: &Planned,
     ) -> Result<VideoTrackId, CoreError> {
         let Some(sent) = self.videos_sent.remove(&kind) else {
             return Err(CoreError::Call("no video of that kind is sent".into()));
@@ -729,7 +727,7 @@ impl SfuConnection {
         };
         tokio::time::sleep(ENCODER_DRAIN).await;
         unpublish(&self.room, &sent.track.sid(), "video track").await;
-        let result = self.start_video(kind, quality, sending, source).await;
+        let result = self.start_video(kind, planned, source).await;
         if result.is_err() && kind == VideoKind::Screen {
             self.stop_share_sound().await;
         }
@@ -749,8 +747,8 @@ impl SfuConnection {
         self.videos_sent.get(&kind).map(|s| s.id.clone())
     }
 
-    pub(crate) fn video_sending(&self, kind: VideoKind) -> Option<(VideoQuality, EncoderBackend)> {
-        self.videos_sent.get(&kind).map(|s| (s.quality, s.backend))
+    pub(crate) fn video_planned(&self, kind: VideoKind) -> Option<&Planned> {
+        self.videos_sent.get(&kind).map(|s| &s.planned)
     }
 
     /// Others see the microphone as muted.

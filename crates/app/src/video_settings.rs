@@ -472,7 +472,6 @@ pub enum VideoSettingsMessage {
     ScreenQuality(QualityOption),
     Hardware(bool),
     RememberScreen(bool),
-    PreferIntegrated(bool),
     GeneralCodec(GeneralCodecOption),
     Cap(CapOption),
     CapText(String),
@@ -590,7 +589,6 @@ impl App {
                 };
             }),
             M::RememberScreen(on) => self.edit_video(|s| s.remember_screen_choice = on),
-            M::PreferIntegrated(on) => self.edit_video(|s| s.prefer_integrated_gpu_on_battery = on),
             M::GeneralCodec(GeneralCodecOption(choice)) => self.edit_video(|s| s.codec = choice),
             M::Cap(CapOption::None) => {
                 let ui = &mut self.calls.video.ui;

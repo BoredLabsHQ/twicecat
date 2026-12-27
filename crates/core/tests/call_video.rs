@@ -502,6 +502,102 @@ async fn tuned_video_changes_what_the_receiver_gets() {
     common::video::shut_down(carol, "carol").await;
 }
 
+/// The upload limit reaches a camera already being sent, and a share that
+/// starts beside it: both are then sent again, smaller. Software path.
+#[tokio::test]
+#[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+async fn the_upload_limit_holds_for_a_camera_and_a_share_during_a_call() {
+    /// The limit, and what is let through for short bursts, kb/s.
+    const LIMIT: u32 = 500;
+    const BURST: u32 = 800;
+    let _one_call = ONE_CALL.lock().await;
+    let mut call = common::video::alice_and_carol_in_a_call(true).await;
+    let mut alice_seen = Seen::default();
+    let settings = VideoSettings {
+        encoder: EncoderChoice::Prefer(EncoderBackend::Software),
+        ..VideoSettings::default()
+    };
+    let limited = VideoSettings {
+        upload_cap_kbps: Some(LIMIT),
+        ..settings.clone()
+    };
+    let own = |kind, not: Vec<_>| {
+        move |t: &twicecat_core::api::VideoTrackView| {
+            t.is_local && t.kind == kind && !not.contains(&t.id)
+        }
+    };
+    let send = async |commands: &tokio::sync::mpsc::Sender<Command>, command| {
+        commands.send(command).await.unwrap();
+    };
+    let commands = call.alice.commands.clone();
+
+    send(&commands, Command::UpdateVideoSettings(settings)).await;
+    send(
+        &commands,
+        Command::StartCamera {
+            device: None,
+            quality: VideoQuality::Hd720p30,
+        },
+    )
+    .await;
+    let (first, _) = track_where(
+        &mut call.alice,
+        &mut alice_seen,
+        own(VideoKind::Camera, vec![]),
+    )
+    .await;
+    assert_eq!((first.width, first.height), (1280, 720));
+
+    send(&commands, Command::UpdateVideoSettings(limited)).await;
+    let (second, _) = track_where(
+        &mut call.alice,
+        &mut alice_seen,
+        own(VideoKind::Camera, vec![first.id.clone()]),
+    )
+    .await;
+    assert_eq!((second.width, second.height), (640, 360));
+
+    send(
+        &commands,
+        Command::StartScreenShare {
+            source: None,
+            quality: VideoQuality::Hd720p30,
+            audio: false,
+        },
+    )
+    .await;
+    let (camera, _) = track_where(
+        &mut call.alice,
+        &mut alice_seen,
+        own(VideoKind::Camera, vec![first.id, second.id]),
+    )
+    .await;
+    let (share, _) = track_where(
+        &mut call.alice,
+        &mut alice_seen,
+        own(VideoKind::Screen, vec![]),
+    )
+    .await;
+    assert_eq!((share.width, share.height), (1280, 720));
+
+    let stats = drain(&mut call.alice, &mut alice_seen, Duration::from_secs(8)).await;
+    let last = |id| {
+        stats
+            .iter()
+            .rfind(|s| s.track == id && s.direction == VideoDirection::Sent)
+            .map(|s| s.bitrate_kbps)
+            .expect("statistics of what alice sends")
+    };
+    let (camera, share) = (last(camera.id), last(share.id));
+    assert!(
+        camera > 0 && share > 0 && camera + share <= BURST,
+        "camera {camera} kb/s and share {share} kb/s, limit {LIMIT}"
+    );
+    let Call { alice, carol, .. } = call;
+    common::video::shut_down(alice, "alice").await;
+    common::video::shut_down(carol, "carol").await;
+}
+
 /// A tuning the encoder cannot do is sent as it can, and alice is told what
 /// differs (`VideoSending`).
 #[tokio::test]

@@ -21,8 +21,8 @@ use crate::verification::{Phase, VerificationMessage, VerificationModel};
 /// with the nearest-neighbour filter.
 pub const QR_SIDE: f32 = 288.0;
 
-/// Seven emoji across, with room for a name under each.
-pub const WIDTH: f32 = 600.0;
+/// Seven emoji across, with room for the longest name ("Headphones") under each.
+pub const WIDTH: f32 = 700.0;
 
 pub const STEPS: [&str; 3] = ["Request", "Compare", "Done"];
 
