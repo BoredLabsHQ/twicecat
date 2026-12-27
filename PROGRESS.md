@@ -4952,3 +4952,4 @@ A review of all source code (not tests, scripts or configuration): bugs, comment
 - [x] 3. **Bug:** a kicked or banned member stayed in the call and kept getting our media keys. Only joined members count now. New homeserver test `a_banned_member_leaves_the_call`, passed on Windows and Linux. (review.3)
 - [x] 4. **Bug:** each visited room kept its timeline and two tasks until logout. They are stopped on leaving the room. No test covers this. (review.4)
 - [x] 5. **Bug:** a call without a usable microphone was silent, nobody could be heard. It now plays, and opens a microphone once one works. Unit tests; real devices need a human. (review.5)
+- [x] 6. **Bug:** a crash message with a word starting with a non-ASCII letter panicked inside the panic hook and lost the report. Unit test. (review.6)
