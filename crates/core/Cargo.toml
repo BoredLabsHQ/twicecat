@@ -16,8 +16,8 @@ test = true
 
 [dependencies]
 # experimental-send-custom-to-device: Olm-encrypted call keys (Phase 6 Task 9).
-matrix-sdk = { version = "0.21.0", features = ["bundled-sqlite", "local-server", "markdown", "qrcode", "experimental-send-custom-to-device"] }
-matrix-sdk-ui = "0.21.0"
+matrix-sdk = { version = "0.21.0", features = ["bundled-sqlite", "local-server", "markdown", "qrcode", "experimental-send-custom-to-device", "unstable-msc4354"] }
+matrix-sdk-ui = { version = "0.21.0", features = ["unstable-msc4354"] }
 # Only to name `UtdCause` (not re-exported by matrix-sdk or matrix-sdk-ui); same version as matrix-sdk.
 matrix-sdk-crypto = "0.21.0"
 keyring = "=4.2.0"
