@@ -125,6 +125,7 @@ mod windows {
         GetAsyncKeyState, VIRTUAL_KEY, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL,
         VK_RMENU, VK_RSHIFT, VK_RWIN,
     };
+    use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, WH_KEYBOARD_LL,
     };
@@ -182,11 +183,29 @@ mod windows {
                 HookError::Refused(reason) => reason,
                 HookError::Ended => "the key thread ended".into(),
             })?;
+            stop_raw_keyboard_input();
             shared.notify(PttEvent::Ready {
                 source: Source::Hotkey,
                 trigger: key.to_string(),
             });
             Ok(Self { _hook: hook })
+        }
+    }
+
+    /// Windows does not call a program's own keyboard hook while a window of that program is in
+    /// front and takes raw keyboard input. winit asks for raw input and Iced uses none of it.
+    fn stop_raw_keyboard_input() {
+        // The generic desktop page and its keyboard.
+        let keyboard = RAWINPUTDEVICE {
+            usUsagePage: 1,
+            usUsage: 6,
+            dwFlags: RIDEV_REMOVE,
+            hwndTarget: std::ptr::null_mut(),
+        };
+        let size = size_of::<RAWINPUTDEVICE>() as u32;
+        // SAFETY: one valid entry of the given size; to remove, the window must be null.
+        if unsafe { RegisterRawInputDevices(&keyboard, 1, size) } == 0 {
+            tracing::warn!("the push-to-talk key may not work in Twicecat's own window");
         }
     }
 
