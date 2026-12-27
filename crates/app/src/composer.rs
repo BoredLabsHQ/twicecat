@@ -106,7 +106,7 @@ impl Decision {
 /// picture the editor cannot take.
 fn shortcut(press: &KeyPress, keymap: &Keymap) -> Option<Message> {
     if let Some(found) = keymap.shortcut_for(&press.modified_key, press.modifiers)
-        && crate::keys::composer_takes(found)
+        && found.rebindable()
     {
         return Some(Message::Shortcut {
             shortcut: found,
@@ -693,18 +693,7 @@ impl Composer {
             self.search.cancel();
             return true;
         }
-        match self.mode {
-            Mode::Normal => false,
-            Mode::Reply(_) => {
-                self.mode = Mode::Normal;
-                true
-            }
-            Mode::Edit(_) => {
-                // The buffer holds the old message, not a draft.
-                self.restore_draft();
-                true
-            }
-        }
+        self.cancel_mode()
     }
 
     /// Leaves reply or edit mode, whatever the suggestion list does. A reply keeps
@@ -717,6 +706,7 @@ impl Composer {
                 true
             }
             Mode::Edit(_) => {
+                // The buffer holds the old message, not a draft.
                 self.restore_draft();
                 true
             }

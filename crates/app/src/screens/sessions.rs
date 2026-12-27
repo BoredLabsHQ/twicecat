@@ -4,13 +4,13 @@
 //! another place than the one that asked.
 
 use chrono::Local;
-use iced::widget::text::Wrapping;
 use iced::widget::{
     Column, Row, column, container, row, scrollable, space, stack, text, text_input,
 };
-use iced::{Element, Fill, Length};
+use iced::{Element, Fill};
 use twicecat_core::api::{DeviceSummary, DeviceTrust, Password, RecoveryStatus};
 
+use crate::dates;
 use crate::security::SecurityModel;
 use crate::sessions::{
     Approval, LOGOUT_WARNING, REAUTH_INPUT_ID, RENAME_INPUT_ID, SessionsMessage, SessionsModel,
@@ -21,21 +21,12 @@ use crate::state::{App, Message};
 use crate::ui::fonts;
 use crate::ui::kit::{
     self, Severity, banner, banner_with, danger_button, empty_state, ghost_button, modal, muted,
-    primary_button, secondary_button, severity_tag,
+    primary_button, secondary_button, severity_tag, words,
 };
 use crate::ui::tokens;
 
 pub const CARD_WIDTH: f32 = 760.0;
-/// With the card's padding.
-const CARD_HEIGHT: f32 = 620.0;
-const MIN_CARD_HEIGHT: f32 = 240.0;
-/// The padding `kit::modal` puts around the card's content.
-const CARD_PADDING: f32 = 20.0;
 const PROMPT_WIDTH: f32 = 520.0;
-/// Breaks inside a word that has no other break, so no end of a name or ID is
-/// cut off.
-const WRAP: Wrapping = Wrapping::WordOrGlyph;
-
 pub const REAUTH_TEXT: &str =
     "Your homeserver needs your account password to sign out these sessions.";
 
@@ -43,10 +34,6 @@ pub const WRONG_PASSWORD: &str = "Wrong password";
 
 fn msg(message: SessionsMessage) -> Message {
     Message::Sessions(message)
-}
-
-fn words<'a>(label: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(label).wrapping(WRAP)
 }
 
 fn caption<'a>(label: impl text::IntoFragment<'a>) -> text::Text<'a> {
@@ -75,7 +62,7 @@ pub fn layer(app: &App) -> Option<Element<'_, Message>> {
 
 fn page(app: &App, window_height: f32) -> Element<'_, Message> {
     let model = &app.sessions;
-    let now = u64::try_from(Local::now().timestamp_millis()).unwrap_or(0);
+    let now = dates::now_ms();
     let header = row![
         words("Sessions").size(tokens::HEADLINE).width(Fill),
         secondary_button(
@@ -132,9 +119,7 @@ fn page(app: &App, window_height: f32) -> Element<'_, Message> {
         footer = footer.push(sign_out_all(model));
     }
     let content = column![header, bars, list, footer].spacing(tokens::M);
-    let height = (window_height - 2.0 * CARD_PADDING - 2.0 * tokens::L)
-        .clamp(MIN_CARD_HEIGHT, CARD_HEIGHT - 2.0 * CARD_PADDING);
-    modal(container(content).height(Length::Fixed(height)), CARD_WIDTH)
+    kit::tall_modal(content, CARD_WIDTH, window_height)
 }
 
 /// The button is off while the core is busy with a security action.
@@ -191,13 +176,10 @@ fn sign_out_all(model: &SessionsModel) -> Element<'_, Message> {
 fn confirm(question: &'static str, label: &'static str) -> Element<'static, Message> {
     column![
         banner(Severity::Warning, question),
-        row![
-            secondary_button("Cancel", Some(msg(SessionsMessage::SignOutCancelled))),
-            space().width(Fill),
-            danger_button(label, Some(msg(SessionsMessage::SignOutConfirmed))),
-        ]
-        .spacing(tokens::M)
-        .align_y(iced::Center),
+        kit::split_footer(
+            Some(secondary_button("Cancel", Some(msg(SessionsMessage::SignOutCancelled))).into()),
+            Some(danger_button(label, Some(msg(SessionsMessage::SignOutConfirmed))).into()),
+        ),
     ]
     .spacing(tokens::S)
     .into()
@@ -312,16 +294,16 @@ fn reauth_card(model: &SessionsModel) -> Element<'_, Message> {
             )
             .on_submit_maybe(submit.clone())
             .padding(tokens::S),
-        row![
-            secondary_button(
-                "Cancel",
-                (!prompt.waiting).then_some(msg(SessionsMessage::ReauthCancelled)),
+        kit::split_footer(
+            Some(
+                secondary_button(
+                    "Cancel",
+                    (!prompt.waiting).then_some(msg(SessionsMessage::ReauthCancelled)),
+                )
+                .into()
             ),
-            space().width(Fill),
-            primary_button("Continue", submit),
-        ]
-        .spacing(tokens::M)
-        .align_y(iced::Center),
+            Some(primary_button("Continue", submit).into()),
+        ),
         status,
     ]
     .spacing(tokens::M);
@@ -337,13 +319,10 @@ fn logout_card<'a>() -> Element<'a, Message> {
             "Set up recovery",
             Some(msg(SessionsMessage::LogoutSetupRecovery))
         ),
-        row![
-            secondary_button("Cancel", Some(msg(SessionsMessage::LogoutCancelled))),
-            space().width(Fill),
-            danger_button("Sign out anyway", Some(msg(SessionsMessage::LogoutAnyway))),
-        ]
-        .spacing(tokens::M)
-        .align_y(iced::Center),
+        kit::split_footer(
+            Some(secondary_button("Cancel", Some(msg(SessionsMessage::LogoutCancelled))).into()),
+            Some(danger_button("Sign out anyway", Some(msg(SessionsMessage::LogoutAnyway))).into()),
+        ),
     ]
     .spacing(tokens::L);
     modal(body, PROMPT_WIDTH)

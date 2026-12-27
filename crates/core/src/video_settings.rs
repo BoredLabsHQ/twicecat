@@ -1,70 +1,21 @@
 //! `video_settings.json`: the persisted [`VideoSettings`], versioned. No
 //! secrets live here.
 
-use serde::{Deserialize, Serialize};
-
 use crate::api::{CoreError, VideoSettings};
 use crate::paths::DataPaths;
+use crate::settings_file;
+pub(crate) use crate::settings_file::Loaded;
 
-const VERSION: u32 = 1;
-
-#[derive(Serialize, Deserialize)]
-struct SettingsFile {
-    version: u32,
-    settings: VideoSettings,
-}
-
-/// `problem` is set when the file existed but could not be used.
-pub(crate) struct Loaded {
-    pub settings: VideoSettings,
-    pub problem: Option<CoreError>,
-}
-
-/// Unknown fields are ignored and missing ones take their defaults. serde's
-/// error is not forwarded, since it can quote file content.
-fn from_bytes(bytes: &[u8]) -> Result<VideoSettings, CoreError> {
-    let file: SettingsFile = serde_json::from_slice(bytes)
-        .map_err(|_| CoreError::Storage("video settings file is not valid".into()))?;
-    if file.version != VERSION {
-        return Err(CoreError::Storage(
-            "video settings file has an unknown version".into(),
-        ));
-    }
-    Ok(file.settings)
-}
-
-/// Cannot fail: plain data.
-fn to_bytes(settings: &VideoSettings) -> Vec<u8> {
-    let file = SettingsFile {
-        version: VERSION,
-        settings: settings.clone(),
-    };
-    serde_json::to_vec_pretty(&file).expect("video settings serialise")
-}
-
-/// Blocking. An unreadable or invalid file gives the defaults plus a problem to
-/// report, and is left untouched until the next save.
-pub(crate) fn load(paths: &DataPaths) -> Loaded {
-    let (settings, problem) = match paths.read_video_settings() {
-        Ok(None) => (VideoSettings::default(), None),
-        Ok(Some(bytes)) => match from_bytes(&bytes) {
-            Ok(settings) => (settings, None),
-            Err(e) => (VideoSettings::default(), Some(e)),
-        },
-        Err(_) => (
-            VideoSettings::default(),
-            Some(CoreError::Storage(
-                "video settings file could not be read".into(),
-            )),
-        ),
-    };
-    Loaded { settings, problem }
+/// Blocking. An unusable file is left untouched until the next save. The
+/// caller validates the settings, to report what was out of bounds.
+pub(crate) fn load(paths: &DataPaths) -> Loaded<VideoSettings> {
+    settings_file::load(paths.read_video_settings(), "video settings")
 }
 
 /// Blocking.
 pub(crate) fn save(paths: &DataPaths, settings: &VideoSettings) -> Result<(), CoreError> {
     paths
-        .write_video_settings(&to_bytes(settings))
+        .write_video_settings(&settings_file::to_bytes(settings))
         .map_err(|_| CoreError::Storage("video settings could not be saved".into()))
 }
 

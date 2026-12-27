@@ -247,6 +247,18 @@ pub(super) struct OwnMembership {
 }
 
 impl OwnMembership {
+    pub(super) fn content(&self, created_ts: Option<u64>, validity: Duration) -> Value {
+        membership::join_content(
+            &self.user_id,
+            &self.device_id,
+            &self.service_url,
+            self.room.room_id().as_str(),
+            created_ts,
+            validity,
+            self.intent,
+        )
+    }
+
     /// Restarts the delayed leave so it never fires while we are alive. If the
     /// server lost it or already sent it, schedules a new one. After
     /// [`Failure::Fatal`] the server will send the leave and we could not join
@@ -276,15 +288,7 @@ impl OwnMembership {
     /// `created_ts` is `None` for a fresh membership; `validity` counts from
     /// it.
     async fn publish(&self, created_ts: Option<u64>, validity: Duration) -> Result<(), CoreError> {
-        let content = membership::join_content(
-            &self.user_id,
-            &self.device_id,
-            &self.service_url,
-            self.room.room_id().as_str(),
-            created_ts,
-            validity,
-            self.intent,
-        );
+        let content = self.content(created_ts, validity);
         send_membership(&self.room, &self.state_key, content)
             .await
             .map(|_| ())
@@ -322,15 +326,7 @@ impl OwnMembership {
             .await
             .map_err(|e| failure_of(e.client_api_error_kind()))?;
         drop(guard);
-        let content = membership::join_content(
-            &self.user_id,
-            &self.device_id,
-            &self.service_url,
-            self.room.room_id().as_str(),
-            None,
-            MEMBERSHIP_EXPIRES,
-            self.intent,
-        );
+        let content = self.content(None, MEMBERSHIP_EXPIRES);
         send_membership_raw(&self.room, &self.state_key, content)
             .await
             .map(|_| ())

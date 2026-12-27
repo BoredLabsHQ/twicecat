@@ -826,13 +826,9 @@ impl App {
             composer::Mode::Reply(item) => Some(item.clone()),
             composer::Mode::Normal | composer::Mode::Edit(_) => None,
         };
-        let reply_to = replying.as_ref().and_then(|item| {
-            self.timeline
-                .items
-                .iter()
-                .find(|candidate| candidate.id == *item)
-                .and_then(|candidate| candidate.event_id.clone())
-        });
+        let reply_to = replying
+            .as_ref()
+            .and_then(|item| self.timeline.event_id_of(item));
         let thread_root = self.uploads.thread_root.clone();
         let mut tasks = Vec::new();
         for entry in dialog.entries {

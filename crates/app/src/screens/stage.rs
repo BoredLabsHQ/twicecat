@@ -3,21 +3,21 @@
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Column, Row, button, checkbox, column, container, image, mouse_area, pick_list, responsive,
-    row, scrollable, space, stack, text,
+    Column, Row, button, checkbox, column, container, image, mouse_area, responsive, row,
+    scrollable, space, stack, text,
 };
 use iced::{Background, Border, Color, Element, Fill, Length, Rectangle, Size, Theme};
-use twicecat_core::api::{ScreenSourceKind, VideoKind};
+use twicecat_core::api::{ScreenSourceKind, VideoKind, VideoTrackId};
 
 use crate::keys::Shortcut;
 use crate::screens::call::{DockLock, dock_call};
 use crate::state::{App, Message};
 use crate::theme;
 use crate::ui::icons::{Icon, icon};
-use crate::ui::kit::{self, Severity, avatar_sized, banner, modal, muted, tip};
+use crate::ui::kit::{self, Severity, avatar_sized, banner, modal, muted, tip, words};
 use crate::ui::tokens;
 use crate::ui::video_view::{Place, Surface};
-use crate::video::{self, QualityOption, SourceCard, Tile, VideoMessage};
+use crate::video::{self, QualityOption, SourceCard, Tile, VideoMessage, VideoModel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
@@ -54,10 +54,6 @@ const BUTTONS_MIN_WIDTH: f32 = 150.0;
 
 fn msg(message: VideoMessage) -> Message {
     Message::Video(message)
-}
-
-fn words<'a>(label: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(label).wrapping(Wrapping::WordOrGlyph)
 }
 
 pub fn slot(app: &App) -> Element<'_, Message> {
@@ -271,7 +267,33 @@ fn tile_label(tile: &Tile) -> String {
 fn tile_view<'a>(app: &'a App, tile: &Tile, rect: Rectangle, big: bool) -> Element<'a, Message> {
     let video = &app.calls.video;
     let has_video = tile.draws_video(video);
-    let base: Element<'a, Message> = match (&tile.track, has_video) {
+    let mut layers: Vec<Element<'a, Message>> =
+        vec![tile_picture(app, tile, rect.height), tile_name(tile)];
+    if let (Some(track), true) = (&tile.track, has_video)
+        && rect.width >= BUTTONS_MIN_WIDTH
+    {
+        layers.push(tile_buttons(video, track, big));
+    }
+    let tile_box = container(stack(layers))
+        .width(Length::Fixed(rect.width))
+        .height(Length::Fixed(rect.height))
+        .clip(true)
+        .style(tile_style(tile.speaking, has_video));
+    match (&tile.track, has_video) {
+        // A click pins or unpins the picture (also where it is too small for
+        // buttons), a double click opens it full screen.
+        (Some(track), true) => mouse_area(tile_box)
+            .on_press(msg(VideoMessage::Pin(track.clone())))
+            .on_double_click(msg(VideoMessage::Fullscreen(track.clone())))
+            .into(),
+        _ => tile_box.into(),
+    }
+}
+
+/// The video, or the picture of the person while there is none.
+fn tile_picture<'a>(app: &'a App, tile: &Tile, height: f32) -> Element<'a, Message> {
+    let video = &app.calls.video;
+    match (&tile.track, tile.draws_video(video)) {
         (Some(track), true) => {
             let feed = video.feeds[track].clone();
             let id = track.clone();
@@ -294,7 +316,7 @@ fn tile_view<'a>(app: &'a App, tile: &Tile, rect: Rectangle, big: bool) -> Eleme
             .into()
         }
         _ => {
-            let side = (rect.height * 0.4).clamp(32.0, 120.0);
+            let side = (height * 0.4).clamp(32.0, 120.0);
             container(avatar_sized(
                 &tile.user_id,
                 &tile.name,
@@ -305,7 +327,10 @@ fn tile_view<'a>(app: &'a App, tile: &Tile, rect: Rectangle, big: bool) -> Eleme
             .center(Fill)
             .into()
         }
-    };
+    }
+}
+
+fn tile_name<'a>(tile: &Tile) -> Element<'a, Message> {
     let mut label = Row::new().spacing(tokens::XS).align_y(iced::Center);
     if tile.mic_off {
         label = label.push(text(Icon::MicOff.glyph()).size(tokens::CAPTION));
@@ -318,7 +343,7 @@ fn tile_view<'a>(app: &'a App, tile: &Tile, rect: Rectangle, big: bool) -> Eleme
     if tile.camera_off {
         label = label.push(text("Camera off").size(tokens::CAPTION));
     }
-    let name = container(
+    container(
         container(label)
             .padding([2.0, tokens::S])
             .style(overlay_style),
@@ -327,55 +352,38 @@ fn tile_view<'a>(app: &'a App, tile: &Tile, rect: Rectangle, big: bool) -> Eleme
     .align_y(iced::Bottom)
     .padding(tokens::S)
     .width(Fill)
-    .height(Fill);
-    let mut layers: Vec<Element<'a, Message>> = vec![base, name.into()];
-    if let (Some(track), true) = (&tile.track, has_video)
-        && rect.width >= BUTTONS_MIN_WIDTH
-    {
-        let pinned = video.pinned.as_ref() == Some(track) || (big && video.pinned.is_none());
-        let buttons = row![
-            overlay_button(
-                Icon::Pin,
-                if video.pinned.as_ref() == Some(track) {
-                    "Unpin"
-                } else {
-                    "Pin to the big place"
-                },
-                pinned,
-                msg(VideoMessage::Pin(track.clone())),
-            ),
-            overlay_button(
-                Icon::Fullscreen,
-                "Full screen",
-                false,
-                msg(VideoMessage::Fullscreen(track.clone())),
-            ),
-        ]
-        .spacing(tokens::XS);
-        layers.push(
-            container(buttons)
-                .align_x(iced::Right)
-                .align_y(iced::Top)
-                .padding(tokens::S)
-                .width(Fill)
-                .height(Fill)
-                .into(),
-        );
-    }
-    let tile_box = container(stack(layers))
-        .width(Length::Fixed(rect.width))
-        .height(Length::Fixed(rect.height))
-        .clip(true)
-        .style(tile_style(tile.speaking, has_video));
-    match (&tile.track, has_video) {
-        // A click pins or unpins the picture (also where it is too small for
-        // buttons), a double click opens it full screen.
-        (Some(track), true) => mouse_area(tile_box)
-            .on_press(msg(VideoMessage::Pin(track.clone())))
-            .on_double_click(msg(VideoMessage::Fullscreen(track.clone())))
-            .into(),
-        _ => tile_box.into(),
-    }
+    .height(Fill)
+    .into()
+}
+
+fn tile_buttons<'a>(video: &VideoModel, track: &VideoTrackId, big: bool) -> Element<'a, Message> {
+    let pinned = video.pinned.as_ref() == Some(track) || (big && video.pinned.is_none());
+    let buttons = row![
+        overlay_button(
+            Icon::Pin,
+            if video.pinned.as_ref() == Some(track) {
+                "Unpin"
+            } else {
+                "Pin to the big place"
+            },
+            pinned,
+            msg(VideoMessage::Pin(track.clone())),
+        ),
+        overlay_button(
+            Icon::Fullscreen,
+            "Full screen",
+            false,
+            msg(VideoMessage::Fullscreen(track.clone())),
+        ),
+    ]
+    .spacing(tokens::XS);
+    container(buttons)
+        .align_x(iced::Right)
+        .align_y(iced::Top)
+        .padding(tokens::S)
+        .width(Fill)
+        .height(Fill)
+        .into()
 }
 
 fn overlay_style(_: &Theme) -> container::Style {
@@ -583,14 +591,10 @@ fn picker(app: &App) -> Option<Element<'_, Message>> {
     let options = column![
         row![
             words("Quality").width(Length::Fixed(80.0)),
-            kit::menu(
-                pick_list(
-                    QualityOption::ALL,
-                    Some(QualityOption(settings.screen_quality)),
-                    |q: QualityOption| msg(VideoMessage::ShareQuality(q.0)),
-                )
-                .style(kit::menu_style)
-                .width(Fill)
+            kit::dropdown(
+                QualityOption::ALL,
+                Some(QualityOption(settings.screen_quality)),
+                |q: QualityOption| msg(VideoMessage::ShareQuality(q.0)),
             ),
         ]
         .spacing(tokens::S)

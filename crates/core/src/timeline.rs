@@ -8,9 +8,10 @@ use matrix_sdk::ruma::{OwnedRoomId, UserId as SdkUserId};
 use matrix_sdk_crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{
     AnyOtherStateEventContentChange, EmbeddedEvent, EncryptedMessage, EventSendState,
-    EventTimelineItem, InReplyToDetails, MembershipChange, MsgLikeKind, Profile, ThreadSummary,
-    TimelineDetails, TimelineEventShieldState, TimelineEventShieldStateCode,
-    TimelineItem as SdkItem, TimelineItemContent, VirtualTimelineItem, default_event_filter,
+    EventTimelineItem, InReplyToDetails, MemberProfileChange, MembershipChange, Message,
+    MsgLikeContent, MsgLikeKind, Profile, ThreadSummary, TimelineDetails, TimelineEventShieldState,
+    TimelineEventShieldStateCode, TimelineItem as SdkItem, TimelineItemContent,
+    VirtualTimelineItem, default_event_filter,
 };
 
 use crate::api::{
@@ -111,82 +112,10 @@ fn map_event(event: &EventTimelineItem, own: Option<&SdkUserId>) -> TimelineItem
     };
     match event.content() {
         TimelineItemContent::MsgLike(content) => match &content.kind {
-            MsgLikeKind::Message(message) => {
-                let kind = match message.msgtype() {
-                    MessageType::Text(_) => MessageKind::Text,
-                    MessageType::Notice(_) => MessageKind::Notice,
-                    MessageType::Emote(_) => MessageKind::Emote,
-                    // Media is a text message whose body is the caption or the
-                    // file name.
-                    MessageType::Image(_)
-                    | MessageType::Video(_)
-                    | MessageType::Audio(_)
-                    | MessageType::File(_) => MessageKind::Text,
-                    MessageType::Location(_) => return placeholder(PlaceholderKind::Location),
-                    _ => return placeholder(PlaceholderKind::Unsupported),
-                };
-                let media = media::map_media(message.msgtype());
-                let media_input = match &media {
-                    None => MediaInput::NotMedia,
-                    Some(_) if media::has_caption(message.msgtype()) => MediaInput::Captioned,
-                    Some(_) => MediaInput::Bare,
-                };
-                let details = MessageDetails {
-                    sender_name: sender_name.clone(),
-                    sender_name_ambiguous: matches!(
-                        event.sender_profile(),
-                        TimelineDetails::Ready(p) if p.display_name_ambiguous
-                    ),
-                    kind,
-                    content: rich_text::message_rich_text(
-                        event.latest_json().map(|raw| raw.json().get()),
-                        sdk_formatted_html(message.msgtype()),
-                        message.body(),
-                    ),
-                    edited: message.is_edited(),
-                    highlighted: event.is_highlighted(),
-                    reply_to: content.in_reply_to.as_ref().map(map_reply),
-                    reactions: reaction_groups(
-                        event
-                            .reactions()
-                            .iter()
-                            .map(|(key, senders)| (key.as_str(), senders.keys().map(|u| &**u))),
-                        own,
-                    ),
-                    actions: item_actions(
-                        event.can_be_replied_to(),
-                        event.is_editable(),
-                        event.is_own(),
-                        event.is_remote_event(),
-                        event.is_local_echo(),
-                        media_input,
-                    ),
-                    send_failure: match event.send_state() {
-                        Some(EventSendState::SendingFailed { is_recoverable, .. }) => {
-                            Some(SendFailure {
-                                recoverable: *is_recoverable,
-                            })
-                        }
-                        _ => None,
-                    },
-                    shield: map_shield(event.get_shield(false)),
-                    media: media.map(|mut m| {
-                        m.upload = map_upload_progress(event.send_state());
-                        Box::new(m)
-                    }),
-                    thread: content.thread_summary.as_ref().map(map_thread_summary),
-                };
-                // A remote event has no send state: the server accepted it.
-                let sent = event.send_state().map_or(SendStatus::Sent, map_send_state);
-                TimelineItemKind::Message {
-                    sender: sender.clone(),
-                    body: message.body().to_owned(),
-                    is_own: event.is_own(),
-                    timestamp_ms,
-                    sent,
-                    details: Box::new(details),
-                }
-            }
+            MsgLikeKind::Message(message) => match message_kind(message.msgtype()) {
+                Ok(kind) => map_message(event, content, message, kind, own),
+                Err(what) => placeholder(what),
+            },
             MsgLikeKind::Sticker(_) => placeholder(PlaceholderKind::Sticker),
             MsgLikeKind::Poll(_) => placeholder(PlaceholderKind::Poll),
             MsgLikeKind::LiveLocation(_) => placeholder(PlaceholderKind::Location),
@@ -204,23 +133,108 @@ fn map_event(event: &EventTimelineItem, own: Option<&SdkUserId>) -> TimelineItem
             Some(c) => map_membership(c, change.user_id(), change.display_name()),
             None => other_state("m.room.member"),
         }),
-        TimelineItemContent::ProfileChange(change) => {
-            state(if let Some(name) = change.displayname_change() {
-                StateChange::DisplayName {
-                    old: name.old.clone(),
-                    new: name.new.clone(),
-                }
-            } else if change.avatar_url_change().is_some() {
-                StateChange::Avatar
-            } else {
-                other_state("m.room.member")
-            })
-        }
+        TimelineItemContent::ProfileChange(change) => state(map_profile_change(change)),
         TimelineItemContent::OtherState(other) => state(map_other_state(other.content())),
         TimelineItemContent::FailedToParseMessageLike { .. }
         | TimelineItemContent::FailedToParseState { .. } => state(other_state("unknown")),
         TimelineItemContent::RtcNotification { .. } => state(StateChange::CallStarted),
         TimelineItemContent::CallInvite => state(StateChange::LegacyCall),
+    }
+}
+
+/// Media is a text message whose body is the caption or the file name.
+fn message_kind(msgtype: &MessageType) -> Result<MessageKind, PlaceholderKind> {
+    match msgtype {
+        MessageType::Text(_) => Ok(MessageKind::Text),
+        MessageType::Notice(_) => Ok(MessageKind::Notice),
+        MessageType::Emote(_) => Ok(MessageKind::Emote),
+        MessageType::Image(_)
+        | MessageType::Video(_)
+        | MessageType::Audio(_)
+        | MessageType::File(_) => Ok(MessageKind::Text),
+        MessageType::Location(_) => Err(PlaceholderKind::Location),
+        _ => Err(PlaceholderKind::Unsupported),
+    }
+}
+
+fn map_message(
+    event: &EventTimelineItem,
+    content: &MsgLikeContent,
+    message: &Message,
+    kind: MessageKind,
+    own: Option<&SdkUserId>,
+) -> TimelineItemKind {
+    let media = media::map_media(message.msgtype());
+    let media_input = match &media {
+        None => MediaInput::NotMedia,
+        Some(_) if media::has_caption(message.msgtype()) => MediaInput::Captioned,
+        Some(_) => MediaInput::Bare,
+    };
+    let details = MessageDetails {
+        sender_name: profile_name(event.sender_profile()),
+        sender_name_ambiguous: matches!(
+            event.sender_profile(),
+            TimelineDetails::Ready(p) if p.display_name_ambiguous
+        ),
+        kind,
+        content: rich_text::message_rich_text(
+            event.latest_json().map(|raw| raw.json().get()),
+            sdk_formatted_html(message.msgtype()),
+            message.body(),
+        ),
+        edited: message.is_edited(),
+        highlighted: event.is_highlighted(),
+        reply_to: content.in_reply_to.as_ref().map(map_reply),
+        reactions: reaction_groups(
+            event
+                .reactions()
+                .iter()
+                .map(|(key, senders)| (key.as_str(), senders.keys().map(|u| &**u))),
+            own,
+        ),
+        actions: item_actions(
+            event.can_be_replied_to(),
+            event.is_editable(),
+            event.is_own(),
+            event.is_remote_event(),
+            event.is_local_echo(),
+            media_input,
+        ),
+        send_failure: match event.send_state() {
+            Some(EventSendState::SendingFailed { is_recoverable, .. }) => Some(SendFailure {
+                recoverable: *is_recoverable,
+            }),
+            _ => None,
+        },
+        shield: map_shield(event.get_shield(false)),
+        media: media.map(|mut m| {
+            m.upload = map_upload_progress(event.send_state());
+            Box::new(m)
+        }),
+        thread: content.thread_summary.as_ref().map(map_thread_summary),
+    };
+    // A remote event has no send state: the server accepted it.
+    let sent = event.send_state().map_or(SendStatus::Sent, map_send_state);
+    TimelineItemKind::Message {
+        sender: user(event.sender()),
+        body: message.body().to_owned(),
+        is_own: event.is_own(),
+        timestamp_ms: u64::from(event.timestamp().get()),
+        sent,
+        details: Box::new(details),
+    }
+}
+
+fn map_profile_change(change: &MemberProfileChange) -> StateChange {
+    if let Some(name) = change.displayname_change() {
+        StateChange::DisplayName {
+            old: name.old.clone(),
+            new: name.new.clone(),
+        }
+    } else if change.avatar_url_change().is_some() {
+        StateChange::Avatar
+    } else {
+        other_state("m.room.member")
     }
 }
 

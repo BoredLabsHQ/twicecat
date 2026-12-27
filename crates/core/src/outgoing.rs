@@ -34,54 +34,53 @@ pub(crate) fn outgoing_content(
     message: &OutgoingMessage,
 ) -> RoomMessageEventContentWithoutRelation {
     let text = message.text.expose();
-    match message.format {
-        TextFormat::Markdown => {}
-        TextFormat::Plain => {
-            let content = match message.kind {
-                MessageKind::Text => RoomMessageEventContentWithoutRelation::text_plain(text),
-                MessageKind::Notice => RoomMessageEventContentWithoutRelation::notice_plain(text),
-                MessageKind::Emote => RoomMessageEventContentWithoutRelation::emote_plain(text),
-            };
-            return with_picked_mentions(content, &message.mentions);
-        }
-        TextFormat::Html | TextFormat::Spoiler | TextFormat::Rainbow => {
-            let html = match message.format {
-                TextFormat::Spoiler => format!("<span data-mx-spoiler>{text}</span>"),
-                TextFormat::Rainbow => rainbow_html(text),
-                _ => text.to_owned(),
-            };
-            let mut content = match message.kind {
-                MessageKind::Text => RoomMessageEventContentWithoutRelation::text_html(text, html),
-                MessageKind::Notice => {
-                    RoomMessageEventContentWithoutRelation::notice_html(text, html)
-                }
-                MessageKind::Emote => {
-                    RoomMessageEventContentWithoutRelation::emote_html(text, html)
-                }
-            };
-            match &mut content.msgtype {
-                MessageType::Text(t) => sanitize_formatted(&mut t.formatted),
-                MessageType::Notice(n) => sanitize_formatted(&mut n.formatted),
-                MessageType::Emote(e) => sanitize_formatted(&mut e.formatted),
-                _ => {}
-            }
-            return with_picked_mentions(content, &message.mentions);
-        }
+    let content = match message.format {
+        TextFormat::Markdown => return markdown_content(message.kind, text, &message.mentions),
+        TextFormat::Plain => match message.kind {
+            MessageKind::Text => RoomMessageEventContentWithoutRelation::text_plain(text),
+            MessageKind::Notice => RoomMessageEventContentWithoutRelation::notice_plain(text),
+            MessageKind::Emote => RoomMessageEventContentWithoutRelation::emote_plain(text),
+        },
+        TextFormat::Html => html_content(message.kind, text, text.to_owned()),
+        TextFormat::Spoiler => html_content(
+            message.kind,
+            text,
+            format!("<span data-mx-spoiler>{text}</span>"),
+        ),
+        TextFormat::Rainbow => html_content(message.kind, text, rainbow_html(text)),
+    };
+    with_picked_mentions(content, &message.mentions)
+}
+
+fn html_content(
+    kind: MessageKind,
+    text: &str,
+    html: String,
+) -> RoomMessageEventContentWithoutRelation {
+    let mut content = match kind {
+        MessageKind::Text => RoomMessageEventContentWithoutRelation::text_html(text, html),
+        MessageKind::Notice => RoomMessageEventContentWithoutRelation::notice_html(text, html),
+        MessageKind::Emote => RoomMessageEventContentWithoutRelation::emote_html(text, html),
+    };
+    if let Some((_, formatted)) = body_and_formatted(&mut content) {
+        sanitize_formatted(formatted);
     }
-    let (source, mentioned) = markdown_with_mentions(text, &message.mentions);
-    let mut content = match message.kind {
+    content
+}
+
+fn markdown_content(
+    kind: MessageKind,
+    text: &str,
+    mentions: &[MentionRef],
+) -> RoomMessageEventContentWithoutRelation {
+    let (source, mentioned) = markdown_with_mentions(text, mentions);
+    let mut content = match kind {
         MessageKind::Text => RoomMessageEventContentWithoutRelation::text_markdown(source),
         MessageKind::Notice => RoomMessageEventContentWithoutRelation::notice_markdown(source),
         MessageKind::Emote => RoomMessageEventContentWithoutRelation::emote_markdown(source),
     };
-    let formatted = match &mut content.msgtype {
-        MessageType::Text(t) => Some((&mut t.body, &mut t.formatted)),
-        MessageType::Notice(n) => Some((&mut n.body, &mut n.formatted)),
-        MessageType::Emote(e) => Some((&mut e.body, &mut e.formatted)),
-        _ => None,
-    };
     let mut html = None;
-    if let Some((body, formatted)) = formatted {
+    if let Some((body, formatted)) = body_and_formatted(&mut content) {
         text.clone_into(body);
         let made_by_markdown = formatted.is_some();
         sanitize_formatted(formatted);
@@ -97,10 +96,17 @@ pub(crate) fn outgoing_content(
         .into_iter()
         .filter(|user| html.is_some_and(|h| h.contains(&mention_href(user))))
         .collect();
-    if mentioned.is_empty() {
-        content
-    } else {
-        content.add_mentions(Mentions::with_user_ids(mentioned))
+    with_mentions(content, mentioned)
+}
+
+fn body_and_formatted(
+    content: &mut RoomMessageEventContentWithoutRelation,
+) -> Option<(&mut String, &mut Option<FormattedBody>)> {
+    match &mut content.msgtype {
+        MessageType::Text(t) => Some((&mut t.body, &mut t.formatted)),
+        MessageType::Notice(n) => Some((&mut n.body, &mut n.formatted)),
+        MessageType::Emote(e) => Some((&mut e.body, &mut e.formatted)),
+        _ => None,
     }
 }
 
@@ -238,6 +244,14 @@ fn with_picked_mentions(
         .iter()
         .filter_map(|m| OwnedUserId::try_from(m.user_id.as_str()).ok())
         .collect();
+    with_mentions(content, users)
+}
+
+/// Leaves `m.mentions` out when nobody is mentioned.
+fn with_mentions(
+    content: RoomMessageEventContentWithoutRelation,
+    users: Vec<OwnedUserId>,
+) -> RoomMessageEventContentWithoutRelation {
     if users.is_empty() {
         content
     } else {

@@ -196,7 +196,7 @@ pub(crate) fn permissions(levels: &RoomPowerLevels, own: &SdkUserId) -> RoomPerm
 /// members without a name come last in their role.
 pub(crate) fn sort_members(members: &mut [RoomMemberView]) {
     fn key(m: &RoomMemberView) -> (bool, String) {
-        match m.display_name.as_deref().filter(|n| !n.is_empty()) {
+        match m.display_name.as_deref().filter(|n| !n.trim().is_empty()) {
             Some(name) => (false, name.to_lowercase()),
             None => (true, m.user_id.as_str().to_lowercase()),
         }
@@ -434,28 +434,7 @@ async fn execute(client: &Client, dms: &StartedDms, job: Job) -> Done {
             })
         }
         Job::Dm(user) => {
-            // Locked throughout, so that a repeat finds the room the first
-            // request made.
-            let mut started = dms.lock().await;
-            let existing = started
-                .get(&user)
-                .and_then(|id| client.get_room(id))
-                .filter(|room| room.state() == RoomState::Joined)
-                .or_else(|| {
-                    // The SDK lists DMs in no fixed order; take the same one
-                    // every time.
-                    client
-                        .get_dm_rooms(&user)
-                        .min_by(|a, b| a.room_id().cmp(b.room_id()))
-                });
-            let room = match existing {
-                Some(room) => room,
-                None => client
-                    .create_dm(&user)
-                    .await
-                    .map_err(|e| sdk_failure(&e, "could not start the chat"))?,
-            };
-            started.insert(user, room.room_id().to_owned());
+            let room = start_dm(client, dms, user).await?;
             event(CoreEvent::RoomCreated {
                 room_id: joined_id(&room),
             })
@@ -573,6 +552,32 @@ async fn execute(client: &Client, dms: &StartedDms, job: Job) -> Done {
             event(CoreEvent::OwnProfile(own_profile(client).await?))
         }
     }
+}
+
+/// The chat with `user`, new if there is none. `dms` stays locked throughout, so
+/// that a repeat finds the room the first request made.
+async fn start_dm(client: &Client, dms: &StartedDms, user: OwnedUserId) -> Result<Room, CoreError> {
+    let mut started = dms.lock().await;
+    let existing = started
+        .get(&user)
+        .and_then(|id| client.get_room(id))
+        .filter(|room| room.state() == RoomState::Joined)
+        .or_else(|| {
+            // The SDK lists DMs in no fixed order; take the same one
+            // every time.
+            client
+                .get_dm_rooms(&user)
+                .min_by(|a, b| a.room_id().cmp(b.room_id()))
+        });
+    let room = match existing {
+        Some(room) => room,
+        None => client
+            .create_dm(&user)
+            .await
+            .map_err(|e| sdk_failure(&e, "could not start the chat"))?,
+    };
+    started.insert(user, room.room_id().to_owned());
+    Ok(room)
 }
 
 async fn own_profile(client: &Client) -> Result<OwnProfileView, CoreError> {
@@ -991,6 +996,7 @@ mod tests {
             member("@b:x", Some("Bea"), Role::User),
             member("@m:x", Some("mod"), Role::Moderator),
             member("@c:x", None, Role::User),
+            member("@blank:x", Some("   "), Role::User),
             member("@a:x", Some("amy"), Role::Admin),
             member("@o:x", Some("Owner"), Role::Creator),
             member("@a2:x", Some("amy"), Role::User),
@@ -1000,7 +1006,9 @@ mod tests {
         // Nameless members come last; ties go by user ID.
         assert_eq!(
             order,
-            ["@o:x", "@a:x", "@m:x", "@a2:x", "@b:x", "@z:x", "@c:x"]
+            [
+                "@o:x", "@a:x", "@m:x", "@a2:x", "@b:x", "@z:x", "@blank:x", "@c:x"
+            ]
         );
     }
 

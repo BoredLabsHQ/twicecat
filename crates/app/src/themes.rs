@@ -2,6 +2,7 @@
 //! format. A theme file is untrusted: only the colours of [`theme::TOKEN_NAMES`] are read, under
 //! hard limits, and nothing of it is echoed but a theme name that passed the name rules.
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -49,10 +50,12 @@ pub enum FileProblem {
 }
 
 impl FileProblem {
-    pub fn reason(self) -> &'static str {
-        match self {
+    pub fn reason(self) -> Cow<'static, str> {
+        let fixed = match self {
             FileProblem::NotJson => "not valid JSON",
-            FileProblem::TooLarge => "larger than 64 KiB",
+            FileProblem::TooLarge => {
+                return format!("larger than {} KiB", MAX_FILE_BYTES / 1024).into();
+            }
             FileProblem::NotRegular => "not a regular file",
             FileProblem::Unreadable => "could not be read",
             FileProblem::NoColours => "no colours",
@@ -60,7 +63,8 @@ impl FileProblem {
             FileProblem::SaysLight => "says light but its background is dark",
             FileProblem::SaysDark => "says dark but its background is light",
             FileProblem::Duplicate => "same name and mode as another file",
-        }
+        };
+        Cow::Borrowed(fixed)
     }
 }
 
@@ -104,7 +108,7 @@ impl fmt::Display for ReportLine {
             write!(f, "{name}: ")?;
         }
         match self.note {
-            Note::Problem(p) => f.write_str(p.reason()),
+            Note::Problem(p) => f.write_str(&p.reason()),
             Note::Adjusted(n) => write!(f, "{} made more readable", plural(n, "colour", "colours")),
             Note::NotUnderstood(n) => write!(
                 f,
@@ -351,11 +355,41 @@ pub fn load_dir(dir: &Path) -> Loaded {
     let Ok(entries) = fs::read_dir(dir) else {
         return loaded;
     };
+    let found = list_theme_files(entries);
+    for file_name in &found.names {
+        if let Some((name, suffix)) = split_file_name(file_name) {
+            load_file(&dir.join(file_name), name, suffix, &mut loaded);
+        }
+    }
+    mark_pairs(&mut loaded.themes);
+    for note in [
+        (found.bad_names > 0).then_some(Note::NamesNotAllowed(found.bad_names)),
+        (found.skipped > 0).then_some(Note::MoreFiles(found.skipped)),
+        found.more_entries.then_some(Note::MoreEntries),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        loaded.report.push(ReportLine { name: None, note });
+    }
+    loaded
+}
+
+struct FoundFiles {
+    names: Vec<OsString>,
+    bad_names: usize,
+    /// Files beyond [`MAX_FILES`].
+    skipped: usize,
+    more_entries: bool,
+}
+
+/// Every entry counts towards [`MAX_ENTRIES`], readable or not. Names are checked
+/// before the file limit applies, so refused files cannot push a valid theme out.
+fn list_theme_files(entries: fs::ReadDir) -> FoundFiles {
     let mut names: Vec<OsString> = Vec::new();
     let mut bad_names = 0;
     let mut more_entries = false;
     for (seen, entry) in entries.enumerate() {
-        // Every entry counts, readable or not, json or not.
         if seen >= MAX_ENTRIES {
             more_entries = true;
             break;
@@ -365,7 +399,6 @@ pub fn load_dir(dir: &Path) -> Loaded {
         if !file_name.as_encoded_bytes().ends_with(b".json") {
             continue;
         }
-        // Checked before the file limit applies, so refused files cannot push a valid theme out.
         if split_file_name(&file_name).is_some() {
             names.push(file_name);
         } else {
@@ -375,101 +408,90 @@ pub fn load_dir(dir: &Path) -> Loaded {
     names.sort_by(|a, b| a.as_encoded_bytes().cmp(b.as_encoded_bytes()));
     let skipped = names.len().saturating_sub(MAX_FILES);
     names.truncate(MAX_FILES);
-
-    for file_name in &names {
-        let Some((name, suffix)) = split_file_name(file_name) else {
-            continue;
-        };
-        let label = match suffix {
-            Suffix::Light => format!("{name} (light)"),
-            Suffix::Dark => format!("{name} (dark)"),
-            Suffix::None => name.to_owned(),
-        };
-        let mut say = |note: Note| {
-            loaded.report.push(ReportLine {
-                name: Some(label.clone()),
-                note,
-            });
-        };
-        let (tokens, notes) =
-            match read_theme_file(&dir.join(file_name)).and_then(|bytes| parse(&bytes)) {
-                Ok(read) => read,
-                Err(problem) => {
-                    say(Note::Problem(problem));
-                    continue;
-                }
-            };
-        let mut resolved = match theme::resolve(&tokens) {
-            Ok(resolved) => resolved,
-            Err(refusal) => {
-                say(Note::Problem(FileProblem::Refused(refusal)));
-                continue;
-            }
-        };
-        let wrong_side = match suffix {
-            Suffix::Light if resolved.dark => Some(FileProblem::SaysLight),
-            Suffix::Dark if !resolved.dark => Some(FileProblem::SaysDark),
-            _ => None,
-        };
-        if let Some(problem) = wrong_side {
-            say(Note::Problem(problem));
-            continue;
-        }
-        // Names that differ only in ASCII capitals are one theme; the first spelling is kept.
-        let name = loaded
-            .themes
-            .iter()
-            .find(|t| t.name.eq_ignore_ascii_case(name))
-            .map_or(name, |t| t.name.as_str())
-            .to_owned();
-        if loaded
-            .themes
-            .iter()
-            .any(|t| t.name == name && t.dark == resolved.dark)
-        {
-            say(Note::Problem(FileProblem::Duplicate));
-            continue;
-        }
-        if !resolved.report.is_empty() {
-            say(Note::Adjusted(resolved.report.len()));
-        }
-        if notes.not_understood > 0 {
-            say(Note::NotUnderstood(notes.not_understood));
-        }
-        if notes.unknown > 0 {
-            say(Note::Unknown(notes.unknown));
-        }
-        if notes.aliases_ignored > 0 {
-            say(Note::AliasIgnored(notes.aliases_ignored));
-        }
-        resolved.name = name;
-        loaded.themes.push(resolved);
+    FoundFiles {
+        names,
+        bad_names,
+        skipped,
+        more_entries,
     }
-    let pairs: Vec<String> = loaded
+}
+
+/// Adds the file's theme, or a line that says why not, to `loaded`.
+fn load_file(path: &Path, name: &str, suffix: Suffix, loaded: &mut Loaded) {
+    let label = match suffix {
+        Suffix::Light => format!("{name} (light)"),
+        Suffix::Dark => format!("{name} (dark)"),
+        Suffix::None => name.to_owned(),
+    };
+    let mut say = |note: Note| {
+        loaded.report.push(ReportLine {
+            name: Some(label.clone()),
+            note,
+        });
+    };
+    let (tokens, notes) = match read_theme_file(path).and_then(|bytes| parse(&bytes)) {
+        Ok(read) => read,
+        Err(problem) => {
+            say(Note::Problem(problem));
+            return;
+        }
+    };
+    let mut resolved = match theme::resolve(&tokens) {
+        Ok(resolved) => resolved,
+        Err(refusal) => {
+            say(Note::Problem(FileProblem::Refused(refusal)));
+            return;
+        }
+    };
+    let wrong_side = match suffix {
+        Suffix::Light if resolved.dark => Some(FileProblem::SaysLight),
+        Suffix::Dark if !resolved.dark => Some(FileProblem::SaysDark),
+        _ => None,
+    };
+    if let Some(problem) = wrong_side {
+        say(Note::Problem(problem));
+        return;
+    }
+    // Names that differ only in ASCII capitals are one theme; the first spelling is kept.
+    let name = loaded
         .themes
         .iter()
-        .filter(|a| {
-            loaded
-                .themes
-                .iter()
-                .any(|b| b.name == a.name && b.dark != a.dark)
-        })
+        .find(|t| t.name.eq_ignore_ascii_case(name))
+        .map_or(name, |t| t.name.as_str())
+        .to_owned();
+    if loaded
+        .themes
+        .iter()
+        .any(|t| t.name == name && t.dark == resolved.dark)
+    {
+        say(Note::Problem(FileProblem::Duplicate));
+        return;
+    }
+    if !resolved.report.is_empty() {
+        say(Note::Adjusted(resolved.report.len()));
+    }
+    if notes.not_understood > 0 {
+        say(Note::NotUnderstood(notes.not_understood));
+    }
+    if notes.unknown > 0 {
+        say(Note::Unknown(notes.unknown));
+    }
+    if notes.aliases_ignored > 0 {
+        say(Note::AliasIgnored(notes.aliases_ignored));
+    }
+    resolved.name = name;
+    loaded.themes.push(resolved);
+}
+
+fn mark_pairs(themes: &mut [Resolved]) {
+    let pairs: Vec<String> = themes
+        .iter()
+        .filter(|a| themes.iter().any(|b| b.name == a.name && b.dark != a.dark))
         .map(|t| t.name.clone())
         .collect();
-    for t in &mut loaded.themes {
+    for t in themes {
         t.both_modes = pairs.contains(&t.name);
     }
-    for note in [
-        (bad_names > 0).then_some(Note::NamesNotAllowed(bad_names)),
-        (skipped > 0).then_some(Note::MoreFiles(skipped)),
-        more_entries.then_some(Note::MoreEntries),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        loaded.report.push(ReportLine { name: None, note });
-    }
-    loaded
 }
 
 #[cfg(test)]

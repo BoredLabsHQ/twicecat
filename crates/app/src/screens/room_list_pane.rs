@@ -9,7 +9,7 @@ use chrono::{Local, TimeZone};
 use iced::widget::text::Wrapping;
 use iced::widget::tooltip::{Position, Tooltip};
 use iced::widget::{
-    Column, button, checkbox, column, container, image, mouse_area, pick_list, row, scrollable,
+    Column, Row, button, checkbox, column, container, mouse_area, pick_list, row, scrollable,
     space, stack, text, text_input,
 };
 use iced::{Background, Color, Element, Fill, Length, border, mouse};
@@ -18,9 +18,9 @@ use twicecat_core::api::{
     SectionKey,
 };
 
-use crate::avatars::{AvatarState, Avatars, NEUTRAL_INITIALS, initials, placeholder_color};
+use crate::avatars::Avatars;
 use crate::calls::CallPill;
-use crate::dates::{day_label, time_label};
+use crate::dates::{self, day_label, time_label};
 use crate::drag::Zone;
 use crate::list_drop::{self, ListKey};
 use crate::notifications::muted_mark;
@@ -29,13 +29,13 @@ use crate::room_list::{
     empty_label, preview_line, row_height, row_name, spacer_heights, visible_range, voice_badge,
 };
 use crate::rooms::RoomsMessage;
-use crate::screens::{call, main_view};
+use crate::screens::{call, main_view, sidebar_menu};
 use crate::sections;
 use crate::sections::{
     EMPTY_HINT, Header, Line, More, Person, line_height, line_offsets, line_spacers, visible_lines,
 };
 use crate::settings::SettingsMessage;
-use crate::sidebar::SidebarState;
+
 use crate::sidebar_menu::SidebarMenuMessage;
 use crate::spaces::{GhostItem, SpacesMessage};
 use crate::state::{App, Message};
@@ -99,7 +99,6 @@ impl std::fmt::Display for AddAction {
 
 /// Every choice sends [`SidebarMenuMessage::Add`], which closes the card first.
 pub fn add_card(window_height: f32) -> Element<'static, Message> {
-    let close = || Message::SidebarMenu(SidebarMenuMessage::Close);
     let body = Column::with_children(AddAction::ALL.into_iter().map(|action| {
         kit::secondary_button(
             action.to_string(),
@@ -109,15 +108,7 @@ pub fn add_card(window_height: f32) -> Element<'static, Message> {
         .into()
     }))
     .spacing(tokens::S);
-    kit::dialog(
-        kit::dialog_header("Add", close()),
-        body.into(),
-        Some(kit::dialog_footer(vec![
-            kit::secondary_button("Close", Some(close())).into(),
-        ])),
-        crate::screens::sidebar_menu::CARD_WIDTH,
-        window_height,
-    )
+    sidebar_menu::frame("Add".to_owned(), body, window_height)
 }
 
 /// The choices of [`add_card`] as icons in a column, for the rail.
@@ -173,21 +164,6 @@ pub fn tab_label(tab: RoomListTab) -> &'static str {
     }
 }
 
-/// A badge count as text: `99+` above 99.
-///
-/// ```
-/// use twicecat_app::screens::room_list_pane::count_label;
-/// assert_eq!(count_label(7), "7");
-/// assert_eq!(count_label(100), "99+");
-/// ```
-pub fn count_label(count: u64) -> String {
-    if count > 99 {
-        "99+".to_owned()
-    } else {
-        count.to_string()
-    }
-}
-
 /// Its words ("Not encrypted") are the row's tooltip, never the glyph alone.
 pub const UNENCRYPTED_MARK: &str = Icon::LockOpen.glyph();
 /// The word at the right of the Starred header: the stars are the user's own.
@@ -224,8 +200,8 @@ pub fn rail_tip(
     match badge {
         Badge::None => {}
         Badge::Highlight(1) => parts.push("1 mention".to_owned()),
-        Badge::Highlight(count) => parts.push(format!("{} mentions", count_label(count))),
-        Badge::Count(count) => parts.push(format!("{} unread", count_label(count))),
+        Badge::Highlight(count) => parts.push(format!("{} mentions", kit::badge_text(count))),
+        Badge::Count(count) => parts.push(format!("{} unread", kit::badge_text(count))),
         Badge::Dot => parts.push("unread".to_owned()),
     }
     if let Some(call) = call {
@@ -351,20 +327,13 @@ pub const SORT_NOTE: &str = "Starred rooms and the sections you made keep your o
 /// The order of the rooms, and "Unreads first". Every choice is kept at once;
 /// the card stays open for the next one.
 pub fn sort_card(app: &App, window_height: f32) -> Element<'_, Message> {
-    let close = || Message::SidebarMenu(SidebarMenuMessage::Close);
     let body = column![
         kit::field(
             "Order",
-            kit::menu(
-                pick_list(
-                    SortOption::ALL,
-                    Some(SortOption(app.ui_settings.room_sort)),
-                    |option: SortOption| Message::SidebarMenu(SidebarMenuMessage::SetSort(
-                        option.0
-                    )),
-                )
-                .style(kit::menu_style)
-                .width(Fill),
+            kit::dropdown(
+                SortOption::ALL,
+                Some(SortOption(app.ui_settings.room_sort)),
+                |option: SortOption| Message::SidebarMenu(SidebarMenuMessage::SetSort(option.0)),
             ),
         ),
         checkbox(app.ui_settings.unread_first)
@@ -376,15 +345,7 @@ pub fn sort_card(app: &App, window_height: f32) -> Element<'_, Message> {
             .style(kit::muted),
     ]
     .spacing(tokens::M);
-    kit::dialog(
-        kit::dialog_header("Sort rooms", close()),
-        body.into(),
-        Some(kit::dialog_footer(vec![
-            kit::secondary_button("Close", Some(close())).into(),
-        ])),
-        crate::screens::sidebar_menu::CARD_WIDTH,
-        window_height,
-    )
+    sidebar_menu::frame("Sort rooms".to_owned(), body, window_height)
 }
 
 /// The header row of the expanded list. The clear button is a space while the
@@ -516,7 +477,7 @@ fn windowed_list(app: &App) -> Element<'_, Message> {
     let env = RowEnv {
         avatars: &app.avatars,
         density: app.density(),
-        now_ms: u64::try_from(Local::now().timestamp_millis()).unwrap_or(0),
+        now_ms: dates::now_ms(),
     };
     // In the sort's order.
     let order = app.flat_order();
@@ -605,7 +566,7 @@ fn sectioned_list<'a>(app: &'a App, lines: &[Line<'a>]) -> Element<'a, Message> 
     let env = RowEnv {
         avatars: &app.avatars,
         density,
-        now_ms: u64::try_from(Local::now().timestamp_millis()).unwrap_or(0),
+        now_ms: dates::now_ms(),
     };
     let rows = lines[range].iter().map(|line| match line {
         Line::Header(header) => section_header(app, header, density),
@@ -700,10 +661,7 @@ struct ListCue {
 
 fn list_cue(app: &App, key: &ListKey) -> ListCue {
     let dragging = app.list_drag.is_dragging();
-    let may_drag = matches!(
-        app.sidebar.state(),
-        SidebarState::Loaded | SidebarState::Full
-    );
+    let may_drag = app.sidebar.can_change();
     let refused = app.list_drag.refused().is_some_and(|t| t.item == *key);
     let mark = if refused {
         Mark::Refused
@@ -1144,43 +1102,9 @@ fn room_row_in<'a>(
             COMPACT_AVATAR_SLOT
         },
     );
-    // Text that does not wrap is drawn past its box, so the box clips it: the
-    // end of a long name never lands under what is right of it.
-    let mut title = row![
-        container(text(name).size(tokens::BODY).wrapping(Wrapping::None))
-            .width(Fill)
-            .clip(true)
-    ]
-    .spacing(tokens::S)
-    .align_y(iced::Center);
-    if let Some(mark) = unencrypted_mark(room) {
-        title = title.push(kit::tip(
-            text(mark).size(tokens::CAPTION),
-            Icon::LockOpen.label(),
-        ));
-    }
-    let mut marks = row![].spacing(tokens::XS).align_y(iced::Center);
-    if room.is_call_room {
-        marks = marks.push(kit::tag(VOICE_TAG));
-    }
-    if room.is_invite {
-        marks = marks.push(kit::tag("Invite"));
-    }
-    if let Some(mark) = muted_mark(mode) {
-        marks = marks.push(kit::tag(mark));
-    }
-    marks = marks
-        .push(call_pill(call))
-        .push(badge_view(badge_for(room), muted_mark(mode).is_some()));
+    let title = row_title(room, name, comfortable.then_some(env.now_ms));
+    let marks = row_marks(room, mode, call);
     let body: Element<'a, Message> = if comfortable {
-        if let Some(last) = &room.last_message {
-            title = title.push(
-                text(row_time(last.timestamp_ms, env.now_ms, &Local))
-                    .size(tokens::CAPTION)
-                    .wrapping(Wrapping::None)
-                    .style(kit::muted),
-            );
-        }
         let preview = preview_line(room).unwrap_or_default();
         column![
             title,
@@ -1228,6 +1152,54 @@ fn room_row_in<'a>(
         .into()
 }
 
+/// With `now_ms`, also the time of the last message.
+fn row_title<'a>(room: &RoomSummary, name: String, now_ms: Option<u64>) -> Row<'a, Message> {
+    // Text that does not wrap is drawn past its box, so the box clips it: the
+    // end of a long name never lands under what is right of it.
+    let mut title = row![
+        container(text(name).size(tokens::BODY).wrapping(Wrapping::None))
+            .width(Fill)
+            .clip(true)
+    ]
+    .spacing(tokens::S)
+    .align_y(iced::Center);
+    if let Some(mark) = unencrypted_mark(room) {
+        title = title.push(kit::tip(
+            text(mark).size(tokens::CAPTION),
+            Icon::LockOpen.label(),
+        ));
+    }
+    if let (Some(last), Some(now_ms)) = (&room.last_message, now_ms) {
+        title = title.push(
+            text(row_time(last.timestamp_ms, now_ms, &Local))
+                .size(tokens::CAPTION)
+                .wrapping(Wrapping::None)
+                .style(kit::muted),
+        );
+    }
+    title
+}
+
+fn row_marks<'a>(
+    room: &RoomSummary,
+    mode: Option<RoomNotificationModeView>,
+    call: Option<CallPill>,
+) -> Row<'a, Message> {
+    let mut marks = row![].spacing(tokens::XS).align_y(iced::Center);
+    if room.is_call_room {
+        marks = marks.push(kit::tag(VOICE_TAG));
+    }
+    if room.is_invite {
+        marks = marks.push(kit::tag("Invite"));
+    }
+    if let Some(mark) = muted_mark(mode) {
+        marks = marks.push(kit::tag(mark));
+    }
+    marks
+        .push(call_pill(call))
+        .push(badge_view(badge_for(room), muted_mark(mode).is_some()))
+}
+
 /// The text colour when unread, [`read_color`] when read, and that colour
 /// dimmed in Mute mode as far as it stays readable.
 pub(crate) fn channel_name_color(theme: &iced::Theme, emphasis: Emphasis) -> Color {
@@ -1245,13 +1217,8 @@ fn row_grounds(theme: &iced::Theme) -> [Color; 3] {
 }
 
 /// `color` moved `t` of the way to the list's background.
-fn toward_background(theme: &iced::Theme, color: Color, t: f32) -> Color {
-    let back = theme.palette().background;
-    Color::from_rgb(
-        color.r + (back.r - color.r) * t,
-        color.g + (back.g - color.g) * t,
-        color.b + (back.b - color.b) * t,
-    )
+fn toward_background(on: &iced::Theme, color: Color, t: f32) -> Color {
+    theme::mix(color, on.palette().background, t)
 }
 
 /// The muted colour, pulled toward the background until it does not outshine
@@ -1812,9 +1779,7 @@ fn speaker_dot<'a>(call: Option<CallPill>) -> Element<'a, Message> {
     .into()
 }
 
-/// The decoded image once it arrived, otherwise a placeholder with the initials
-/// of `name`, which must be sanitised already. `alpha` is the opacity, for the
-/// ghost.
+/// `name` must be sanitised already. `alpha` is the opacity, for the ghost.
 fn avatar_view_alpha<'a>(
     room: &RoomSummary,
     name: &str,
@@ -1822,53 +1787,18 @@ fn avatar_view_alpha<'a>(
     size: f32,
     alpha: f32,
 ) -> Element<'a, Message> {
-    let ready = room
-        .avatar
-        .as_ref()
-        .and_then(|id| avatars.state(id))
-        .and_then(|state| match state {
-            AvatarState::Ready(handle) => Some(handle),
-            AvatarState::Unavailable => None,
-        });
-    if let Some(handle) = ready {
-        return image(handle.clone())
-            .width(size)
-            .height(size)
-            .border_radius(size / 2.0)
-            .opacity(alpha)
-            .into();
-    }
-    let label = initials(name);
-    let fill = if label == NEUTRAL_INITIALS {
-        None
-    } else {
-        Some(placeholder_color(&room.id))
+    let look = kit::AvatarLook {
+        size,
+        radius: size / 2.0,
+        font: if size > COMPACT_AVATAR_SLOT {
+            tokens::BODY_LARGE
+        } else {
+            tokens::CAPTION
+        },
+        alpha,
     };
-    container(
-        text(label)
-            .size(if size > COMPACT_AVATAR_SLOT {
-                tokens::BODY_LARGE
-            } else {
-                tokens::CAPTION
-            })
-            .color(Color {
-                a: alpha,
-                ..Color::WHITE
-            }),
-    )
-    .width(size)
-    .height(size)
-    .center_x(size)
-    .center_y(size)
-    .style(move |t| container::Style {
-        background: Some(Background::Color(Color {
-            a: alpha,
-            ..fill.unwrap_or_else(|| theme::semantic(t).muted)
-        })),
-        border: border::rounded(size / 2.0),
-        ..container::Style::default()
-    })
-    .into()
+    kit::ready_avatar(room.avatar.as_ref(), avatars, look)
+        .unwrap_or_else(|| kit::initials_avatar(name, &room.id, look))
 }
 
 /// [`avatar_view_alpha`] at full strength.
@@ -1895,8 +1825,8 @@ pub(crate) fn call_pill<'a>(call: Option<CallPill>) -> Element<'a, Message> {
 pub(crate) fn badge_view<'a>(badge: Badge, muted: bool) -> Element<'a, Message> {
     match badge {
         Badge::None => space().width(0).into(),
-        Badge::Highlight(count) => pill(count_label(count), Tone::Highlight),
-        Badge::Count(count) if muted => pill(count_label(count), Tone::Muted),
+        Badge::Highlight(count) => pill(kit::badge_text(count), Tone::Highlight),
+        Badge::Count(count) if muted => pill(kit::badge_text(count), Tone::Muted),
         Badge::Count(count) => kit::count_badge(count),
         Badge::Dot => container(space().width(10).height(10))
             .style(|t| container::Style {
@@ -2144,10 +2074,10 @@ mod tests {
 
     #[test]
     fn count_labels_cap_at_99() {
-        assert_eq!(count_label(1), "1");
-        assert_eq!(count_label(99), "99");
-        assert_eq!(count_label(100), "99+");
-        assert_eq!(count_label(u64::MAX), "99+");
+        assert_eq!(kit::badge_text(1), "1");
+        assert_eq!(kit::badge_text(99), "99");
+        assert_eq!(kit::badge_text(100), "99+");
+        assert_eq!(kit::badge_text(u64::MAX), "99+");
     }
 
     #[test]

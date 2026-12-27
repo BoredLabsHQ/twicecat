@@ -714,7 +714,6 @@ impl Keymap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::composer_takes;
 
     const OTHER: Platform = Platform::Other;
     const MAC: Platform = Platform::Mac;
@@ -732,14 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn the_rebindable_rows_are_the_composer_chords() {
-        for shortcut in all_bound() {
-            assert_eq!(
-                shortcut.rebindable(),
-                composer_takes(shortcut),
-                "{shortcut:?}"
-            );
-        }
+    fn every_rebindable_shortcut_has_one_row() {
         assert_eq!(
             all_bound().iter().filter(|s| s.rebindable()).count(),
             REBINDABLE.len()

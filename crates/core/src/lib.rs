@@ -31,6 +31,7 @@ mod rooms;
 pub mod secrets;
 mod security;
 mod session;
+mod settings_file;
 mod spaces;
 mod sync;
 mod threads;

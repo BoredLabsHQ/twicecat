@@ -8,7 +8,7 @@ use twicecat_core::api::{
     RecoveryKey, RecoveryProgress, RecoveryStatus, SecurityStatus,
 };
 
-use crate::screens::login;
+use crate::browser_url;
 use crate::state::{App, Message};
 use crate::text_safety;
 
@@ -181,6 +181,27 @@ impl ReauthPrompt {
             waiting: false,
         }
     }
+
+    /// Takes the typed password to send it, and waits for the answer. `None` while an answer is
+    /// awaited or nothing is typed.
+    pub(crate) fn take_password(&mut self) -> Option<Password> {
+        if self.waiting || self.password.expose().is_empty() {
+            return None;
+        }
+        self.waiting = true;
+        self.failed = false;
+        Some(std::mem::replace(
+            &mut self.password,
+            Password::from(String::new()),
+        ))
+    }
+
+    /// The password was refused: the prompt asks again.
+    pub(crate) fn reject(&mut self) {
+        self.waiting = false;
+        self.failed = true;
+        self.password = Password::from(String::new());
+    }
 }
 
 impl fmt::Debug for ReauthPrompt {
@@ -345,7 +366,7 @@ pub fn is_backup_exists(error: &CoreError) -> bool {
     matches!(error, CoreError::Internal(text) if text.contains(BACKUP_EXISTS_PART))
 }
 
-fn failure_line(error: &CoreError) -> String {
+pub(crate) fn failure_line(error: &CoreError) -> String {
     let text = match error {
         CoreError::Internal(text) => text.clone(),
         other => other.to_string(),
@@ -357,30 +378,8 @@ impl App {
     pub(crate) fn on_security(&mut self, message: SecurityMessage) -> Task<Message> {
         use SecurityMessage as M;
         match message {
-            M::SetupRecovery => {
-                let model = &mut self.security;
-                if model.busy.is_some() || model.setup.is_some() {
-                    return Task::none();
-                }
-                model.notice = None;
-                model.progress = None;
-                model.busy = Some(Busy::SettingUp);
-                self.send(Command::EnableRecovery)
-            }
-            M::CopyKey => {
-                let Some(setup) = &self.security.setup else {
-                    return Task::none();
-                };
-                let key = setup.key.clone();
-                let text = key.expose().to_owned();
-                self.security.copied = Some(key);
-                self.security.copy_seq = self.security.copy_seq.wrapping_add(1);
-                let due = Message::Security(M::ClipboardDue(self.security.copy_seq));
-                Task::batch([
-                    clipboard::write(text),
-                    self.timer(CLIPBOARD_CLEAR_AFTER, due),
-                ])
-            }
+            M::SetupRecovery => self.set_up_recovery(),
+            M::CopyKey => self.copy_recovery_key(),
             M::ClipboardDue(seq) => {
                 if seq != self.security.copy_seq || self.security.copied.is_none() {
                     return Task::none();
@@ -398,16 +397,7 @@ impl App {
                     Task::none()
                 }
             }
-            M::ClipboardFlushed(held, key) => {
-                self.flushes_pending = self.flushes_pending.saturating_sub(1);
-                let clear = if should_clear_clipboard(held.as_ref().map(RecoveryKey::expose), &key)
-                {
-                    clipboard::write(String::new())
-                } else {
-                    Task::none()
-                };
-                self.exit_if_flushed(clear)
-            }
+            M::ClipboardFlushed(held, key) => self.finish_flush(held, key),
             M::RevealToggled(shown) => {
                 if let Some(setup) = &mut self.security.setup {
                     setup.revealed = shown;
@@ -433,16 +423,7 @@ impl App {
                 self.security.restore_input = input;
                 Task::none()
             }
-            M::RestoreSubmitted => {
-                let typed = self.security.restore_input.expose().trim();
-                if self.security.busy.is_some() || typed.is_empty() {
-                    return Task::none();
-                }
-                let key = RecoveryKey::from(typed);
-                self.security.notice = None;
-                self.security.busy = Some(Busy::Restoring);
-                self.send(Command::Recover { key })
-            }
+            M::RestoreSubmitted => self.submit_restore(),
             M::OpenRestore => {
                 self.security.overlay = Some(Overlay::Restore);
                 self.security.notice = None;
@@ -482,20 +463,7 @@ impl App {
                 self.security.notice = None;
                 Task::none()
             }
-            M::ResetConfirmed => {
-                if self.refuse_reset_during_sign_out() {
-                    self.security.overlay = None;
-                    return Task::none();
-                }
-                let model = &mut self.security;
-                if model.busy.is_some() || model.overlay != Some(Overlay::ResetConfirm) {
-                    return Task::none();
-                }
-                model.notice = None;
-                model.reset_started = true;
-                model.busy = Some(Busy::Resetting);
-                self.send(Command::ResetIdentity { password: None })
-            }
+            M::ResetConfirmed => self.confirm_reset(),
             M::ReauthInput(password) => {
                 if let Some(prompt) = self.security.reauth.as_mut().filter(|p| !p.waiting) {
                     prompt.password = password;
@@ -512,16 +480,7 @@ impl App {
                 }
                 Task::none()
             }
-            M::CancelApproval => {
-                let model = &mut self.security;
-                if !std::mem::take(&mut model.waiting_approval) {
-                    return Task::none();
-                }
-                model.busy = None;
-                model.reset_started = false;
-                model.notice = Some(format!("Reset cancelled. {BACKUP_GONE}"));
-                self.send(Command::CancelIdentityReset)
-            }
+            M::CancelApproval => self.cancel_approval(),
             M::BrowserOpened(ok) => {
                 if !ok && self.security.waiting_approval {
                     self.security.notice =
@@ -539,31 +498,8 @@ impl App {
                 self.security.notice = None;
                 Task::none()
             }
-            M::ChangeKeyRequested => {
-                let model = &mut self.security;
-                if model.busy.is_some()
-                    || model.setup.is_some()
-                    || model.status.recovery != RecoveryStatus::Enabled
-                {
-                    return Task::none();
-                }
-                model.notice = None;
-                model.overlay = Some(Overlay::ChangeKeyConfirm);
-                Task::none()
-            }
-            M::ChangeKeyConfirmed => {
-                let model = &mut self.security;
-                if model.busy.is_some()
-                    || model.overlay != Some(Overlay::ChangeKeyConfirm)
-                    || model.status.recovery != RecoveryStatus::Enabled
-                {
-                    return Task::none();
-                }
-                model.notice = None;
-                model.busy = Some(Busy::ChangingKey);
-                self.sessions.notice = None;
-                self.send(Command::ChangeRecoveryKey)
-            }
+            M::ChangeKeyRequested => self.request_key_change(),
+            M::ChangeKeyConfirmed => self.confirm_key_change(),
             M::ChangeKeyCancelled => {
                 let model = &mut self.security;
                 if model.busy.is_none() && model.overlay == Some(Overlay::ChangeKeyConfirm) {
@@ -572,6 +508,106 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    fn set_up_recovery(&mut self) -> Task<Message> {
+        let model = &mut self.security;
+        if model.busy.is_some() || model.setup.is_some() {
+            return Task::none();
+        }
+        model.notice = None;
+        model.progress = None;
+        model.busy = Some(Busy::SettingUp);
+        self.send(Command::EnableRecovery)
+    }
+
+    fn copy_recovery_key(&mut self) -> Task<Message> {
+        let Some(setup) = &self.security.setup else {
+            return Task::none();
+        };
+        let key = setup.key.clone();
+        let text = key.expose().to_owned();
+        self.security.copied = Some(key);
+        self.security.copy_seq = self.security.copy_seq.wrapping_add(1);
+        let due = Message::Security(SecurityMessage::ClipboardDue(self.security.copy_seq));
+        Task::batch([
+            clipboard::write(text),
+            self.timer(CLIPBOARD_CLEAR_AFTER, due),
+        ])
+    }
+
+    fn finish_flush(&mut self, held: Option<RecoveryKey>, key: RecoveryKey) -> Task<Message> {
+        self.flushes_pending = self.flushes_pending.saturating_sub(1);
+        let clear = if should_clear_clipboard(held.as_ref().map(RecoveryKey::expose), &key) {
+            clipboard::write(String::new())
+        } else {
+            Task::none()
+        };
+        self.exit_if_flushed(clear)
+    }
+
+    fn submit_restore(&mut self) -> Task<Message> {
+        let typed = self.security.restore_input.expose().trim();
+        if self.security.busy.is_some() || typed.is_empty() {
+            return Task::none();
+        }
+        let key = RecoveryKey::from(typed);
+        self.security.notice = None;
+        self.security.busy = Some(Busy::Restoring);
+        self.send(Command::Recover { key })
+    }
+
+    fn confirm_reset(&mut self) -> Task<Message> {
+        if self.refuse_reset_during_sign_out() {
+            self.security.overlay = None;
+            return Task::none();
+        }
+        let model = &mut self.security;
+        if model.busy.is_some() || model.overlay != Some(Overlay::ResetConfirm) {
+            return Task::none();
+        }
+        model.notice = None;
+        model.reset_started = true;
+        model.busy = Some(Busy::Resetting);
+        self.send(Command::ResetIdentity { password: None })
+    }
+
+    fn cancel_approval(&mut self) -> Task<Message> {
+        let model = &mut self.security;
+        if !std::mem::take(&mut model.waiting_approval) {
+            return Task::none();
+        }
+        model.busy = None;
+        model.reset_started = false;
+        model.notice = Some(format!("Reset cancelled. {BACKUP_GONE}"));
+        self.send(Command::CancelIdentityReset)
+    }
+
+    fn request_key_change(&mut self) -> Task<Message> {
+        let model = &mut self.security;
+        if model.busy.is_some()
+            || model.setup.is_some()
+            || model.status.recovery != RecoveryStatus::Enabled
+        {
+            return Task::none();
+        }
+        model.notice = None;
+        model.overlay = Some(Overlay::ChangeKeyConfirm);
+        Task::none()
+    }
+
+    fn confirm_key_change(&mut self) -> Task<Message> {
+        let model = &mut self.security;
+        if model.busy.is_some()
+            || model.overlay != Some(Overlay::ChangeKeyConfirm)
+            || model.status.recovery != RecoveryStatus::Enabled
+        {
+            return Task::none();
+        }
+        model.notice = None;
+        model.busy = Some(Busy::ChangingKey);
+        self.sessions.notice = None;
+        self.send(Command::ChangeRecoveryKey)
     }
 
     /// Esc over a security screen: it only cancels or backs out, never confirms, and is
@@ -656,11 +692,11 @@ impl App {
         let Some(prompt) = self.security.reauth.as_mut() else {
             return Task::none();
         };
-        if prompt.waiting || prompt.password.expose().is_empty() {
+        let action = prompt.action;
+        let Some(password) = prompt.take_password() else {
             return Task::none();
-        }
-        let password = std::mem::replace(&mut prompt.password, Password::from(String::new()));
-        let command = match prompt.action {
+        };
+        let command = match action {
             ReauthAction::ResetIdentity => Command::ResetIdentity {
                 password: Some(password),
             },
@@ -670,8 +706,6 @@ impl App {
             // The Sessions screen asks for its own password.
             ReauthAction::DeleteDevices => return Task::none(),
         };
-        prompt.waiting = true;
-        prompt.failed = false;
         self.security.busy = Some(Busy::Resetting);
         self.send(command)
     }
@@ -805,9 +839,7 @@ impl App {
         model.waiting_approval = false;
         let line = match (error, model.reauth.as_mut()) {
             (CoreError::ReauthFailed, Some(prompt)) => {
-                prompt.waiting = false;
-                prompt.failed = true;
-                prompt.password = Password::from(String::new());
+                prompt.reject();
                 model.reset_started = reset;
                 "That password was not accepted.".to_owned()
             }
@@ -832,10 +864,10 @@ impl App {
             // The Sessions screen's.
             return Task::none();
         }
-        match login::check_browser_url(url.expose()) {
+        match browser_url::check_browser_url(url.expose()) {
             Ok(link) if link.as_str().starts_with("https://") => {
                 self.security.waiting_approval = true;
-                Task::perform(async move { login::open_in_browser(&link) }, |ok| {
+                Task::perform(async move { browser_url::open_in_browser(&link) }, |ok| {
                     Message::Security(SecurityMessage::BrowserOpened(ok))
                 })
             }

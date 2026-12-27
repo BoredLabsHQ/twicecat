@@ -301,6 +301,11 @@ impl SidebarModel {
         }
     }
 
+    /// Whether the user can change the layout.
+    pub fn can_change(&self) -> bool {
+        self.check_open().is_ok()
+    }
+
     /// Saves the new layout; the task yields whether that worked. A change that
     /// changes nothing succeeds without a save. Rail moves need
     /// [`Self::apply_known`].
@@ -380,14 +385,7 @@ fn change(layout: &mut SidebarLayout, op: Op, known: &[RoomId]) -> Result<Change
             folder.open = !folder.open;
         }
         Op::ToggleSection { space, key } => {
-            let at = match layout.spaces.iter().position(|s| s.space == space) {
-                Some(at) => at,
-                None => {
-                    layout.spaces.push(SpaceLayout::new(space));
-                    layout.spaces.len() - 1
-                }
-            };
-            let collapsed = &mut layout.spaces[at].collapsed;
+            let collapsed = &mut record_mut(layout, space).collapsed;
             match collapsed.iter().position(|k| *k == key) {
                 Some(n) => {
                     collapsed.remove(n);
@@ -402,7 +400,7 @@ fn change(layout: &mut SidebarLayout, op: Op, known: &[RoomId]) -> Result<Change
         Op::MoveFolder { id, dir } => {
             materialize(layout, known);
             let at = folder_index(layout, id).ok_or(Refused::Unknown)?;
-            let Some(to) = step(&layout.rail, at, dir, |e| drawn(e, known)) else {
+            let Some(to) = step(&layout.rail, at, dir, |e| is_drawn(e, known)) else {
                 return Ok(Change::Nothing);
             };
             let entry = layout.rail.remove(at);
@@ -443,20 +441,7 @@ fn change(layout: &mut SidebarLayout, op: Op, known: &[RoomId]) -> Result<Change
             };
             record.starred.remove(at);
         }
-        Op::NewSection { space, name, room } => {
-            let record = record_mut(layout, space);
-            let id = (0..=u16::MAX)
-                .find(|n| record.custom.iter().all(|c| c.id != *n))
-                .ok_or(Refused::Full)?;
-            let rooms = match room {
-                Some(room) => {
-                    take_room_out(record, &room);
-                    vec![room]
-                }
-                None => Vec::new(),
-            };
-            record.custom.push(CustomSection { id, name, rooms });
-        }
+        Op::NewSection { space, name, room } => return new_section(layout, space, name, room),
         Op::RenameSection { space, id, name } => {
             let section = section_mut(layout, &space, id).ok_or(Refused::Unknown)?;
             if section.name == name {
@@ -481,67 +466,18 @@ fn change(layout: &mut SidebarLayout, op: Op, known: &[RoomId]) -> Result<Change
             key,
             dir,
             drawn,
-        } => {
-            let at = drawn
-                .iter()
-                .position(|k| *k == key)
-                .ok_or(Refused::Unknown)?;
-            let Some(to) = step(&drawn, at, dir, |_| true) else {
-                return Ok(Change::Nothing);
-            };
-            let record = record_mut(layout, space);
-            let mut swapped = drawn;
-            swapped.swap(at, to);
-            let order = merge_order(swapped, &record.order);
-            // Refused here, before `fits` is checked, so the state does not
-            // become `Full` and other changes stay possible.
-            if order.len() > MAX_SECTION_KEYS {
-                return Err(Refused::Full);
-            }
-            record.order = order;
-        }
+        } => return move_section(layout, space, &key, dir, drawn),
         Op::MoveRoomToSection {
             space,
             room,
             section,
-        } => {
-            let record = existing_record_mut(layout, &space).ok_or(Refused::Unknown)?;
-            let target = record
-                .custom
-                .iter()
-                .find(|c| c.id == section)
-                .ok_or(Refused::Unknown)?;
-            if target.rooms.contains(&room) {
-                return Ok(Change::Nothing);
-            }
-            take_room_out(record, &room);
-            if let Some(target) = record.custom.iter_mut().find(|c| c.id == section) {
-                target.rooms.push(room);
-            }
-        }
+        } => return move_room_to_section(layout, &space, room, section),
         Op::MoveRoomInSection {
             space,
             room,
             dir,
             drawn,
-        } => {
-            let record = existing_record_mut(layout, &space).ok_or(Refused::Unknown)?;
-            let section = record
-                .custom
-                .iter_mut()
-                .find(|c| c.rooms.contains(&room))
-                .ok_or(Refused::Unknown)?;
-            let at = section
-                .rooms
-                .iter()
-                .position(|r| *r == room)
-                .ok_or(Refused::Unknown)?;
-            let Some(to) = step(&section.rooms, at, dir, |r| drawn.contains(r)) else {
-                return Ok(Change::Nothing);
-            };
-            let moved = section.rooms.remove(at);
-            section.rooms.insert(to, moved);
-        }
+        } => return move_room_in_section(layout, &space, &room, dir, &drawn),
         Op::RoomToDefault { space, room } => {
             let Some(record) = existing_record_mut(layout, &space) else {
                 return Ok(Change::Nothing);
@@ -550,15 +486,112 @@ fn change(layout: &mut SidebarLayout, op: Op, known: &[RoomId]) -> Result<Change
                 return Ok(Change::Nothing);
             }
         }
-        Op::UngroupFolder(id) => {
-            let at = folder_index(layout, id).ok_or(Refused::Unknown)?;
-            let RailEntry::Folder(folder) = layout.rail.remove(at) else {
-                return Err(Refused::Unknown);
-            };
-            for (n, space) in folder.spaces.into_iter().enumerate() {
-                layout.rail.insert(at + n, RailEntry::Space(space));
-            }
+        Op::UngroupFolder(id) => return ungroup_folder(layout, id),
+    }
+    Ok(Change::Done)
+}
+
+fn new_section(
+    layout: &mut SidebarLayout,
+    space: RoomId,
+    name: SidebarLabel,
+    room: Option<RoomId>,
+) -> Result<Change, Refused> {
+    let record = record_mut(layout, space);
+    let id = lowest_free_id(|n| record.custom.iter().any(|c| c.id == n))?;
+    let rooms = match room {
+        Some(room) => {
+            take_room_out(record, &room);
+            vec![room]
         }
+        None => Vec::new(),
+    };
+    record.custom.push(CustomSection { id, name, rooms });
+    Ok(Change::Done)
+}
+
+fn move_section(
+    layout: &mut SidebarLayout,
+    space: RoomId,
+    key: &SectionKey,
+    dir: Dir,
+    drawn: Vec<SectionKey>,
+) -> Result<Change, Refused> {
+    let at = drawn
+        .iter()
+        .position(|k| k == key)
+        .ok_or(Refused::Unknown)?;
+    let Some(to) = step(&drawn, at, dir, |_| true) else {
+        return Ok(Change::Nothing);
+    };
+    let record = record_mut(layout, space);
+    let mut swapped = drawn;
+    swapped.swap(at, to);
+    let order = merge_order(swapped, &record.order);
+    // Refused here, before `fits` is checked, so the state does not
+    // become `Full` and other changes stay possible.
+    if order.len() > MAX_SECTION_KEYS {
+        return Err(Refused::Full);
+    }
+    record.order = order;
+    Ok(Change::Done)
+}
+
+fn move_room_to_section(
+    layout: &mut SidebarLayout,
+    space: &RoomId,
+    room: RoomId,
+    section: u16,
+) -> Result<Change, Refused> {
+    let record = existing_record_mut(layout, space).ok_or(Refused::Unknown)?;
+    let target = record
+        .custom
+        .iter()
+        .find(|c| c.id == section)
+        .ok_or(Refused::Unknown)?;
+    if target.rooms.contains(&room) {
+        return Ok(Change::Nothing);
+    }
+    take_room_out(record, &room);
+    if let Some(target) = record.custom.iter_mut().find(|c| c.id == section) {
+        target.rooms.push(room);
+    }
+    Ok(Change::Done)
+}
+
+fn move_room_in_section(
+    layout: &mut SidebarLayout,
+    space: &RoomId,
+    room: &RoomId,
+    dir: Dir,
+    drawn: &[RoomId],
+) -> Result<Change, Refused> {
+    let record = existing_record_mut(layout, space).ok_or(Refused::Unknown)?;
+    let section = record
+        .custom
+        .iter_mut()
+        .find(|c| c.rooms.contains(room))
+        .ok_or(Refused::Unknown)?;
+    let at = section
+        .rooms
+        .iter()
+        .position(|r| r == room)
+        .ok_or(Refused::Unknown)?;
+    let Some(to) = step(&section.rooms, at, dir, |r| drawn.contains(r)) else {
+        return Ok(Change::Nothing);
+    };
+    let moved = section.rooms.remove(at);
+    section.rooms.insert(to, moved);
+    Ok(Change::Done)
+}
+
+fn ungroup_folder(layout: &mut SidebarLayout, id: u16) -> Result<Change, Refused> {
+    let at = folder_index(layout, id).ok_or(Refused::Unknown)?;
+    let RailEntry::Folder(folder) = layout.rail.remove(at) else {
+        return Err(Refused::Unknown);
+    };
+    for (n, space) in folder.spaces.into_iter().enumerate() {
+        layout.rail.insert(at + n, RailEntry::Space(space));
     }
     Ok(Change::Done)
 }
@@ -579,8 +612,12 @@ pub(crate) fn materialized(layout: &SidebarLayout, known: &[RoomId]) -> SidebarL
     copy
 }
 
+/// A space the core reports, or a folder with at least one.
 pub(crate) fn is_drawn(entry: &RailEntry, known: &[RoomId]) -> bool {
-    drawn(entry, known)
+    match entry {
+        RailEntry::Space(id) => known.contains(id),
+        RailEntry::Folder(folder) => folder.spaces.iter().any(|id| known.contains(id)),
+    }
 }
 
 /// Added empty when the layout has none.
@@ -627,17 +664,27 @@ fn take_room_out(record: &mut SpaceLayout, room: &RoomId) -> bool {
 /// right after the key that preceded it.
 fn merge_order(drawn: Vec<SectionKey>, stored: &[SectionKey]) -> Vec<SectionKey> {
     let mut out = drawn;
-    for (n, key) in stored.iter().enumerate() {
-        if out.contains(key) {
+    insert_missing(&mut out, stored);
+    out
+}
+
+/// Puts each key of `reference` that `order` lacks right after the one before it
+/// there.
+pub(crate) fn insert_missing(order: &mut Vec<SectionKey>, reference: &[SectionKey]) {
+    for (n, key) in reference.iter().enumerate() {
+        if order.contains(key) {
             continue;
         }
-        let after = stored[..n]
+        let after = reference[..n]
             .iter()
             .rev()
-            .find_map(|earlier| out.iter().position(|k| k == earlier));
-        out.insert(after.map_or(0, |p| p + 1), key.clone());
+            .find_map(|earlier| order.iter().position(|k| k == earlier));
+        order.insert(after.map_or(0, |p| p + 1), key.clone());
     }
-    out
+}
+
+fn lowest_free_id(taken: impl Fn(u16) -> bool) -> Result<u16, Refused> {
+    (0..=u16::MAX).find(|id| !taken(*id)).ok_or(Refused::Full)
 }
 
 fn folder_mut(layout: &mut SidebarLayout, id: u16) -> Option<&mut FolderLayout> {
@@ -680,14 +727,6 @@ fn materialize(layout: &mut SidebarLayout, known: &[RoomId]) {
     }
 }
 
-/// A space the core reports, or a folder with at least one.
-fn drawn(entry: &RailEntry, known: &[RoomId]) -> bool {
-    match entry {
-        RailEntry::Space(id) => known.contains(id),
-        RailEntry::Folder(folder) => folder.spaces.iter().any(|id| known.contains(id)),
-    }
-}
-
 /// The nearest item to `from` in direction `dir` that `visible` accepts.
 fn step<T>(items: &[T], from: usize, dir: Dir, visible: impl Fn(&T) -> bool) -> Option<usize> {
     match dir {
@@ -707,7 +746,7 @@ fn move_space(
         .iter()
         .position(|entry| matches!(entry, RailEntry::Space(s) if s == id))
     {
-        let Some(to) = step(&layout.rail, at, dir, |e| drawn(e, known)) else {
+        let Some(to) = step(&layout.rail, at, dir, |e| is_drawn(e, known)) else {
             return Ok(Change::Nothing);
         };
         let entry = layout.rail.remove(at);
@@ -783,9 +822,7 @@ fn move_to_folder(
             folder.spaces.push(id);
         }
         FolderTarget::New(name) => {
-            let new_id = (0..=u16::MAX)
-                .find(|n| folder_index(layout, *n).is_none())
-                .ok_or(Refused::Full)?;
+            let new_id = lowest_free_id(|n| folder_index(layout, n).is_some())?;
             let at = take_out(layout, &id).ok_or(Refused::Unknown)?;
             layout.rail.insert(
                 at,

@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::Duration;
 
 use futures_util::StreamExt as _;
@@ -22,8 +22,8 @@ use livekit::options::{
 };
 use livekit::prelude::{
     DataPacket, LocalAudioTrack, LocalParticipant, LocalTrack, LocalVideoTrack, Participant,
-    RemoteAudioTrack, RemoteParticipant, RemoteTrack, RemoteTrackPublication, Room, RoomEvent,
-    RoomOptions, TrackKind, TrackSource,
+    RemoteAudioTrack, RemoteParticipant, RemoteTrack, RemoteTrackPublication, Room, RoomError,
+    RoomEvent, RoomOptions, TrackKind, TrackPublication, TrackSid, TrackSource,
 };
 use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
@@ -39,6 +39,7 @@ use super::capture::{Capture, CaptureSerial, Captured, PusherSlot};
 use super::cleaning::{ANNOUNCE_KEY, Claim, Cleaning};
 use super::encoder::{self, Sending};
 use super::jwt::SfuAccess;
+use super::media_thread;
 use super::video::{FramePusher, LocalSend, PatternSender, Videos};
 use super::{UserVolumes, user_volume};
 use crate::api::{
@@ -145,9 +146,13 @@ pub(crate) fn user_of(identity: &str) -> &str {
     identity.rsplit_once(':').map_or(identity, |(user, _)| user)
 }
 
+fn sample_to_i16(sample: f32) -> i16 {
+    (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
+}
+
 fn to_i16(frame: &twicecat_audio::Frame, out: &mut [i16; FRAME_LEN]) {
     for (o, s) in out.iter_mut().zip(frame) {
-        *o = (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+        *o = sample_to_i16(*s);
     }
 }
 
@@ -240,7 +245,7 @@ impl Players {
             let flag = input.cleaning_flag();
             self.playing.insert(
                 key.clone(),
-                (id, spawn_audio_task(read_track(stream, input))),
+                (id, media_thread::AUDIO.spawn(read_track(stream, input))),
             );
             if let (Some(cleaning), Feed::Voice) = (&self.cleaning, feed) {
                 cleaning.add(identity, id, flag);
@@ -269,6 +274,20 @@ enum Frames {
         serial: CaptureSerial,
         size: Option<(u32, u32)>,
     },
+}
+
+/// Our own pipeline already did echo cancellation, noise suppression and gain.
+const UNPROCESSED: AudioSourceOptions = AudioSourceOptions {
+    echo_cancellation: false,
+    noise_suppression: false,
+    auto_gain_control: false,
+};
+
+async fn unpublish(room: &Room, sid: &TrackSid, what: &str) {
+    let us = room.local_participant();
+    if us.unpublish_track(sid).await.is_err() {
+        tracing::debug!("the {what} was gone already");
+    }
 }
 
 /// Whether to mute (`Some(true)`) or unmute (`Some(false)`) one of our tracks
@@ -416,48 +435,16 @@ impl SfuConnection {
                 local: room.local_participant().identity(),
                 index,
             });
-            let source = NativeAudioSource::new(
-                // Our own pipeline already did echo cancellation, noise
-                // suppression and gain.
-                AudioSourceOptions {
-                    echo_cancellation: false,
-                    noise_suppression: false,
-                    auto_gain_control: false,
-                },
-                SAMPLE_RATE,
-                1,
-                SOURCE_QUEUE_MS,
-            );
-            let local = LocalAudioTrack::create_audio_track(
-                "microphone",
-                RtcAudioSource::Native(source.clone()),
-            );
-            let published = room
-                .local_participant()
-                .publish_track(
-                    LocalTrack::Audio(local.clone()),
-                    TrackPublishOptions {
-                        source: TrackSource::Microphone,
-                        audio_encoding: Some(AudioEncoding {
-                            max_bitrate: u64::from(publish.bitrate_kbps) * 1000,
-                        }),
-                        // DTX: near-free silence. RED: redundant packets
-                        // against loss.
-                        dtx: true,
-                        red: true,
-                        ..TrackPublishOptions::default()
-                    },
-                )
-                .await;
-            if published.is_err() {
+            let source = NativeAudioSource::new(UNPROCESSED, SAMPLE_RATE, 1, SOURCE_QUEUE_MS);
+            let Ok(local) = publish_microphone(&room, &source, publish.bitrate_kbps).await else {
                 // The room keeps its connection (and its subscriptions to
                 // everyone's media) until it is closed: dropping it is not
                 // enough (livekit 0.15.0).
                 let _ = room.close().await;
                 return Err(CoreError::Call("could not publish the microphone".into()));
-            }
+            };
             if let Some(outgoing) = publish.outgoing {
-                tasks.push(spawn_audio_task(send_microphone(outgoing, source)));
+                tasks.push(media_thread::AUDIO.spawn(send_microphone(outgoing, source)));
             }
             let reconnected = Arc::new(Notify::new());
             tasks.push(tokio::spawn(announce(
@@ -625,16 +612,7 @@ impl SfuConnection {
         use twicecat_video::audio_share::{CHANNELS, SAMPLE_RATE as SHARE_RATE, ShareAudio};
 
         self.stop_share_sound().await;
-        let source = NativeAudioSource::new(
-            AudioSourceOptions {
-                echo_cancellation: false,
-                noise_suppression: false,
-                auto_gain_control: false,
-            },
-            SHARE_RATE,
-            CHANNELS,
-            SOURCE_QUEUE_MS,
-        );
+        let source = NativeAudioSource::new(UNPROCESSED, SHARE_RATE, CHANNELS, SOURCE_QUEUE_MS);
         let (tx, rx) = mpsc::channel::<Vec<f32>>(SHARE_SOUND_QUEUE);
         let capture = ShareAudio::start(Box::new(move |samples| {
             // A full queue (the call side stalled) drops the newest block.
@@ -665,7 +643,7 @@ impl SfuConnection {
             drop(capture);
             return Err(CoreError::Call("could not publish the shared sound".into()));
         }
-        let task = spawn_audio_task(send_share_sound(rx, source));
+        let task = media_thread::AUDIO.spawn(send_share_sound(rx, source));
         self.share_sound = Some(SentShareSound {
             held: false,
             track,
@@ -687,15 +665,7 @@ impl SfuConnection {
             let capture = sent.capture;
             let _ = tokio::task::spawn_blocking(move || drop(capture)).await;
         }
-        if self
-            .room
-            .local_participant()
-            .unpublish_track(&sent.track.sid())
-            .await
-            .is_err()
-        {
-            tracing::debug!("the shared sound track was gone already");
-        }
+        unpublish(&self.room, &sent.track.sid(), "shared sound track").await;
     }
 
     pub(crate) fn share_sound_sent(&self) -> bool {
@@ -744,15 +714,7 @@ impl SfuConnection {
             }
         };
         tokio::time::sleep(ENCODER_DRAIN).await;
-        if self
-            .room
-            .local_participant()
-            .unpublish_track(&sent.track.sid())
-            .await
-            .is_err()
-        {
-            tracing::debug!("the video track was gone already");
-        }
+        unpublish(&self.room, &sent.track.sid(), "video track").await;
         self.start_video(kind, quality, sending, source).await
     }
 
@@ -761,15 +723,7 @@ impl SfuConnection {
         if let Some(sent) = self.videos_sent.remove(&kind) {
             self.videos.remove(&sent.id);
             let (_, track) = sent.stop_frames().await;
-            if self
-                .room
-                .local_participant()
-                .unpublish_track(&track.sid())
-                .await
-                .is_err()
-            {
-                tracing::debug!("the video track was gone already");
-            }
+            unpublish(&self.room, &track.sid(), "video track").await;
         }
     }
 
@@ -803,30 +757,22 @@ impl SfuConnection {
     fn apply_hold(&mut self) {
         let held = self.held;
         for sent in self.videos_sent.values_mut() {
-            match hold_step(held, sent.track.is_muted(), sent.held) {
-                Some(true) => {
-                    sent.track.mute();
-                    sent.held = true;
+            if let Some(mute) = hold_step(held, sent.track.is_muted(), sent.held) {
+                match mute {
+                    true => sent.track.mute(),
+                    false => sent.track.unmute(),
                 }
-                Some(false) => {
-                    sent.track.unmute();
-                    sent.held = false;
-                }
-                None => {}
+                sent.held = mute;
             }
         }
-        if let Some(sent) = self.share_sound.as_mut() {
-            match hold_step(held, sent.track.is_muted(), sent.held) {
-                Some(true) => {
-                    sent.track.mute();
-                    sent.held = true;
-                }
-                Some(false) => {
-                    sent.track.unmute();
-                    sent.held = false;
-                }
-                None => {}
+        if let Some(sent) = self.share_sound.as_mut()
+            && let Some(mute) = hold_step(held, sent.track.is_muted(), sent.held)
+        {
+            match mute {
+                true => sent.track.mute(),
+                false => sent.track.unmute(),
             }
+            sent.held = mute;
         }
     }
 
@@ -940,21 +886,18 @@ struct SentShareSound {
 /// In 10 ms stereo frames.
 #[cfg(target_os = "linux")]
 async fn send_share_sound(mut blocks: mpsc::Receiver<Vec<f32>>, source: NativeAudioSource) {
-    const CHANNELS: usize = 2;
-    let frame = FRAME_LEN * CHANNELS;
+    use twicecat_video::audio_share::{CHANNELS, SAMPLE_RATE};
+    let samples_per_channel = SAMPLE_RATE / 100;
+    let frame = (samples_per_channel * CHANNELS) as usize;
     let mut pending: Vec<i16> = Vec::with_capacity(frame * 4);
     while let Some(block) = blocks.recv().await {
-        pending.extend(
-            block
-                .iter()
-                .map(|&x| (x.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16),
-        );
+        pending.extend(block.into_iter().map(sample_to_i16));
         while pending.len() >= frame {
             let audio = AudioFrame {
                 data: pending[..frame].into(),
                 sample_rate: SAMPLE_RATE,
-                num_channels: CHANNELS as u32,
-                samples_per_channel: FRAME_LEN as u32,
+                num_channels: CHANNELS,
+                samples_per_channel,
             };
             if source.capture_frame(&audio).await.is_err() {
                 tracing::debug!("a shared sound frame was rejected by the call track");
@@ -982,33 +925,6 @@ async fn send_microphone(mut outgoing: Outgoing, source: NativeAudioSource) {
             if source.capture_frame(&audio).await.is_err() {
                 tracing::warn!("microphone frame rejected by the call track");
             }
-        }
-    }
-}
-
-/// Runs a task that moves call audio between LiveKit and our voice engine on
-/// its own thread, one for every call track. LiveKit's queues are short (100 ms
-/// of decoded audio, 50 ms in the microphone source), so a task waiting behind
-/// the core's other work for longer is heard as gaps.
-fn spawn_audio_task(task: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
-    static AUDIO: OnceLock<Option<tokio::runtime::Handle>> = OnceLock::new();
-    let handle = AUDIO.get_or_init(|| {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .ok()?;
-        let handle = runtime.handle().clone();
-        std::thread::Builder::new()
-            .name("twicecat-call-audio".into())
-            .spawn(move || runtime.block_on(std::future::pending::<()>()))
-            .ok()?;
-        Some(handle)
-    });
-    match handle {
-        Some(handle) => handle.spawn(task),
-        None => {
-            tracing::warn!("no thread for call audio; it runs on the core's runtime");
-            tokio::spawn(task)
         }
     }
 }
@@ -1079,6 +995,239 @@ impl EventContext {
     }
 }
 
+/// What one SFU's events told us about its participants.
+struct RoomWatch {
+    cx: EventContext,
+    /// Who speaks on this SFU, as last seen starting.
+    talkers: HashMap<String, Participant>,
+    /// The voices we play, to read what their senders say about them.
+    heard: HashMap<String, (RemoteParticipant, RemoteTrackPublication)>,
+    /// What each participant last announced about its voice.
+    said: HashMap<String, String>,
+}
+
+impl RoomWatch {
+    /// Reads again what the voices we play say about themselves.
+    fn reread_claims(&self) {
+        for identity in self.heard.keys() {
+            self.reread_claim(identity);
+        }
+    }
+
+    fn reread_claim(&self, identity: &str) {
+        if let Some((participant, publication)) = self.heard.get(identity) {
+            let said = self.said.get(identity).map(String::as_str);
+            self.cx.read_claim(participant, publication, said);
+        }
+    }
+
+    fn sound_subscribed(
+        &mut self,
+        track: RemoteAudioTrack,
+        publication: RemoteTrackPublication,
+        participant: RemoteParticipant,
+    ) {
+        let key = feed_key(&participant, &publication);
+        if key.1 == Feed::Voice {
+            self.heard.insert(key.0.clone(), (participant, publication));
+            self.reread_claim(&key.0);
+        }
+        self.cx.with_players(|p| {
+            // A new track of the same identity and feed replaces the old one.
+            p.stop(&key, self.cx.voice.as_ref());
+            p.tracks.insert(key, track);
+        });
+    }
+
+    fn sound_unsubscribed(
+        &mut self,
+        publication: &RemoteTrackPublication,
+        participant: &RemoteParticipant,
+    ) {
+        let key = feed_key(participant, publication);
+        if key.1 == Feed::Voice {
+            self.heard.remove(&key.0);
+            self.cx.cleaning.set_claim(&key.0, Claim::None);
+        }
+        self.cx.with_players(|p| {
+            p.tracks.remove(&key);
+        });
+    }
+
+    fn announced(&mut self, participant: &RemoteParticipant, payload: &[u8]) {
+        let identity = participant.identity().as_str().to_owned();
+        match announced_value(payload) {
+            Some(value) => self.said.insert(identity.clone(), value),
+            None => self.said.remove(&identity),
+        };
+        self.reread_claim(&identity);
+    }
+
+    fn participant_left(&mut self, identity: &str) {
+        self.talkers.remove(identity);
+        self.heard.remove(identity);
+        self.said.remove(identity);
+        self.cx.cleaning.set_claim(identity, Claim::None);
+        self.cx.with_players(|p| p.forget(identity));
+        self.cx.videos.remove_identity(&self.cx.key, identity);
+        self.cx.flags(|f| {
+            if let Some(s) = f.speaking.get_mut(&self.cx.key) {
+                s.remove(identity);
+            }
+            f.muted.remove(identity);
+        });
+    }
+
+    /// LiveKit lists only the participants whose speaking changed and started;
+    /// each participant's own flag is current. Taking the list as the whole set
+    /// would clear everyone still talking whenever someone else begins.
+    fn speakers_changed(&mut self, speakers: Vec<Participant>) {
+        for p in speakers {
+            self.talkers.insert(p.identity().as_str().to_owned(), p);
+        }
+        self.talkers.retain(|_, p| p.is_speaking());
+        let now = self.talkers.keys().cloned().collect();
+        self.cx.flags(|f| {
+            f.speaking.insert(self.cx.key.clone(), now);
+        });
+    }
+
+    fn mute_changed(&self, participant: &Participant, publication: &TrackPublication, muted: bool) {
+        match publication.kind() {
+            TrackKind::Video => self
+                .cx
+                .videos
+                .set_muted(&VideoTrackId::from(publication.sid().as_str()), muted),
+            TrackKind::Audio if Feed::of(publication.source()) == Feed::Voice => {
+                let identity = participant.identity().as_str().to_owned();
+                self.cx.flags(|f| {
+                    if muted {
+                        f.muted.insert(identity);
+                    } else {
+                        f.muted.remove(&identity);
+                    }
+                });
+            }
+            TrackKind::Audio => {}
+        }
+    }
+
+    fn reannounce(&self) {
+        if let Some(reannounce) = &self.cx.reannounce {
+            reannounce.notify_one();
+        }
+    }
+
+    /// Returns whether the room goes on.
+    async fn on_event(&mut self, event: RoomEvent, key_index: Option<&KeyIndex>) -> bool {
+        match event {
+            // Also after a full reconnect, which republishes with a fresh
+            // encryptor.
+            RoomEvent::LocalTrackPublished { .. } => {
+                if let Some(k) = key_index {
+                    k.apply();
+                }
+            }
+            RoomEvent::TrackSubscribed {
+                track: RemoteTrack::Audio(track),
+                publication,
+                participant,
+            } => self.sound_subscribed(track, publication, participant),
+            RoomEvent::TrackSubscribed {
+                track: RemoteTrack::Video(track),
+                publication,
+                participant,
+            } => self.cx.videos.add_remote(
+                &self.cx.key,
+                participant.identity().as_str(),
+                track,
+                publication,
+            ),
+            RoomEvent::TrackUnsubscribed {
+                track: RemoteTrack::Video(_),
+                publication,
+                ..
+            } => self
+                .cx
+                .videos
+                .remove(&VideoTrackId::from(publication.sid().as_str())),
+            RoomEvent::TrackUnsubscribed {
+                track: RemoteTrack::Audio(_),
+                publication,
+                participant,
+            } => self.sound_unsubscribed(&publication, &participant),
+            RoomEvent::ParticipantAttributesChanged {
+                participant: Participant::Remote(participant),
+                ..
+            } => self.reread_claim(participant.identity().as_str()),
+            RoomEvent::DataReceived {
+                payload,
+                topic: Some(topic),
+                participant: Some(participant),
+                ..
+            } if topic == ANNOUNCE_KEY => self.announced(&participant, &payload),
+            // A newcomer gets our announcement (it can take data now).
+            RoomEvent::ParticipantActive(_) => self.reannounce(),
+            RoomEvent::ParticipantDisconnected(participant) => {
+                self.participant_left(participant.identity().as_str());
+            }
+            RoomEvent::ActiveSpeakersChanged { speakers } => self.speakers_changed(speakers),
+            RoomEvent::TrackMuted {
+                participant,
+                publication,
+            } => self.mute_changed(&participant, &publication, true),
+            RoomEvent::TrackUnmuted {
+                participant,
+                publication,
+            } => self.mute_changed(&participant, &publication, false),
+            RoomEvent::Reconnecting => self.cx.notice(MediaNotice::Reconnecting).await,
+            RoomEvent::Reconnected => {
+                self.reannounce();
+                self.cx.notice(MediaNotice::Reconnected).await;
+            }
+            RoomEvent::Disconnected { .. } => {
+                self.cx.notice(MediaNotice::Disconnected).await;
+                return false;
+            }
+            _ => {}
+        }
+        true
+    }
+}
+
+fn feed_key(
+    participant: &RemoteParticipant,
+    publication: &RemoteTrackPublication,
+) -> (String, Feed) {
+    (
+        participant.identity().as_str().to_owned(),
+        Feed::of(publication.source()),
+    )
+}
+
+async fn publish_microphone(
+    room: &Room,
+    source: &NativeAudioSource,
+    bitrate_kbps: u16,
+) -> Result<LocalAudioTrack, RoomError> {
+    let track =
+        LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Native(source.clone()));
+    let options = TrackPublishOptions {
+        source: TrackSource::Microphone,
+        audio_encoding: Some(AudioEncoding {
+            max_bitrate: u64::from(bitrate_kbps) * 1000,
+        }),
+        // DTX: near-free silence. RED: redundant packets against loss.
+        dtx: true,
+        red: true,
+        ..TrackPublishOptions::default()
+    };
+    room.local_participant()
+        .publish_track(LocalTrack::Audio(track.clone()), options)
+        .await?;
+    Ok(track)
+}
+
 async fn handle_events(
     cx: EventContext,
     mut events: mpsc::UnboundedReceiver<RoomEvent>,
@@ -1087,230 +1236,43 @@ async fn handle_events(
 ) {
     let mut expected_open = true;
     let mut index_open = key_index.is_some();
-    // Who speaks on this SFU, as last seen starting (see
-    // `ActiveSpeakersChanged` below).
-    let mut talkers: HashMap<String, Participant> = HashMap::new();
-    // The voices we play, to read what their senders say about them.
-    let mut heard: HashMap<String, (RemoteParticipant, RemoteTrackPublication)> = HashMap::new();
-    // What each participant last announced about its voice.
-    let mut said: HashMap<String, String> = HashMap::new();
+    let mut watch = RoomWatch {
+        cx,
+        talkers: HashMap::new(),
+        heard: HashMap::new(),
+        said: HashMap::new(),
+    };
     let mut recheck = tokio::time::interval(CLAIM_RECHECK);
     recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        let event = tokio::select! {
-            _ = recheck.tick() => {
-                for (identity, (participant, publication)) in &heard {
-                    cx.read_claim(participant, publication, said.get(identity).map(String::as_str));
-                }
-                continue;
-            }
+        tokio::select! {
+            _ = recheck.tick() => watch.reread_claims(),
             changed = async {
                 match key_index.as_mut() {
                     Some(k) => k.index.changed().await,
                     None => std::future::pending().await,
                 }
-            }, if index_open => {
-                match changed {
-                    Ok(()) => {
-                        if let Some(k) = &key_index {
-                            k.apply();
-                        }
+            }, if index_open => match changed {
+                Ok(()) => {
+                    if let Some(k) = &key_index {
+                        k.apply();
                     }
-                    Err(_) => index_open = false,
                 }
-                continue;
-            }
-            event = events.recv() => match event {
-                Some(event) => event,
-                None => return,
+                Err(_) => index_open = false,
             },
-            changed = expected.changed(), if expected_open => {
-                match changed {
-                    Ok(()) => {
-                        let now = expected.borrow_and_update().clone();
-                        cx.with_players(|p| p.expected = now);
-                    }
-                    Err(_) => expected_open = false,
-                }
-                continue;
-            }
-        };
-        match event {
-            // Also after a full reconnect, which republishes with a fresh
-            // encryptor.
-            RoomEvent::LocalTrackPublished { .. } => {
-                if let Some(k) = &key_index {
-                    k.apply();
+            event = events.recv() => {
+                let Some(event) = event else { return };
+                if !watch.on_event(event, key_index.as_ref()).await {
+                    return;
                 }
             }
-            RoomEvent::TrackSubscribed {
-                track: RemoteTrack::Audio(track),
-                publication,
-                participant,
-            } => {
-                let key = (
-                    participant.identity().as_str().to_owned(),
-                    Feed::of(publication.source()),
-                );
-                if key.1 == Feed::Voice {
-                    cx.read_claim(
-                        &participant,
-                        &publication,
-                        said.get(&key.0).map(String::as_str),
-                    );
-                    heard.insert(key.0.clone(), (participant, publication));
+            changed = expected.changed(), if expected_open => match changed {
+                Ok(()) => {
+                    let now = expected.borrow_and_update().clone();
+                    watch.cx.with_players(|p| p.expected = now);
                 }
-                cx.with_players(|p| {
-                    // A new track of the same identity and feed replaces the
-                    // old one.
-                    p.stop(&key, cx.voice.as_ref());
-                    p.tracks.insert(key, track);
-                });
-            }
-            RoomEvent::TrackSubscribed {
-                track: RemoteTrack::Video(track),
-                publication,
-                participant,
-            } => {
-                cx.videos
-                    .add_remote(&cx.key, participant.identity().as_str(), track, publication);
-            }
-            RoomEvent::TrackUnsubscribed {
-                track: RemoteTrack::Video(_),
-                publication,
-                ..
-            } => {
-                cx.videos
-                    .remove(&VideoTrackId::from(publication.sid().as_str()));
-            }
-            RoomEvent::TrackUnsubscribed {
-                track: RemoteTrack::Audio(_),
-                publication,
-                participant,
-            } => {
-                let key = (
-                    participant.identity().as_str().to_owned(),
-                    Feed::of(publication.source()),
-                );
-                if key.1 == Feed::Voice {
-                    heard.remove(&key.0);
-                    cx.cleaning.set_claim(&key.0, Claim::None);
-                }
-                cx.with_players(|p| {
-                    p.tracks.remove(&key);
-                });
-            }
-            RoomEvent::ParticipantAttributesChanged {
-                participant: Participant::Remote(participant),
-                ..
-            } => {
-                let identity = participant.identity().as_str().to_owned();
-                if let Some((_, publication)) = heard.get(&identity) {
-                    cx.read_claim(
-                        &participant,
-                        publication,
-                        said.get(&identity).map(String::as_str),
-                    );
-                }
-            }
-            RoomEvent::DataReceived {
-                payload,
-                topic: Some(topic),
-                participant: Some(participant),
-                ..
-            } if topic == ANNOUNCE_KEY => {
-                let identity = participant.identity().as_str().to_owned();
-                match announced_value(&payload) {
-                    Some(value) => said.insert(identity.clone(), value),
-                    None => said.remove(&identity),
-                };
-                if let Some((_, publication)) = heard.get(&identity) {
-                    cx.read_claim(
-                        &participant,
-                        publication,
-                        said.get(&identity).map(String::as_str),
-                    );
-                }
-            }
-            // A newcomer gets our announcement (it can take data now).
-            RoomEvent::ParticipantActive(_) => {
-                if let Some(reannounce) = &cx.reannounce {
-                    reannounce.notify_one();
-                }
-            }
-            RoomEvent::ParticipantDisconnected(participant) => {
-                let identity = participant.identity().as_str().to_owned();
-                talkers.remove(&identity);
-                heard.remove(&identity);
-                said.remove(&identity);
-                cx.cleaning.set_claim(&identity, Claim::None);
-                cx.with_players(|p| p.forget(&identity));
-                cx.videos.remove_identity(&cx.key, &identity);
-                cx.flags(|f| {
-                    if let Some(s) = f.speaking.get_mut(&cx.key) {
-                        s.remove(&identity);
-                    }
-                    f.muted.remove(&identity);
-                });
-            }
-            // LiveKit lists only the participants whose speaking changed and
-            // started; each participant's own flag is current. Taking the list
-            // as the whole set would clear everyone still talking whenever
-            // someone else begins.
-            RoomEvent::ActiveSpeakersChanged { speakers } => {
-                for p in speakers {
-                    talkers.insert(p.identity().as_str().to_owned(), p);
-                }
-                talkers.retain(|_, p| p.is_speaking());
-                let now = talkers.keys().cloned().collect();
-                cx.flags(|f| {
-                    f.speaking.insert(cx.key.clone(), now);
-                });
-            }
-            RoomEvent::TrackMuted {
-                participant,
-                publication,
-            } if publication.kind() == TrackKind::Audio
-                && Feed::of(publication.source()) == Feed::Voice =>
-            {
-                let identity = participant.identity().as_str().to_owned();
-                cx.flags(|f| {
-                    f.muted.insert(identity);
-                });
-            }
-            RoomEvent::TrackUnmuted {
-                participant,
-                publication,
-            } if publication.kind() == TrackKind::Audio
-                && Feed::of(publication.source()) == Feed::Voice =>
-            {
-                let identity = participant.identity().as_str().to_owned();
-                cx.flags(|f| {
-                    f.muted.remove(&identity);
-                });
-            }
-            RoomEvent::TrackMuted { publication, .. } if publication.kind() == TrackKind::Video => {
-                cx.videos
-                    .set_muted(&VideoTrackId::from(publication.sid().as_str()), true);
-            }
-            RoomEvent::TrackUnmuted { publication, .. }
-                if publication.kind() == TrackKind::Video =>
-            {
-                cx.videos
-                    .set_muted(&VideoTrackId::from(publication.sid().as_str()), false);
-            }
-            RoomEvent::Reconnecting => cx.notice(MediaNotice::Reconnecting).await,
-            RoomEvent::Reconnected => {
-                if let Some(reannounce) = &cx.reannounce {
-                    reannounce.notify_one();
-                }
-                cx.notice(MediaNotice::Reconnected).await;
-            }
-            RoomEvent::Disconnected { .. } => {
-                cx.notice(MediaNotice::Disconnected).await;
-                return;
-            }
-            _ => {}
+                Err(_) => expected_open = false,
+            },
         }
     }
 }

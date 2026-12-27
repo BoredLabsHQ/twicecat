@@ -357,31 +357,6 @@ pub fn accepts(shortcut: Shortcut, context: Context) -> bool {
     }
 }
 
-/// Whether the composer takes `shortcut` through its key binding, so the editor
-/// neither inserts a character nor moves its cursor for it.
-pub const fn composer_takes(shortcut: Shortcut) -> bool {
-    matches!(
-        shortcut,
-        Shortcut::Settings
-            | Shortcut::Attach
-            | Shortcut::Switcher
-            | Shortcut::ToggleRoomList
-            | Shortcut::NextRoom
-            | Shortcut::PreviousRoom
-            | Shortcut::NextUnread
-            | Shortcut::PreviousUnread
-            | Shortcut::ToggleMute
-            | Shortcut::ToggleDeafen
-            | Shortcut::ToggleCamera
-            | Shortcut::ToggleShare
-            | Shortcut::AcceptRing
-            | Shortcut::DeclineRing
-            | Shortcut::ZoomIn
-            | Shortcut::ZoomOut
-            | Shortcut::ZoomReset
-    )
-}
-
 /// [`event_message_in`] with the default keys.
 pub fn event_message(event: &iced::Event, captured: bool) -> Option<Message> {
     event_message_in(&crate::keymap::Keymap::default(), event, captured)
@@ -871,7 +846,7 @@ mod tests {
                     | Shortcut::SwitcherNext
                     | Shortcut::SwitcherPrevious
             );
-            assert_eq!(composer_takes(shortcut), expected, "{shortcut:?}");
+            assert_eq!(shortcut.rebindable(), expected, "{shortcut:?}");
         }
     }
 

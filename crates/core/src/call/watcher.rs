@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::membership::{CALL_MEMBER_EVENT, Membership};
+use super::now_ms;
 use super::ringing::{self, Callee, DECLINE_EVENT, NOTIFICATION_EVENT, SLOT_EVENT, SLOT_ID};
 use crate::api::input::MAX_NAME_CHARS;
 use crate::api::{CallMemberView, CoreEvent, MAX_CALL_MEMBERS, RoomId, UserId};
@@ -271,10 +272,6 @@ async fn member_views(room: &Room, users: &[String]) -> Vec<CallMemberView> {
         ));
     }
     out
-}
-
-fn now_ms() -> u64 {
-    super::now_ms()
 }
 
 async fn on_event(

@@ -109,6 +109,53 @@ struct Inner {
     loaders: Loaders,
 }
 
+impl Inner {
+    /// For when the GPU setting is off: the bank goes, with every row, and a
+    /// later turn on tries again.
+    fn drop_bank(&mut self, voice: &Voice) {
+        if matches!(self.gpu, Gpu::Ready { .. }) {
+            let _ = voice_control(voice).set_cleaner_bank(None);
+        }
+        if !matches!(self.gpu, Gpu::Absent) {
+            for entry in self.voices.values_mut() {
+                if let State::Row(_) = entry.state {
+                    entry.state = State::Plain;
+                }
+            }
+            self.gpu = Gpu::Absent;
+        }
+    }
+}
+
+/// The next state of a voice to clean on the GPU: a free row of the bank. Until
+/// the bank is in, a CPU filter keeps cleaning.
+fn on_gpu(entry: &mut Entry, gpu: &mut Gpu, voice: &Voice) -> State {
+    let state = entry.state;
+    if matches!(state, State::Row(_) | State::Failed) {
+        return state;
+    }
+    let Gpu::Ready { rows, .. } = gpu else {
+        return match state {
+            State::Cleaned => State::Cleaned,
+            _ => State::AwaitingModel,
+        };
+    };
+    // `decide` keeps the voices under the number of rows.
+    let Some(row) = rows.iter().position(|taken| !taken) else {
+        return State::Failed;
+    };
+    let mut control = voice_control(voice);
+    if state == State::Cleaned {
+        let _ = control.set_source_cleaner(entry.source, None);
+    }
+    if !control.set_source_row(entry.source, Some(row)) {
+        return State::Failed;
+    }
+    rows[row] = true;
+    entry.handed_over = Some(Instant::now());
+    State::Row(row)
+}
+
 type BankLoader = Arc<dyn Fn(f32) -> Result<Option<gpu_enhancement::Bank>, String> + Send + Sync>;
 type ModelLoader = Arc<dyn Fn() -> Option<DeepFilterModel> + Send + Sync>;
 
@@ -285,18 +332,8 @@ impl Cleaning {
         let limit = inner.settings.attenuation_limit_db;
         let mut load_model = false;
         let mut create = Vec::new();
-        // The GPU setting turned off: the bank goes (with every row), and a
-        // later turn on tries again.
-        if !inner.settings.gpu && !matches!(inner.gpu, Gpu::Absent) {
-            if matches!(inner.gpu, Gpu::Ready { .. }) {
-                let _ = voice_control(&voice).set_cleaner_bank(None);
-            }
-            for entry in inner.voices.values_mut() {
-                if let State::Row(_) = entry.state {
-                    entry.state = State::Plain;
-                }
-            }
-            inner.gpu = Gpu::Absent;
+        if !inner.settings.gpu {
+            inner.drop_bank(&voice);
         }
         let use_gpu = inner.settings.gpu && !matches!(inner.gpu, Gpu::Unavailable | Gpu::GaveUp(_));
         let mut load_bank = false;
@@ -323,38 +360,8 @@ impl Cleaning {
                 continue;
             }
             if clean && use_gpu {
-                entry.state = match (entry.state, &mut *gpu) {
-                    (State::Row(row), _) => State::Row(row),
-                    (State::Failed, _) => State::Failed,
-                    (state, Gpu::Ready { rows, .. }) => {
-                        match rows.iter().position(|taken| !taken) {
-                            Some(row) => {
-                                let mut control = voice_control(&voice);
-                                if state == State::Cleaned {
-                                    let _ = control.set_source_cleaner(entry.source, None);
-                                }
-                                if control.set_source_row(entry.source, Some(row)) {
-                                    rows[row] = true;
-                                    entry.handed_over = Some(Instant::now());
-                                    State::Row(row)
-                                } else {
-                                    State::Failed
-                                }
-                            }
-                            // More voices than rows: `decide` keeps them under.
-                            None => State::Failed,
-                        }
-                    }
-                    // A CPU filter keeps cleaning until the bank is in.
-                    (State::Cleaned, _) => {
-                        load_bank = true;
-                        State::Cleaned
-                    }
-                    (_, _) => {
-                        load_bank = true;
-                        State::AwaitingModel
-                    }
-                };
+                entry.state = on_gpu(entry, gpu, &voice);
+                load_bank |= matches!(entry.state, State::Cleaned | State::AwaitingModel);
                 continue;
             }
             entry.state = match (clean, entry.state) {

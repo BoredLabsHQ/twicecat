@@ -11,13 +11,12 @@ use twicecat_core::api::{
     RecoveryStatus, SecurityStatus,
 };
 
+use crate::browser_url::{self, BrowserUrl};
 use crate::dates::{day_label, time_label};
 use crate::links::{self, LinkKind};
-use crate::screens::login::{self, BrowserUrl};
-use crate::security::{Busy, ReauthPrompt, SecurityMessage};
+use crate::security::{Busy, ReauthPrompt, SecurityMessage, failure_line};
 use crate::state::{App, Message};
-use crate::text_safety::{NAME_PLACEHOLDER, name_or_placeholder, one_line_capped};
-use crate::verification::elide_middle;
+use crate::text_safety::{NAME_PLACEHOLDER, elide_middle, name_or_placeholder, one_line_capped};
 use twicecat_core::api::input::MAX_DEVICE_NAME_CHARS;
 
 pub const RENAME_INPUT_ID: &str = "sessions-rename-input";
@@ -285,14 +284,6 @@ impl SessionsModel {
     }
 }
 
-fn failure_line(error: &CoreError) -> String {
-    let text = match error {
-        CoreError::Internal(text) => text.clone(),
-        other => other.to_string(),
-    };
-    one_line_capped(&text, 512)
-}
-
 impl App {
     pub(crate) fn on_sessions(&mut self, message: SessionsMessage) -> Task<Message> {
         use SessionsMessage as M;
@@ -320,48 +311,14 @@ impl App {
                 self.sessions.loading = true;
                 self.send(Command::ListDevices)
             }
-            M::RenameStart(id) => {
-                let model = &mut self.sessions;
-                let Some(device) = model.find(&id) else {
-                    return Task::none();
-                };
-                let original = device
-                    .display_name
-                    .as_deref()
-                    .map(|name| {
-                        capped(
-                            &one_line_capped(name, MAX_DEVICE_NAME_CHARS),
-                            MAX_DEVICE_NAME_CHARS,
-                        )
-                    })
-                    .unwrap_or_default();
-                model.rename = Some(RenameEdit {
-                    device_id: id,
-                    input: original.clone(),
-                    original,
-                });
-                model.confirm = None;
-                iced::widget::operation::focus(RENAME_INPUT_ID)
-            }
+            M::RenameStart(id) => self.start_rename(id),
             M::RenameInput(text) => {
                 if let Some(edit) = &mut self.sessions.rename {
                     edit.input = capped(&text, MAX_DEVICE_NAME_CHARS);
                 }
                 Task::none()
             }
-            M::RenameSubmitted => {
-                let Some(edit) = self.sessions.rename.take() else {
-                    return Task::none();
-                };
-                let name = edit.input.trim();
-                if name.is_empty() || edit.input == edit.original {
-                    return Task::none();
-                }
-                self.send(Command::RenameDevice {
-                    device_id: edit.device_id,
-                    name: name.to_owned(),
-                })
-            }
+            M::RenameSubmitted => self.submit_rename(),
             M::RenameCancelled => {
                 self.sessions.rename = None;
                 Task::none()
@@ -394,26 +351,7 @@ impl App {
                 }
                 Task::none()
             }
-            M::SignOutConfirmed => {
-                if self.refuse_sign_out_during_reset() {
-                    self.sessions.confirm = None;
-                    return Task::none();
-                }
-                let model = &mut self.sessions;
-                let Some(ask) = model.confirm.take() else {
-                    return Task::none();
-                };
-                let device_ids = model.sign_out_targets(&ask);
-                if model.pending.is_some() || device_ids.is_empty() {
-                    return Task::none();
-                }
-                model.notice = None;
-                model.pending = Some(device_ids.clone());
-                self.send(Command::SignOutDevices {
-                    device_ids,
-                    password: None,
-                })
-            }
+            M::SignOutConfirmed => self.confirm_sign_out(),
             M::SignOutCancelled => {
                 self.sessions.confirm = None;
                 Task::none()
@@ -430,11 +368,10 @@ impl App {
                 Task::none()
             }
             M::ApprovalConfirmed => match self.sessions.approval.take() {
-                Some(approval) => {
-                    Task::perform(async move { login::open_in_browser(&approval.url) }, |ok| {
-                        Message::Sessions(SessionsMessage::BrowserOpened(ok))
-                    })
-                }
+                Some(approval) => Task::perform(
+                    async move { browser_url::open_in_browser(&approval.url) },
+                    |ok| Message::Sessions(SessionsMessage::BrowserOpened(ok)),
+                ),
                 None => Task::none(),
             },
             M::ApprovalDismissed => {
@@ -470,18 +407,74 @@ impl App {
         }
     }
 
+    fn start_rename(&mut self, id: DeviceId) -> Task<Message> {
+        let model = &mut self.sessions;
+        let Some(device) = model.find(&id) else {
+            return Task::none();
+        };
+        let original = device
+            .display_name
+            .as_deref()
+            .map(|name| {
+                capped(
+                    &one_line_capped(name, MAX_DEVICE_NAME_CHARS),
+                    MAX_DEVICE_NAME_CHARS,
+                )
+            })
+            .unwrap_or_default();
+        model.rename = Some(RenameEdit {
+            device_id: id,
+            input: original.clone(),
+            original,
+        });
+        model.confirm = None;
+        iced::widget::operation::focus(RENAME_INPUT_ID)
+    }
+
+    fn submit_rename(&mut self) -> Task<Message> {
+        let Some(edit) = self.sessions.rename.take() else {
+            return Task::none();
+        };
+        let name = edit.input.trim();
+        if name.is_empty() || edit.input == edit.original {
+            return Task::none();
+        }
+        self.send(Command::RenameDevice {
+            device_id: edit.device_id,
+            name: name.to_owned(),
+        })
+    }
+
+    fn confirm_sign_out(&mut self) -> Task<Message> {
+        if self.refuse_sign_out_during_reset() {
+            self.sessions.confirm = None;
+            return Task::none();
+        }
+        let model = &mut self.sessions;
+        let Some(ask) = model.confirm.take() else {
+            return Task::none();
+        };
+        let device_ids = model.sign_out_targets(&ask);
+        if model.pending.is_some() || device_ids.is_empty() {
+            return Task::none();
+        }
+        model.notice = None;
+        model.pending = Some(device_ids.clone());
+        self.send(Command::SignOutDevices {
+            device_ids,
+            password: None,
+        })
+    }
+
     fn submit_sessions_reauth(&mut self) -> Task<Message> {
         let model = &mut self.sessions;
         let (Some(prompt), Some(device_ids)) = (model.reauth.as_mut(), model.pending.clone())
         else {
             return Task::none();
         };
-        if prompt.waiting || prompt.password.expose().is_empty() {
+        let Some(password) = prompt.take_password() else {
             return Task::none();
-        }
-        let password = std::mem::replace(&mut prompt.password, Password::from(String::new()));
-        prompt.waiting = true;
-        prompt.failed = false;
+        };
         self.send(Command::SignOutDevices {
             device_ids,
             password: Some(password),
@@ -551,9 +544,7 @@ impl App {
     pub(crate) fn on_sign_out_failed(&mut self, error: &CoreError) {
         let model = &mut self.sessions;
         if let (CoreError::ReauthFailed, Some(prompt)) = (error, model.reauth.as_mut()) {
-            prompt.waiting = false;
-            prompt.failed = true;
-            prompt.password = Password::from(String::new());
+            prompt.reject();
             return;
         }
         model.end_sign_out();
@@ -567,7 +558,7 @@ impl App {
             return Task::none();
         }
         model.end_sign_out();
-        let checked = login::check_browser_url(url.expose())
+        let checked = browser_url::check_browser_url(url.expose())
             .ok()
             .and_then(|browser| {
                 let link = links::check_link_url(url.expose()).ok()?;
@@ -760,7 +751,7 @@ mod tests {
         prompt.password = Password::from("secret-pw-x");
         m.reauth = Some(prompt);
         m.approval = Some(Approval {
-            url: login::check_browser_url("https://auth.example.org/a?state=secret-state-x")
+            url: browser_url::check_browser_url("https://auth.example.org/a?state=secret-state-x")
                 .expect("https"),
             host: "auth.example.org".into(),
         });

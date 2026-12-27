@@ -149,10 +149,6 @@ impl Bridge {
         self.handle.clone()
     }
 
-    pub fn deadline(&self, after: Duration) -> Task<Message> {
-        self.timer(after, Message::ShutdownDeadline)
-    }
-
     /// Yields `message` after `after`. The timer runs on the core's runtime and
     /// ends either way (done, or runtime gone).
     pub fn timer(&self, after: Duration, message: Message) -> Task<Message> {

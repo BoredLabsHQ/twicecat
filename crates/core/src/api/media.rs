@@ -8,6 +8,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::rooms::hide;
 use super::{EventId, RoomId};
 
 /// Bytes of a media file or thumbnail. Cloning shares the buffer; two values
@@ -115,10 +116,7 @@ impl fmt::Debug for MediaContent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MediaContent")
             .field("kind", &self.kind)
-            .field(
-                "filename",
-                &format_args!("<redacted, {} bytes>", self.filename.len()),
-            )
+            .field("filename", &hide(&self.filename))
             .field("mimetype", &self.mimetype)
             .field("size", &self.size)
             .field("width", &self.width)
@@ -171,10 +169,7 @@ impl fmt::Debug for OutgoingAttachment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OutgoingAttachment")
             .field("room_id", &self.room_id)
-            .field(
-                "filename",
-                &format_args!("<redacted, {} bytes>", self.filename.len()),
-            )
+            .field("filename", &hide(&self.filename))
             .field("mimetype", &self.mimetype)
             .field("data", &self.data)
             .field("kind", &self.kind)

@@ -2,7 +2,6 @@
 //! settings** adds the audio pages to the list and more choices to the other
 //! pages.
 
-use iced::widget::text::Wrapping;
 use iced::widget::{
     Column, button, checkbox, column, container, pick_list, radio, row, scrollable, space, stack,
     text, text_input,
@@ -21,37 +20,18 @@ use crate::settings::{
 use crate::shortcut_settings::{self, ShortcutsMessage};
 use crate::state::{App, Message};
 use crate::ui::fonts;
-use crate::ui::kit::{self, Severity, banner, modal, muted, primary_button, secondary_button};
+use crate::ui::kit::{
+    self, Severity, banner, muted, note, page_heading, primary_button, secondary_button, words,
+};
 use crate::ui::tokens;
 use crate::updates::{self, UpdateMessage};
 
 const CARD_WIDTH: f32 = 760.0;
-/// With the card's padding.
-const CARD_HEIGHT: f32 = 620.0;
-const MIN_CARD_HEIGHT: f32 = 240.0;
-/// The padding `kit::modal` puts around the card's content.
-const CARD_PADDING: f32 = 20.0;
 pub const NAV_WIDTH: f32 = 168.0;
 const KEYS_WIDTH: f32 = 160.0;
 const MAX_THEME_REPORT_LINES: usize = 5;
-/// Breaks inside a word that has no other break, so no end of a keyword is cut
-/// off.
-const WRAP: Wrapping = Wrapping::WordOrGlyph;
-
 fn msg(message: SettingsMessage) -> Message {
     Message::Settings(message)
-}
-
-fn words<'a>(label: impl text::IntoFragment<'a>) -> text::Text<'a> {
-    text(label).wrapping(WRAP)
-}
-
-fn heading<'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    words(label).size(tokens::TITLE).into()
-}
-
-fn note<'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    words(label).size(tokens::BODY).style(muted).into()
 }
 
 /// An entry of the list of pages.
@@ -111,7 +91,7 @@ fn card(app: &App, window_height: f32) -> Element<'_, Message> {
         checkbox(app.ui_settings.advanced_settings)
             .style(kit::checkbox_style)
             .label("Show advanced settings")
-            .text_wrapping(WRAP)
+            .text_wrapping(kit::BANNER_WRAPPING)
             .on_toggle(|on| msg(SettingsMessage::Advanced(on))),
         secondary_button("Close", Some(msg(SettingsMessage::Close))),
     ]
@@ -146,9 +126,7 @@ fn card(app: &App, window_height: f32) -> Element<'_, Message> {
     .spacing(tokens::L)
     .height(Fill);
     let content = column![column![header, notice].spacing(tokens::S), body].spacing(tokens::L);
-    let height = (window_height - 2.0 * CARD_PADDING - 2.0 * tokens::L)
-        .clamp(MIN_CARD_HEIGHT, CARD_HEIGHT - 2.0 * CARD_PADDING);
-    modal(container(content).height(Length::Fixed(height)), CARD_WIDTH)
+    kit::tall_modal(content, CARD_WIDTH, window_height)
 }
 
 fn page_view(app: &App) -> Element<'_, Message> {
@@ -167,7 +145,7 @@ fn page_view(app: &App) -> Element<'_, Message> {
 
 fn page_of<'a>(title: &'static str, parts: Vec<Element<'a, Message>>) -> Element<'a, Message> {
     column![
-        heading(title),
+        page_heading(title),
         Column::from_vec(parts).spacing(tokens::S).width(Fill)
     ]
     .spacing(tokens::M)
@@ -269,7 +247,7 @@ fn notifications_page(app: &App) -> Element<'_, Message> {
         checkbox(on)
             .style(kit::checkbox_style)
             .label(label)
-            .text_wrapping(WRAP)
+            .text_wrapping(kit::BANNER_WRAPPING)
             .on_toggle(move |on| msg(change(on)))
     };
     let advanced = app.ui_settings.advanced_settings;
@@ -312,47 +290,42 @@ fn notifications_page(app: &App) -> Element<'_, Message> {
 }
 
 fn appearance_page(app: &App) -> Element<'_, Message> {
+    let mut parts = theme_parts(app);
+    parts.push(zoom_row(app));
+    if let Some(line) = app.keymap.zoom_note() {
+        parts.push(note(line));
+    }
+    parts.push(kit::divider());
+    parts.extend(sidebar_reset(app));
+    if app.ui_settings.advanced_settings {
+        parts.push(kit::divider());
+        parts.extend(layout_menus(app));
+    }
+    page_of("Appearance", parts)
+}
+
+fn menu_row<'a>(label: &'static str, menu: Element<'a, Message>) -> Element<'a, Message> {
+    row![words(label).width(Fill), menu]
+        .spacing(tokens::S)
+        .align_y(iced::Center)
+        .into()
+}
+
+fn theme_parts(app: &App) -> Vec<Element<'_, Message>> {
     let current = Some(app.ui_settings.theme);
     let choice = |label: &'static str, value: ThemeChoice| {
         radio(label, value, current, |c| msg(SettingsMessage::Theme(c)))
-            .text_wrapping(WRAP)
+            .text_wrapping(kit::BANNER_WRAPPING)
             .into()
     };
-    let scale = app.ui_settings.text_scale_percent;
-    let zoom = row![
-        words("Text size").width(Fill),
-        secondary_button(
-            "Smaller",
-            (scale > MIN_TEXT_SCALE).then(|| msg(SettingsMessage::Zoom(Zoom::Out))),
-        ),
-        text(format!("{scale}%")).width(48).align_x(iced::Center),
-        secondary_button(
-            "Larger",
-            (scale < MAX_TEXT_SCALE).then(|| msg(SettingsMessage::Zoom(Zoom::In))),
-        ),
-        secondary_button(
-            "Reset",
-            (scale != DEFAULT_TEXT_SCALE).then(|| msg(SettingsMessage::Zoom(Zoom::Reset))),
-        ),
-    ]
-    .spacing(tokens::S)
-    .align_y(iced::Center);
-    let menu_row = |label: &'static str, menu: Element<'static, Message>| {
-        row![words(label).width(Fill), menu]
-            .spacing(tokens::S)
-            .align_y(iced::Center)
-    };
-    let mut parts: Vec<Element<'_, Message>> = vec![
-        menu_row(
-            "Theme",
-            kit::menu(pick_list(
-                app.theme_options(),
-                Some(app.selected_theme_option()),
-                |o: ThemeOption| msg(SettingsMessage::ThemePicked(o.0)),
-            )),
-        )
-        .into(),
-    ];
+    let mut parts: Vec<Element<'_, Message>> = vec![menu_row(
+        "Theme",
+        kit::menu(pick_list(
+            app.theme_options(),
+            Some(app.selected_theme_option()),
+            |o: ThemeOption| msg(SettingsMessage::ThemePicked(o.0)),
+        )),
+    )];
     // Applies only to a theme that comes as a light and a dark file.
     if app.selected_is_paired() {
         parts.push(choice("Follow the system", ThemeChoice::System));
@@ -382,38 +355,51 @@ fn appearance_page(app: &App) -> Element<'_, Message> {
     if let Some(loaded) = &app.themes {
         parts.extend(loaded.shown(MAX_THEME_REPORT_LINES).into_iter().map(note));
     }
-    parts.push(zoom.into());
-    if let Some(line) = app.keymap.zoom_note() {
-        parts.push(note(line));
-    }
-    parts.push(kit::divider());
-    parts.extend(sidebar_reset(app));
-    if app.ui_settings.advanced_settings {
-        parts.push(kit::divider());
-        parts.push(
-            menu_row(
-                "Density",
-                kit::menu(pick_list(
-                    DensityOption::ALL,
-                    Some(DensityOption(app.ui_settings.density)),
-                    |o: DensityOption| msg(SettingsMessage::Density(o.0)),
-                )),
-            )
-            .into(),
-        );
-        parts.push(
-            menu_row(
-                "Room list",
-                kit::menu(pick_list(
-                    RoomListOption::ALL,
-                    Some(RoomListOption(app.ui_settings.room_list)),
-                    |o: RoomListOption| msg(SettingsMessage::RoomList(o.0)),
-                )),
-            )
-            .into(),
-        );
-    }
-    page_of("Appearance", parts)
+    parts
+}
+
+fn zoom_row(app: &App) -> Element<'_, Message> {
+    let scale = app.ui_settings.text_scale_percent;
+    row![
+        words("Text size").width(Fill),
+        secondary_button(
+            "Smaller",
+            (scale > MIN_TEXT_SCALE).then(|| msg(SettingsMessage::Zoom(Zoom::Out))),
+        ),
+        text(format!("{scale}%")).width(48).align_x(iced::Center),
+        secondary_button(
+            "Larger",
+            (scale < MAX_TEXT_SCALE).then(|| msg(SettingsMessage::Zoom(Zoom::In))),
+        ),
+        secondary_button(
+            "Reset",
+            (scale != DEFAULT_TEXT_SCALE).then(|| msg(SettingsMessage::Zoom(Zoom::Reset))),
+        ),
+    ]
+    .spacing(tokens::S)
+    .align_y(iced::Center)
+    .into()
+}
+
+fn layout_menus(app: &App) -> [Element<'_, Message>; 2] {
+    [
+        menu_row(
+            "Density",
+            kit::menu(pick_list(
+                DensityOption::ALL,
+                Some(DensityOption(app.ui_settings.density)),
+                |o: DensityOption| msg(SettingsMessage::Density(o.0)),
+            )),
+        ),
+        menu_row(
+            "Room list",
+            kit::menu(pick_list(
+                RoomListOption::ALL,
+                Some(RoomListOption(app.ui_settings.room_list)),
+                |o: RoomListOption| msg(SettingsMessage::RoomList(o.0)),
+            )),
+        ),
+    ]
 }
 
 /// Said when the layout cannot be reset: the stored file is left as it is.
@@ -438,19 +424,16 @@ fn sidebar_reset(app: &App) -> Vec<Element<'_, Message>> {
         // The button that confirms is not where the button that asked was, so a
         // second click cannot confirm.
         parts.push(banner(Severity::Warning, SIDEBAR_RESET_QUESTION));
-        parts.push(
-            row![
-                secondary_button("Cancel", Some(msg(SettingsMessage::ResetSidebarCancel))),
-                space().width(Fill),
+        parts.push(kit::split_footer(
+            Some(secondary_button("Cancel", Some(msg(SettingsMessage::ResetSidebarCancel))).into()),
+            Some(
                 kit::danger_button(
                     "Reset sidebar layout",
                     Some(msg(SettingsMessage::ResetSidebarConfirm)),
-                ),
-            ]
-            .spacing(tokens::M)
-            .align_y(iced::Center)
-            .into(),
-        );
+                )
+                .into(),
+            ),
+        ));
         return parts;
     }
     parts.push(
@@ -543,7 +526,7 @@ fn shortcut_row<'a>(app: &'a App, action: &'a str, shortcut: Shortcut) -> Elemen
             || shortcut_settings::NO_KEYS.to_owned(),
             |chord| chord.label(platform),
         );
-        button(text(label).font(fonts::MONO).wrapping(WRAP))
+        button(text(label).font(fonts::MONO).wrapping(kit::BANNER_WRAPPING))
             .padding([tokens::S, tokens::M])
             .width(Length::Fixed(KEYS_WIDTH))
             .on_press(shortcut_msg(ShortcutsMessage::Change(shortcut)))
@@ -617,7 +600,7 @@ fn about_page(app: &App) -> Element<'_, Message> {
             checkbox(app.ui_settings.update_check == UpdateCheckChoice::On)
                 .style(kit::checkbox_style)
                 .label(updates::TOGGLE)
-                .text_wrapping(WRAP)
+                .text_wrapping(kit::BANNER_WRAPPING)
                 .on_toggle(|on| Message::Update(UpdateMessage::Choose(on)))
                 .into(),
             note(updates::TOGGLE_NOTE),

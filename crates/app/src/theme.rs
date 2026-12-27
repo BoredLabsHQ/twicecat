@@ -212,7 +212,7 @@ pub fn map_tokens(tokens: &Tokens) -> (Palette, Semantic) {
     (palette, semantic)
 }
 
-fn mix(a: Color, b: Color, t: f32) -> Color {
+pub(crate) fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::from_rgb(
         a.r + (b.r - a.r) * t,
         a.g + (b.g - a.g) * t,
@@ -238,7 +238,7 @@ pub fn built_in_resolved() -> Resolved {
     let (palette, semantic) = map_tokens(&BUILT_IN);
     Resolved {
         name: BUILT_IN_NAME.to_owned(),
-        dark: luminance(palette.background) < 0.18,
+        dark: is_dark(palette.background),
         both_modes: false,
         palette,
         semantic,
@@ -288,8 +288,9 @@ pub fn built_in() -> Theme {
 /// `Theme` keeps only a name and a palette. The two looks of one name differ in their palette.
 static REGISTRY: RwLock<Vec<(String, Palette, Semantic)>> = RwLock::new(Vec::new());
 
-/// The oldest theme goes first, so repeated reloads cannot grow the list.
-const REGISTRY_CAP: usize = 65;
+/// The built-in theme and both looks of every file. The oldest theme goes first, so repeated
+/// reloads cannot grow the list.
+const REGISTRY_CAP: usize = 1 + 2 * crate::themes::MAX_FILES;
 
 fn register(resolved: &Resolved) {
     let mut list = REGISTRY.write().unwrap_or_else(PoisonError::into_inner);
@@ -342,7 +343,7 @@ pub fn readable_at(color: Color, background: Color, least: f32) -> Color {
     if contrast(color, background) >= least {
         return color;
     }
-    let target = if luminance(background) < 0.18 {
+    let target = if is_dark(background) {
         Color::WHITE
     } else {
         Color::BLACK
@@ -367,7 +368,7 @@ pub fn readable_at(color: Color, background: Color, least: f32) -> Color {
 /// somewhere; `resolve()` refuses such a set.
 pub fn readable_over(color: Color, backgrounds: &[Color], least: f32) -> Color {
     let all = |c: Color| backgrounds.iter().all(|&bg| contrast(c, bg) >= least);
-    let dark = backgrounds.iter().filter(|&&b| luminance(b) < 0.18).count();
+    let dark = backgrounds.iter().filter(|&&b| is_dark(b)).count();
     let targets = if dark * 2 >= backgrounds.len() {
         [Color::WHITE, Color::BLACK]
     } else {
@@ -595,10 +596,13 @@ fn ink_readable(ink: Color, backgrounds: &[Color]) -> bool {
     })
 }
 
+/// How far the kit mixes the box of a disabled, unchecked checkbox toward its border.
+pub(crate) const DISABLED_BOX_MIX: f32 = 0.35;
+
 /// The box of a disabled, unchecked checkbox, as the kit mixes it. The ring colour fills the
 /// disabled, checked box, so it must stand out from this.
 fn disabled_box(t: &Tokens) -> Color {
-    mix(t.surface_raised, t.line_strong, 0.35)
+    mix(t.surface_raised, t.line_strong, DISABLED_BOX_MIX)
 }
 
 /// V4: whether two colours that must not be mistaken for one another are too close.

@@ -30,6 +30,7 @@ use twicecat_video::{ColorSpace, CpuFrame, PixelFormat};
 
 use super::encoder;
 use super::media::MediaNotice;
+use super::media_thread;
 use super::membership::Membership;
 use crate::api::{
     CoreEvent, DeviceId, EncoderBackend, ParticipantId, QualityLimitation, RoomId, UserId,
@@ -75,31 +76,6 @@ fn codec_of(mime: &str) -> Option<VideoCodec> {
         "vp9" => Some(VideoCodec::Vp9),
         "av1" => Some(VideoCodec::Av1),
         _ => None,
-    }
-}
-
-/// Runs a task that copies received frames out of libwebrtc on its own thread,
-/// one for every track (see `media::spawn_audio_task` for why).
-fn spawn_video_task(task: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
-    static VIDEO: OnceLock<Option<tokio::runtime::Handle>> = OnceLock::new();
-    let handle = VIDEO.get_or_init(|| {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .ok()?;
-        let handle = runtime.handle().clone();
-        std::thread::Builder::new()
-            .name("twicecat-call-video".into())
-            .spawn(move || runtime.block_on(std::future::pending::<()>()))
-            .ok()?;
-        Some(handle)
-    });
-    match handle {
-        Some(handle) => handle.spawn(task),
-        None => {
-            tracing::warn!("no thread for call video; it runs on the core's runtime");
-            tokio::spawn(task)
-        }
     }
 }
 
@@ -249,7 +225,7 @@ impl Videos {
         let id = VideoTrackId::from(publication.sid().as_str());
         let (tx, feed) = VideoFeed::channel();
         let stream = NativeVideoStream::new(track.rtc_track());
-        let reader = spawn_video_task(read_video(stream, tx, self.clone(), id.clone()));
+        let reader = media_thread::VIDEO.spawn(read_video(stream, tx, self.clone(), id.clone()));
         let entry = Track {
             sfu: sfu.to_owned(),
             identity: identity.to_owned(),

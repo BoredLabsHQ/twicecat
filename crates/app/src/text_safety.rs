@@ -271,6 +271,26 @@ pub fn multi_line_capped(text: &str, max_chars: usize, max_lines: usize) -> Stri
     out
 }
 
+/// Cleans `text` to one line and cuts it in the middle: the server name at the
+/// end of a user ID is what tells users apart.
+pub fn elide_middle(text: &str, max_chars: usize) -> String {
+    cut_middle(&name_or_placeholder(text, usize::MAX), max_chars)
+}
+
+/// As [`elide_middle`], for text that is clean already.
+pub(crate) fn cut_middle(clean: &str, max_chars: usize) -> String {
+    let count = clean.chars().count();
+    if count <= max_chars {
+        return clean.to_owned();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let tail = keep / 2;
+    let mut out: String = clean.chars().take(keep - tail).collect();
+    out.push(ELLIPSIS);
+    out.extend(clean.chars().skip(count - tail));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

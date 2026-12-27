@@ -16,6 +16,7 @@ use twicecat_video::probe::{Probe, Vendor};
 use crate::api::{
     CodecLimits, DegradationChoice, EncoderBackend, EncoderChoice, VideoAdjustment, VideoCodec,
     VideoCodecChoice, VideoEncoderInfo, VideoEncoders, VideoKind, VideoQuality, VideoTuning,
+    video_limits,
 };
 
 const SOFTWARE_MAX: (u32, u32, u32) = (1920, 1080, 30);
@@ -272,169 +273,206 @@ pub(crate) fn tuned(
     tuning: &VideoTuning,
     codec_choice: VideoCodecChoice,
 ) -> (Sending, Vec<VideoAdjustment>) {
-    let name = match kind {
-        VideoKind::Camera => "camera",
-        VideoKind::Screen => "screen",
+    let mut notes = Notes {
+        name: match kind {
+            VideoKind::Camera => "camera",
+            VideoKind::Screen => "screen",
+        },
+        list: Vec::new(),
     };
-    let mut notes = Vec::new();
     let base = sending(backend, kind, quality);
-    let limits = codec_limits(backend);
-    let wanted = tuning.codec.or(match codec_choice {
-        // "When possible" is a hardware encoder that has it: software AV1 is
-        // too slow to be a default, and is only sent when asked for.
-        VideoCodecChoice::Av1WhenPossible if backend != EncoderBackend::Software => {
-            Some(VideoCodec::Av1)
-        }
-        _ => None,
-    });
-    let codec = match wanted {
-        Some(c) if c == base.codec || limits.iter().any(|l| l.codec == c) => c,
-        Some(c) => {
-            // Only a codec the tuning asks for is worth a word: the general
-            // choice says "when possible".
-            if tuning.codec.is_some() {
-                notes.push(VideoAdjustment {
-                    setting: format!("{name}.codec"),
-                    asked: codec_words(c).to_owned(),
-                    used: codec_words(base.codec).to_owned(),
-                });
-            }
-            base.codec
-        }
-        None => base.codec,
-    };
-    let (quality_w, quality_h, quality_fps) = base.mode();
-    let custom = tuning.width.zip(tuning.height);
-    let asked = (
-        custom.map_or(quality_w, |(w, _)| w),
-        custom.map_or(quality_h, |(_, h)| h),
-        tuning.fps.unwrap_or(quality_fps),
-    );
-    let own: Vec<CodecLimits> = limits
-        .iter()
-        .copied()
-        .filter(|l| l.codec == codec)
-        .collect();
-    let (width, height, fps) = if uncapped() {
-        asked
-    } else {
-        fit_limits(&own, asked)
-    };
-    if (width, height) != (asked.0, asked.1) {
-        notes.push(VideoAdjustment {
-            setting: format!("{name}.size"),
-            asked: format!("{}\u{d7}{}", asked.0, asked.1),
-            used: format!("{width}\u{d7}{height}"),
-        });
-    }
-    if fps != asked.2 {
-        notes.push(VideoAdjustment {
-            setting: format!("{name}.fps"),
-            asked: asked.2.to_string(),
-            used: fps.to_string(),
-        });
-    }
+    let codec = tuned_codec(backend, base.codec, tuning.codec, codec_choice, &mut notes);
+    let (width, height, fps) = tuned_mode(backend, codec, base.mode(), tuning, &mut notes);
     let content = match kind {
         VideoKind::Camera => Content::Camera,
         VideoKind::Screen => Content::Screen,
     };
-    let lcodec = ladder_codec(codec);
     let top = Layer {
         width,
         height,
         fps,
         bitrate_bps: tuning.bitrate_kbps.map_or_else(
-            || ladder::bitrate_bps(content, lcodec, height, fps),
+            || ladder::bitrate_bps(content, ladder_codec(codec), height, fps),
             |kbps| kbps.saturating_mul(1000),
         ),
     };
-    let svc = tuning.scalability_mode.clone().filter(|_| {
+    let svc = tuning.scalability_mode.clone().filter(|mode| {
         let ok = matches!(codec, VideoCodec::Vp9 | VideoCodec::Av1);
         if !ok {
-            notes.push(VideoAdjustment {
-                setting: format!("{name}.svc"),
-                asked: tuning.scalability_mode.clone().unwrap_or_default(),
-                used: format!("not with {}", codec_words(codec)),
-            });
+            let used = format!("not with {}", codec_words(codec));
+            notes.push("svc", mode.clone(), used);
         }
         ok
     });
-    let mut layers = vec![top];
-    if svc.is_none() {
-        let source = Source { width, height, fps };
-        let mut lower = ladder::layers(content, lcodec, source, top);
-        let count = tuning
-            .layers
-            .map_or(lower.len(), usize::from)
-            .clamp(1, ladder::MAX_LAYERS);
-        // More layers than the ladder makes: each is half the one above.
-        while lower.len() < count {
-            let above = lower[lower.len() - 1];
-            let (w, h) = (
-                (above.width / 2).max(160) & !1,
-                (above.height / 2).max(90) & !1,
-            );
-            if (w, h) == (above.width, above.height) {
-                break;
-            }
-            let fps = above.fps.clamp(15, 30).min(above.fps);
-            lower.push(Layer {
-                width: w,
-                height: h,
-                fps,
-                bitrate_bps: ladder::bitrate_bps(content, lcodec, h, fps),
-            });
-        }
-        lower.truncate(count);
-        for (i, layer) in lower.iter_mut().enumerate().skip(1) {
-            if let Some(set) = tuning.lower_layers.get(i - 1) {
-                if let Some((w, h)) = set.width.zip(set.height) {
-                    layer.width = w;
-                    layer.height = h;
-                }
-                if let Some(fps) = set.fps {
-                    layer.fps = fps;
-                }
-                if let Some(kbps) = set.bitrate_kbps {
-                    layer.bitrate_bps = kbps.saturating_mul(1000);
-                }
-            }
-        }
-        // No layer is bigger or faster than the one above it.
-        for i in 1..lower.len() {
-            let above = lower[i - 1];
-            let at = format!("{name}.layer{}", i + 1);
-            let layer = &mut lower[i];
-            if layer.width > above.width || layer.height > above.height {
-                notes.push(VideoAdjustment {
-                    setting: format!("{at}.size"),
-                    asked: format!("{}\u{d7}{}", layer.width, layer.height),
-                    used: format!("{}\u{d7}{}", above.width, above.height),
-                });
-                layer.width = above.width;
-                layer.height = above.height;
-            }
-            if layer.fps > above.fps {
-                notes.push(VideoAdjustment {
-                    setting: format!("{at}.fps"),
-                    asked: layer.fps.to_string(),
-                    used: above.fps.to_string(),
-                });
-                layer.fps = above.fps;
-            }
-        }
-        layers = lower;
+    let layers = match svc {
+        Some(_) => vec![top],
+        None => simulcast_layers(content, codec, top, tuning, &mut notes),
+    };
+    let sending = Sending {
+        backend,
+        codec,
+        layers,
+        scalability_mode: svc,
+        degradation: tuning.degradation,
+    };
+    (sending, notes.list)
+}
+
+/// What was asked for `name` (the camera or the screen) but not used.
+struct Notes {
+    name: &'static str,
+    list: Vec<VideoAdjustment>,
+}
+
+impl Notes {
+    fn push(&mut self, setting: &str, asked: String, used: String) {
+        self.list.push(VideoAdjustment {
+            setting: format!("{}.{setting}", self.name),
+            asked,
+            used,
+        });
     }
-    (
-        Sending {
-            backend,
-            codec,
-            layers,
-            scalability_mode: svc,
-            degradation: tuning.degradation,
-        },
-        notes,
-    )
+}
+
+fn size_words(width: u32, height: u32) -> String {
+    format!("{width}\u{d7}{height}")
+}
+
+/// "When possible" is a hardware encoder that has AV1: software AV1 is too slow
+/// to be a default, and is only sent when asked for. Only a codec the tuning
+/// asks for gets a note.
+fn tuned_codec(
+    backend: EncoderBackend,
+    base: VideoCodec,
+    asked: Option<VideoCodec>,
+    choice: VideoCodecChoice,
+    notes: &mut Notes,
+) -> VideoCodec {
+    let av1 = choice == VideoCodecChoice::Av1WhenPossible && backend != EncoderBackend::Software;
+    let Some(wanted) = asked.or(av1.then_some(VideoCodec::Av1)) else {
+        return base;
+    };
+    if wanted == base || codec_limits(backend).iter().any(|l| l.codec == wanted) {
+        return wanted;
+    }
+    if asked.is_some() {
+        notes.push(
+            "codec",
+            codec_words(wanted).to_owned(),
+            codec_words(base).to_owned(),
+        );
+    }
+    base
+}
+
+/// Width, height and frame rate of the top layer.
+fn tuned_mode(
+    backend: EncoderBackend,
+    codec: VideoCodec,
+    base: (u32, u32, u32),
+    tuning: &VideoTuning,
+    notes: &mut Notes,
+) -> (u32, u32, u32) {
+    let (width, height) = tuning.width.zip(tuning.height).unwrap_or((base.0, base.1));
+    let asked = (width, height, tuning.fps.unwrap_or(base.2));
+    if uncapped() {
+        return asked;
+    }
+    let own: Vec<CodecLimits> = codec_limits(backend)
+        .iter()
+        .copied()
+        .filter(|l| l.codec == codec)
+        .collect();
+    let used = fit_limits(&own, asked);
+    if (used.0, used.1) != (asked.0, asked.1) {
+        notes.push(
+            "size",
+            size_words(asked.0, asked.1),
+            size_words(used.0, used.1),
+        );
+    }
+    if used.2 != asked.2 {
+        notes.push("fps", asked.2.to_string(), used.2.to_string());
+    }
+    used
+}
+
+/// `top` and the smaller copies under it, as the ladder makes them unless the
+/// tuning says otherwise. No layer is bigger or faster than the one above it.
+fn simulcast_layers(
+    content: Content,
+    codec: VideoCodec,
+    top: Layer,
+    tuning: &VideoTuning,
+    notes: &mut Notes,
+) -> Vec<Layer> {
+    let lcodec = ladder_codec(codec);
+    let source = Source {
+        width: top.width,
+        height: top.height,
+        fps: top.fps,
+    };
+    let mut lower = ladder::layers(content, lcodec, source, top);
+    let count = tuning
+        .layers
+        .map_or(lower.len(), usize::from)
+        .clamp(1, ladder::MAX_LAYERS);
+    // More layers than the ladder makes: each is half the one above.
+    while lower.len() < count {
+        let above = lower[lower.len() - 1];
+        let (w, h) = (
+            (above.width / 2).max(video_limits::WIDTH.0) & !1,
+            (above.height / 2).max(video_limits::HEIGHT.0) & !1,
+        );
+        if (w, h) == (above.width, above.height) {
+            break;
+        }
+        let fps = above.fps.clamp(15, 30).min(above.fps);
+        lower.push(Layer {
+            width: w,
+            height: h,
+            fps,
+            bitrate_bps: ladder::bitrate_bps(content, lcodec, h, fps),
+        });
+    }
+    lower.truncate(count);
+    for (i, layer) in lower.iter_mut().enumerate().skip(1) {
+        if let Some(set) = tuning.lower_layers.get(i - 1) {
+            if let Some((w, h)) = set.width.zip(set.height) {
+                layer.width = w;
+                layer.height = h;
+            }
+            if let Some(fps) = set.fps {
+                layer.fps = fps;
+            }
+            if let Some(kbps) = set.bitrate_kbps {
+                layer.bitrate_bps = kbps.saturating_mul(1000);
+            }
+        }
+    }
+    for i in 1..lower.len() {
+        let above = lower[i - 1];
+        let at = format!("layer{}", i + 1);
+        let layer = &mut lower[i];
+        if layer.width > above.width || layer.height > above.height {
+            notes.push(
+                &format!("{at}.size"),
+                size_words(layer.width, layer.height),
+                size_words(above.width, above.height),
+            );
+            layer.width = above.width;
+            layer.height = above.height;
+        }
+        if layer.fps > above.fps {
+            notes.push(
+                &format!("{at}.fps"),
+                layer.fps.to_string(),
+                above.fps.to_string(),
+            );
+            layer.fps = above.fps;
+        }
+    }
+    lower
 }
 
 /// `Auto` is 1440p60; 4K60 is sent at 4K30 unless `uncapped` (see the module

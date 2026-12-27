@@ -74,23 +74,18 @@ pub(crate) use windows::Hook;
 mod windows {
     use std::cell::RefCell;
     use std::sync::Arc;
-    use std::sync::mpsc;
-    use std::thread::JoinHandle;
 
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         VIRTUAL_KEY, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, HC_ACTION, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-        PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_QUIT, WM_TIMER,
-        WM_USER,
+        CallNextHookEx, HC_ACTION, MSLLHOOKSTRUCT, WH_MOUSE_LL,
     };
 
     use crate::binding::MouseButton;
     use crate::held_poll::HeldPoll;
+    use crate::win_hook::{HookError, HookThread};
     use crate::{PttEvent, Shared, Source};
 
     /// Lives on the hook's thread, where the hook procedure runs.
@@ -133,110 +128,59 @@ mod windows {
     }
 
     pub(crate) struct Hook {
-        thread_id: u32,
-        thread: Option<JoinHandle<()>>,
+        _hook: HookThread,
     }
 
     impl Hook {
         pub(crate) fn start(button: MouseButton, shared: Arc<Shared>) -> Option<Self> {
-            let (started, thread_id) = mpsc::channel();
             let events = shared.clone();
-            let spawned = std::thread::Builder::new()
-                .name("ptt-mouse".into())
-                .spawn(move || run(button, events, &started));
-            let thread = match spawned {
-                Ok(thread) => thread,
-                Err(e) => {
-                    shared.notify(PttEvent::Unavailable {
-                        source: Source::Mouse,
-                        reason: e.to_string(),
-                    });
-                    return None;
-                }
+            let setup = move || {
+                WATCH.set(Some(Watch {
+                    button,
+                    shared: events.clone(),
+                    held: false,
+                    poll: None,
+                }));
+                events.notify(PttEvent::Ready {
+                    source: Source::Mouse,
+                    trigger: button.to_string(),
+                });
             };
-            match thread_id.recv() {
-                Ok(Some(thread_id)) => Some(Self {
-                    thread_id,
-                    thread: Some(thread),
-                }),
-                _ => {
-                    let _ = thread.join();
-                    None
-                }
-            }
-        }
-    }
-
-    impl Drop for Hook {
-        fn drop(&mut self) {
-            // SAFETY: a plain call; the thread has a message queue (`run`
-            // made it before sending its ID).
-            unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
-        }
-    }
-
-    fn run(button: MouseButton, shared: Arc<Shared>, started: &mpsc::Sender<Option<u32>>) {
-        // SAFETY: MSG is plain data; all zeroes is a valid value.
-        let mut msg: MSG = unsafe { std::mem::zeroed() };
-        // SAFETY: plain calls with valid arguments. Peeking makes the
-        // thread's message queue, so `Drop`'s WM_QUIT reaches it. A
-        // low-level hook may name the executable's own module.
-        let hook = unsafe {
-            PeekMessageW(
-                &mut msg,
-                std::ptr::null_mut(),
-                WM_USER,
-                WM_USER,
-                PM_NOREMOVE,
-            );
-            SetWindowsHookExW(
+            match HookThread::start(
+                "ptt-mouse",
                 WH_MOUSE_LL,
                 Some(on_mouse),
-                GetModuleHandleW(std::ptr::null()),
-                0,
-            )
-        };
-        if hook.is_null() {
-            shared.notify(PttEvent::Unavailable {
-                source: Source::Mouse,
-                reason: std::io::Error::last_os_error().to_string(),
-            });
-            let _ = started.send(None);
-            return;
-        }
-        WATCH.with(|watch| {
-            *watch.borrow_mut() = Some(Watch {
-                button,
-                shared: shared.clone(),
-                held: false,
-                poll: None,
-            });
-        });
-        shared.notify(PttEvent::Ready {
-            source: Source::Mouse,
-            trigger: button.to_string(),
-        });
-        // SAFETY: a plain call.
-        let _ = started.send(Some(unsafe { GetCurrentThreadId() }));
-        // The hook procedure runs from here, until WM_QUIT (0) or an error (-1).
-        // SAFETY: `msg` is a valid MSG to write into.
-        while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
-            if msg.message == WM_TIMER {
-                WATCH.with(|watch| {
-                    if let Some(w) = watch.borrow_mut().as_mut() {
-                        w.check_release();
-                    }
-                });
+                setup,
+                check_release,
+                release,
+            ) {
+                Ok(hook) => Some(Self { _hook: hook }),
+                Err(HookError::Refused(reason)) => {
+                    shared.notify(PttEvent::Unavailable {
+                        source: Source::Mouse,
+                        reason,
+                    });
+                    None
+                }
+                Err(HookError::Ended) => None,
             }
         }
-        // SAFETY: the hook this thread set.
-        unsafe { UnhookWindowsHookEx(hook) };
-        let watch = WATCH.with(|watch| watch.borrow_mut().take());
-        if watch.is_some_and(|w| w.held) {
-            shared.report(Source::Mouse, false);
+    }
+
+    fn check_release() {
+        WATCH.with_borrow_mut(|watch| {
+            if let Some(w) = watch {
+                w.check_release();
+            }
+        });
+    }
+
+    /// Reports the release of a button still held when the hook goes.
+    fn release() {
+        if let Some(watch) = WATCH.take()
+            && watch.held
+        {
+            watch.shared.report(Source::Mouse, false);
         }
     }
 

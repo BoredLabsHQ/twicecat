@@ -147,14 +147,21 @@ fn validate_homeserver_url(raw: &str) -> Result<(), CoreError> {
 /// `http` only for `localhost` and loopback addresses (the local test
 /// homeserver).
 pub(crate) fn is_allowed_homeserver_url(raw: &str) -> bool {
+    is_secure_or_loopback(raw, "https", "http")
+}
+
+/// Scheme `secure`, or `plain` only towards loopback.
+pub(crate) fn is_secure_or_loopback(raw: &str, secure: &str, plain: &str) -> bool {
     let Ok(url) = url::Url::parse(raw) else {
         return false;
     };
-    match (url.scheme(), url.host()) {
-        ("https", Some(_)) => true,
-        ("http", Some(url::Host::Domain(d))) => d.eq_ignore_ascii_case("localhost"),
-        ("http", Some(url::Host::Ipv4(ip))) => ip.is_loopback(),
-        ("http", Some(url::Host::Ipv6(ip))) => ip.is_loopback(),
+    match url.host() {
+        Some(_) if url.scheme() == secure => true,
+        Some(host) if url.scheme() == plain => match host {
+            url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
+            url::Host::Ipv4(ip) => ip.is_loopback(),
+            url::Host::Ipv6(ip) => ip.is_loopback(),
+        },
         _ => false,
     }
 }
@@ -162,27 +169,25 @@ pub(crate) fn is_allowed_homeserver_url(raw: &str) -> bool {
 /// A random store directory name, valid per [`validate_session_id`]. Not
 /// secret.
 pub(crate) fn generate_session_id() -> String {
-    use std::fmt::Write as _;
-
     let mut bytes = [0u8; 16];
     rand::fill(&mut bytes[..]);
-    bytes
-        .iter()
-        .fold(String::with_capacity(32), |mut out, byte| {
-            let _ = write!(out, "{byte:02x}");
-            out
-        })
+    std::mem::take(&mut *hex(&bytes))
 }
 
 /// 32 random bytes, hex encoded.
 pub(crate) fn generate_store_passphrase() -> Zeroizing<String> {
-    use std::fmt::Write as _;
-
     let mut bytes = Zeroizing::new([0u8; 32]);
     // A CSPRNG seeded from the OS.
     rand::fill(&mut bytes[..]);
-    let mut out = Zeroizing::new(String::with_capacity(64));
-    for byte in bytes.iter() {
+    hex(&*bytes)
+}
+
+/// Sized up front, so that growing leaves no copy of a secret behind.
+fn hex(bytes: &[u8]) -> Zeroizing<String> {
+    use std::fmt::Write as _;
+
+    let mut out = Zeroizing::new(String::with_capacity(bytes.len() * 2));
+    for byte in bytes {
         let _ = write!(out, "{byte:02x}");
     }
     out
@@ -309,11 +314,10 @@ mod tests {
                     dirs.push(path);
                 } else if path.extension().is_some_and(|e| e == "rs")
                     && path.file_name().is_some_and(|n| n != "session.rs")
-                    // call_settings.rs, video_settings.rs, call.rs, types.rs,
-                    // audio.rs and video.rs serialize non-secret audio and
+                    // settings_file.rs, call.rs, types.rs, audio.rs and
+                    // video.rs serialize non-secret audio and
                     // video settings, room IDs and similar public data.
-                    && path.file_name().is_some_and(|n| n != "call_settings.rs")
-                    && path.file_name().is_some_and(|n| n != "video_settings.rs")
+                    && path.file_name().is_some_and(|n| n != "settings_file.rs")
                     && path.file_name().is_some_and(|n| n != "call.rs")
                     && path.file_name().is_some_and(|n| n != "types.rs")
                     && path.file_name().is_some_and(|n| n != "audio.rs")

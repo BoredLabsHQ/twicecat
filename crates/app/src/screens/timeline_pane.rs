@@ -26,7 +26,7 @@ use twicecat_core::api::{
 
 use crate::actions::{self, ActionButtons, ActionState};
 use crate::avatars::{Avatars, placeholder_color};
-use crate::dates::{day_label, time_label};
+use crate::dates::{self, day_label, time_label};
 use crate::media::{
     BOX_MAX_W, MediaModel, Thumb, card_name, has_caption, kind_label, media_box, size_label,
     type_label,
@@ -111,8 +111,7 @@ impl Pane {
 }
 
 pub fn view<'a>(timeline: &'a TimelineView, env: RichEnv<'_>) -> Element<'a, Message> {
-    let now = Local::now().timestamp_millis();
-    view_in(timeline, u64::try_from(now).unwrap_or(0), &Local, env)
+    view_in(timeline, dates::now_ms(), &Local, env)
 }
 
 /// [`view`] with the clock and the time zone given. The content is always as
@@ -206,131 +205,8 @@ fn row_content<'a, Tz: TimeZone>(
 ) -> Element<'a, Message> {
     let items = &timeline.items;
     match &items[i].kind {
-        TimelineItemKind::Message {
-            sender,
-            body,
-            is_own,
-            timestamp_ms,
-            sent,
-            details,
-            ..
-        } => {
-            let echo = echo_of(*sent, details);
-            let continuation = is_continuation(items, i);
-            let mut content = Column::new().width(Fill);
-            if !continuation {
-                let name = sender_label(
-                    details.sender_name.as_deref(),
-                    details.sender_name_ambiguous,
-                    sender,
-                );
-                let colour = header_name_colour(sender, env.theme);
-                content = content.push(header(
-                    name,
-                    time_label(*timestamp_ms, tz),
-                    details.shield,
-                    colour,
-                ));
-            }
-            if let Some(reply) = &details.reply_to {
-                content = content.push(reply_quote(reply));
-            }
-            if let Some(media) = details.media.as_deref() {
-                content = content.push(media_view(&items[i].id, media, env));
-            }
-            // Without a caption the body is the file name, which the card or
-            // the image already shows.
-            let shows_text = details
-                .media
-                .as_deref()
-                .is_none_or(|media| has_caption(body, media));
-            // The body is a widget of its own below the header, so it cannot
-            // pass for a sender line.
-            if shows_text {
-                let body = body_widget(
-                    &items[i].id,
-                    body,
-                    details,
-                    echo == Echo::Sending,
-                    sender,
-                    env,
-                );
-                // A continuation has no header to carry the shield, so it sits
-                // beside the body and the row's height stays the same.
-                content = content.push(match details.shield.filter(|_| continuation) {
-                    Some(shield) => row![body, shield_view(shield)]
-                        .spacing(6)
-                        .align_y(iced::Alignment::Start)
-                        .into(),
-                    None => body,
-                });
-            } else if let Some(shield) = details.shield.filter(|_| continuation) {
-                content = content.push(shield_view(shield));
-            }
-            if let Some(label) = edited_text(details) {
-                content = content.push(text(label).size(tokens::CAPTION).style(muted));
-            }
-            let buttons = pane.limit(actions::action_buttons(details, *is_own));
-            // Only a message that already heads a thread, and only in the
-            // room's pane.
-            let thread_root = match (&details.thread, &items[i].event_id) {
-                (Some(_), Some(root)) if !pane.thread => Some(root),
-                _ => None,
-            };
-            if let (Some(summary), Some(root)) = (&details.thread, thread_root) {
-                content = content.push(thread_row(root, summary));
-            }
-            if !details.reactions.is_empty() {
-                content = content.push(reactions_row(&items[i].id, &details.reactions, buttons));
-            }
-            let upload = details.media.as_deref().and_then(|m| m.upload);
-            if let Some(line) = echo_row(&items[i].id, echo, upload) {
-                content = content.push(line);
-            }
-            if let Some(line) = receipts_row(items, i) {
-                content = content.push(line);
-            }
-            let look = RowLook {
-                highlighted: details.highlighted,
-                hovered: bar_visible(env.actions, &items[i].id),
-                flashed: timeline.flash.as_deref() == Some(items[i].id.as_str()),
-            };
-            let avatar = header_avatar(items, i, env);
-            let framed = framed(content.into(), avatar, continuation, look, env.density);
-            with_actions(&items[i].id, framed, buttons, thread_root, env.actions)
-        }
-        TimelineItemKind::Placeholder {
-            sender,
-            sender_name,
-            timestamp_ms,
-            what,
-            utd,
-            ..
-        } => {
-            let continuation = is_continuation(items, i);
-            let mut content = Column::new().width(Fill);
-            if !continuation {
-                let name = sender_label(sender_name.as_deref(), false, sender);
-                let colour = header_name_colour(sender, env.theme);
-                content = content.push(header(name, time_label(*timestamp_ms, tz), None, colour));
-            }
-            content = content.push(
-                text(placeholder_line(*what, *utd))
-                    .font(ITALIC)
-                    .style(muted)
-                    .width(Fill),
-            );
-            if let Some(line) = receipts_row(items, i) {
-                content = content.push(line);
-            }
-            framed(
-                content.into(),
-                header_avatar(items, i, env),
-                continuation,
-                RowLook::default(),
-                env.density,
-            )
-        }
+        TimelineItemKind::Message { .. } => message_row(timeline, i, tz, env, pane),
+        TimelineItemKind::Placeholder { .. } => placeholder_row(items, i, tz, env),
         TimelineItemKind::State {
             sender,
             sender_name,
@@ -338,33 +214,7 @@ fn row_content<'a, Tz: TimeZone>(
             ..
         } => {
             let actor = sender_label(sender_name.as_deref(), false, sender);
-            let words = text(state_text(&actor, change))
-                .size(tokens::CAPTION + 1.0)
-                .style(muted)
-                .width(Fill);
-            // The words say the same as the call icon, so the icon is only a
-            // cue.
-            let words: Element<'a, Message> = match state_icon(change) {
-                Some(icon) => row![
-                    text(icon.glyph()).size(tokens::CAPTION + 1.0).style(muted),
-                    words
-                ]
-                .spacing(tokens::XS)
-                .into(),
-                None => words.into(),
-            };
-            let mut line = Column::new().width(Fill).push(words);
-            if let Some(receipts) = receipts_row(items, i) {
-                line = line.push(receipts);
-            }
-            container(line)
-                .padding(Padding {
-                    top: 4.0,
-                    right: SIDE_PAD_PX,
-                    bottom: 4.0,
-                    left: INDENT_PX,
-                })
-                .into()
+            state_row(&actor, change, receipts_row(items, i))
         }
         TimelineItemKind::DateDivider { timestamp_ms } => {
             let label = day_label(*timestamp_ms, now_ms, tz);
@@ -388,6 +238,194 @@ fn row_content<'a, Tz: TimeZone>(
         ),
         TimelineItemKind::Other => space().height(0).into(),
     }
+}
+
+fn message_row<'a, Tz: TimeZone>(
+    timeline: &'a TimelineView,
+    i: usize,
+    tz: &Tz,
+    env: RichEnv<'_>,
+    pane: Pane,
+) -> Element<'a, Message> {
+    let items = &timeline.items;
+    let TimelineItemKind::Message {
+        sender,
+        body,
+        is_own,
+        timestamp_ms,
+        sent,
+        details,
+        ..
+    } = &items[i].kind
+    else {
+        return space().height(0).into();
+    };
+    let echo = echo_of(*sent, details);
+    let continuation = is_continuation(items, i);
+    let mut content = Column::new().width(Fill);
+    if !continuation {
+        let name = sender_label(
+            details.sender_name.as_deref(),
+            details.sender_name_ambiguous,
+            sender,
+        );
+        let colour = header_name_colour(sender, env.theme);
+        content = content.push(header(
+            name,
+            time_label(*timestamp_ms, tz),
+            details.shield,
+            colour,
+        ));
+    }
+    if let Some(reply) = &details.reply_to {
+        content = content.push(reply_quote(reply));
+    }
+    if let Some(media) = details.media.as_deref() {
+        content = content.push(media_view(&items[i].id, media, env));
+    }
+    let sending = echo == Echo::Sending;
+    let shield = details.shield.filter(|_| continuation);
+    if let Some(shown) = message_text(&items[i], body, details, sending, sender, shield, env) {
+        content = content.push(shown);
+    }
+    if let Some(label) = edited_text(details) {
+        content = content.push(text(label).size(tokens::CAPTION).style(muted));
+    }
+    let buttons = pane.limit(actions::action_buttons(details, *is_own));
+    // Only a message that already heads a thread, and only in the
+    // room's pane.
+    let thread_root = match (&details.thread, &items[i].event_id) {
+        (Some(_), Some(root)) if !pane.thread => Some(root),
+        _ => None,
+    };
+    if let (Some(summary), Some(root)) = (&details.thread, thread_root) {
+        content = content.push(thread_row(root, summary));
+    }
+    if !details.reactions.is_empty() {
+        content = content.push(reactions_row(&items[i].id, &details.reactions, buttons));
+    }
+    let upload = details.media.as_deref().and_then(|m| m.upload);
+    if let Some(line) = echo_row(&items[i].id, echo, upload) {
+        content = content.push(line);
+    }
+    if let Some(line) = receipts_row(items, i) {
+        content = content.push(line);
+    }
+    let look = RowLook {
+        highlighted: details.highlighted,
+        hovered: bar_visible(env.actions, &items[i].id),
+        flashed: timeline.flash.as_deref() == Some(items[i].id.as_str()),
+    };
+    let avatar = header_avatar(items, i, env);
+    let framed = framed(content.into(), avatar, continuation, look, env.density);
+    with_actions(&items[i].id, framed, buttons, thread_root, env.actions)
+}
+
+/// The body, below the header in a widget of its own, so it cannot pass for a
+/// sender line. A continuation has no header to carry the `shield`, so it sits
+/// beside the body and the row's height stays the same.
+fn message_text<'a>(
+    item: &'a TimelineItem,
+    body: &'a str,
+    details: &'a MessageDetails,
+    sending: bool,
+    sender: &'a UserId,
+    shield: Option<Shield>,
+    env: RichEnv<'_>,
+) -> Option<Element<'a, Message>> {
+    // Without a caption the body is the file name, which the card or the image
+    // already shows.
+    let shows_text = details
+        .media
+        .as_deref()
+        .is_none_or(|media| has_caption(body, media));
+    if !shows_text {
+        return shield.map(shield_view);
+    }
+    let body = body_widget(&item.id, body, details, sending, sender, env);
+    Some(match shield {
+        Some(shield) => row![body, shield_view(shield)]
+            .spacing(6)
+            .align_y(iced::Alignment::Start)
+            .into(),
+        None => body,
+    })
+}
+
+fn placeholder_row<'a, Tz: TimeZone>(
+    items: &'a [TimelineItem],
+    i: usize,
+    tz: &Tz,
+    env: RichEnv<'_>,
+) -> Element<'a, Message> {
+    let TimelineItemKind::Placeholder {
+        sender,
+        sender_name,
+        timestamp_ms,
+        what,
+        utd,
+        ..
+    } = &items[i].kind
+    else {
+        return space().height(0).into();
+    };
+    let continuation = is_continuation(items, i);
+    let mut content = Column::new().width(Fill);
+    if !continuation {
+        let name = sender_label(sender_name.as_deref(), false, sender);
+        let colour = header_name_colour(sender, env.theme);
+        content = content.push(header(name, time_label(*timestamp_ms, tz), None, colour));
+    }
+    content = content.push(
+        text(placeholder_line(*what, *utd))
+            .font(ITALIC)
+            .style(muted)
+            .width(Fill),
+    );
+    if let Some(line) = receipts_row(items, i) {
+        content = content.push(line);
+    }
+    framed(
+        content.into(),
+        header_avatar(items, i, env),
+        continuation,
+        RowLook::default(),
+        env.density,
+    )
+}
+
+fn state_row<'a>(
+    actor: &str,
+    change: &StateChange,
+    receipts: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let words = text(state_text(actor, change))
+        .size(tokens::CAPTION + 1.0)
+        .style(muted)
+        .width(Fill);
+    // The words say the same as the call icon, so the icon is only a
+    // cue.
+    let words: Element<'a, Message> = match state_icon(change) {
+        Some(icon) => row![
+            text(icon.glyph()).size(tokens::CAPTION + 1.0).style(muted),
+            words
+        ]
+        .spacing(tokens::XS)
+        .into(),
+        None => words.into(),
+    };
+    let mut line = Column::new().width(Fill).push(words);
+    if let Some(receipts) = receipts {
+        line = line.push(receipts);
+    }
+    container(line)
+        .padding(Padding {
+            top: 4.0,
+            right: SIDE_PAD_PX,
+            bottom: 4.0,
+            left: INDENT_PX,
+        })
+        .into()
 }
 
 /// The line under a thread root, "N replies · name: preview", which opens the

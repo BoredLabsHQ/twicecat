@@ -53,10 +53,6 @@ impl CommandSink for NullSink {
         None
     }
 
-    fn deadline(&self, _after: Duration) -> Task<Message> {
-        Task::none()
-    }
-
     fn timer(&self, _after: Duration, _message: Message) -> Task<Message> {
         Task::none()
     }
@@ -3112,7 +3108,8 @@ fn members() -> App {
 }
 
 /// The members of `members`, plus a few made to be confusing: a name that
-/// reads like a trust tag, one like a role, and a long ID.
+/// reads like a trust tag, one like a role, and a long ID. In the core's order
+/// within a role.
 fn rich_members() -> Vec<RoomMemberView> {
     let member =
         |id: UserId, name: Option<&str>, role: Role, level: i64, membership| RoomMemberView {
@@ -3150,13 +3147,6 @@ fn rich_members() -> Vec<RoomMemberView> {
             MembershipView::Joined,
         ),
         member(
-            UserId::from("@mallory:evil.example.org"),
-            Some("Verified"),
-            Role::User,
-            0,
-            MembershipView::Joined,
-        ),
-        member(
             UserId::from("@mallory2:evil.example.org"),
             Some("Admin (75)"),
             Role::User,
@@ -3166,6 +3156,13 @@ fn rich_members() -> Vec<RoomMemberView> {
         member(
             user("me"),
             Some("Me Example"),
+            Role::User,
+            0,
+            MembershipView::Joined,
+        ),
+        member(
+            UserId::from("@mallory:evil.example.org"),
+            Some("Verified"),
             Role::User,
             0,
             MembershipView::Joined,

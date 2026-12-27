@@ -10,8 +10,8 @@ use iced::widget::{operation, scrollable};
 use iced::{Element, Subscription, Task, Theme, clipboard, system, window};
 use tokio::sync::mpsc;
 use twicecat_core::api::{
-    ActionKind, Command, CoreError, CoreEvent, Draft, EventId, ListDiff, MediaBytes, MediaKind,
-    MediaSize, MessageDetails, MessageText, NotificationKind, NotificationSettingsView,
+    ActionKind, AvatarId, Command, CoreError, CoreEvent, Draft, EventId, ListDiff, MediaBytes,
+    MediaKind, MediaSize, MessageDetails, MessageText, NotificationKind, NotificationSettingsView,
     NotificationView, OutgoingMessage, Password, ReauthAction, RoomId, RoomListQuery, RoomListTab,
     RoomNotificationModeView, RoomSummary, SyncState, TimelineItem, TimelineItemKind, TypingUser,
     UiSettings, UserId, UserTrust,
@@ -22,6 +22,7 @@ use crate::actions::{self, ActionButtons, ActionState, NOTICE_DURATION, Notice, 
 use crate::avatars::Avatars;
 use crate::blocking;
 use crate::bridge::{self, Bridge, EventsSlot};
+use crate::browser_url::{self, BrowserUrl};
 use crate::calls::{self, CallMessage, CallModel};
 use crate::composer::{self, Composer, ComposerKey, EditorAction, SearchStep};
 use crate::dialogs::{self, Clipboard, ClipboardContent, Dialogs, SystemClipboard, SystemDialogs};
@@ -37,10 +38,11 @@ use crate::rail_reorder::RailReorder;
 use crate::rich_text::{LinkTarget, MAX_REVEALED, Revealed};
 use crate::room_list;
 use crate::rooms::{RoomsMessage, RoomsModel};
-use crate::screens::login::{self, BrowserUrl, LoginForm};
+use crate::screens::login::{self, LoginForm};
 use crate::screens::{self, loading, main_view};
 use crate::sections;
 use crate::security::{Busy, SecurityMessage, SecurityModel};
+use crate::server_name;
 use crate::sessions::{SessionsMessage, SessionsModel, logout_needs_warning};
 use crate::settings::{NoSettingsStore, SettingsMessage, SettingsModel, SettingsStore};
 use crate::sidebar::{Op as SidebarOp, Refused as SidebarRefused, SidebarModel};
@@ -106,8 +108,6 @@ pub trait CommandSink: Send {
     /// `None` when queued; a full channel gives a task that queues it later.
     fn send(&self, command: Command) -> Option<Task<Message>>;
 
-    fn deadline(&self, after: Duration) -> Task<Message>;
-
     fn timer(&self, after: Duration, message: Message) -> Task<Message>;
 
     /// For push-to-talk's forwarding thread, which sends outside `update`.
@@ -120,10 +120,6 @@ pub trait CommandSink: Send {
 impl CommandSink for Bridge {
     fn send(&self, command: Command) -> Option<Task<Message>> {
         Bridge::send(self, command)
-    }
-
-    fn deadline(&self, after: Duration) -> Task<Message> {
-        Bridge::deadline(self, after)
     }
 
     fn timer(&self, after: Duration, message: Message) -> Task<Message> {
@@ -144,10 +140,6 @@ impl CommandSink for mpsc::Sender<Command> {
         bridge::try_send(self, command)
             .err()
             .map(bridge::Pending::into_task)
-    }
-
-    fn deadline(&self, _after: Duration) -> Task<Message> {
-        Task::none()
     }
 
     fn timer(&self, _after: Duration, _message: Message) -> Task<Message> {
@@ -709,12 +701,7 @@ impl App {
     /// Refused, with nothing saved, when no layout is loaded, the stored file is
     /// protected, or the layout would pass a limit.
     pub fn apply_sidebar(&mut self, op: SidebarOp) -> Result<Task<Message>, SidebarRefused> {
-        let known: Vec<RoomId> = self
-            .spaces
-            .entries()
-            .iter()
-            .map(|space| space.id.clone())
-            .collect();
+        let known = self.known_spaces();
         let task = self
             .sidebar
             .apply_known(op, &known, &*self.sidebar_store)
@@ -776,7 +763,7 @@ impl App {
                 crate::themes::Note::Problem(problem) => Some(problem.reason()),
                 _ => None,
             })
-            .unwrap_or("it is not in the themes folder");
+            .unwrap_or_else(|| "it is not in the themes folder".into());
         Some(format!(
             "Theme \"{}\" could not be used: {reason}. Showing Twicecat.",
             name.as_str()
@@ -835,11 +822,7 @@ impl App {
     pub fn effective_room_mode(&self, room: &RoomId) -> Option<RoomNotificationModeView> {
         match self.room_modes.get(room) {
             Some(mode) => *mode,
-            None => self
-                .rooms
-                .iter()
-                .find(|r| r.id == *room)
-                .and_then(|r| r.notification_mode),
+            None => self.room(room).and_then(|r| r.notification_mode),
         }
     }
 
@@ -915,10 +898,10 @@ impl App {
     pub(crate) fn open_room(&mut self, room: RoomId) -> Task<Message> {
         if room_list::contains(&self.rooms, &room) {
             self.pending_open = None;
-            return if self.selected.as_ref() == Some(&room) {
+            return if self.is_open(&room) {
                 Task::none()
             } else {
-                self.update_inner(Message::SelectRoom(room))
+                self.select_room(room)
             };
         }
         self.pending_open = Some(room);
@@ -932,10 +915,7 @@ impl App {
     /// The next page while a room to open is missing, once per loaded length.
     fn load_more_for_pending(&mut self) -> Task<Message> {
         let len = self.rooms.len();
-        let more = self
-            .total_rooms
-            .is_some_and(|total| usize::try_from(total).unwrap_or(usize::MAX) > len);
-        if !more || self.load_more_at == Some(len) {
+        if !room_list::more_on_server(len, self.total_rooms) || self.load_more_at == Some(len) {
             return Task::none();
         }
         self.load_more_at = Some(len);
@@ -983,12 +963,22 @@ impl App {
             .map(|(user, trust)| (user, *trust))
     }
 
+    /// `None` for a room the list does not hold, which a filter may only hide.
+    pub fn room(&self, id: &RoomId) -> Option<&RoomSummary> {
+        self.rooms.iter().find(|room| room.id == *id)
+    }
+
+    pub fn selected_room(&self) -> Option<&RoomSummary> {
+        self.room(self.selected.as_ref()?)
+    }
+
+    pub fn is_open(&self, room: &RoomId) -> bool {
+        self.selected.as_ref() == Some(room)
+    }
+
     /// The selected direct message's other person, with the room's summary.
     pub fn dm_peer(&self) -> Option<(&UserId, &RoomSummary)> {
-        let room = self
-            .selected
-            .as_ref()
-            .and_then(|id| self.rooms.iter().find(|room| room.id == *id))?;
+        let room = self.selected_room()?;
         Some((room.dm_peer.as_ref()?, room))
     }
 
@@ -1057,16 +1047,7 @@ impl App {
         self.sync_tabs();
         self.note_panels(panel_before, call_before);
         let task = Task::batch([task, self.video_sync_views()]);
-        // The picker takes the keyboard: it must never stay open in a pane the
-        // user cannot see.
-        if self
-            .actions
-            .picker
-            .as_ref()
-            .is_some_and(|p| !self.pane_shows_item(p.in_thread))
-        {
-            self.actions.picker = None;
-        }
+        self.close_hidden_picker();
         // The room pane is shown again: the receipt it held back while hidden is
         // due now.
         let task = if fills_before && !self.pane_layout().panel_fills {
@@ -1085,32 +1066,46 @@ impl App {
             Task::batch([task, place])
         };
         self.sync_ptt();
-        // A card that just showed, or changed to another ring, waits before it
-        // answers anything.
-        let task = match self.calls.sync_arming() {
-            Some(seq) => Task::batch([
-                task,
-                self.timer(crate::calls::RING_ARMING, Message::RingArmed(seq)),
-            ]),
-            None => task,
-        };
+        let task = Task::batch([task, self.arm_ring_card()]);
         if touches_composer && self.selected.is_some() {
-            self.draft_dirty = true;
-            self.draft_seq = self.draft_seq.wrapping_add(1);
-            let timer = self
-                .sink
-                .timer(DRAFT_SAVE_DELAY, Message::DraftDue(self.draft_seq));
-            Task::batch([task, timer])
+            Task::batch([task, self.schedule_draft_save()])
         } else {
             task
         }
     }
 
+    /// The picker takes the keyboard, so it must never stay open in a pane the user
+    /// cannot see.
+    fn close_hidden_picker(&mut self) {
+        if self
+            .actions
+            .picker
+            .as_ref()
+            .is_some_and(|p| !self.pane_shows_item(p.in_thread))
+        {
+            self.actions.picker = None;
+        }
+    }
+
+    /// A card that just showed, or changed to another ring, waits before it answers
+    /// anything.
+    fn arm_ring_card(&mut self) -> Task<Message> {
+        match self.calls.sync_arming() {
+            Some(seq) => self.timer(crate::calls::RING_ARMING, Message::RingArmed(seq)),
+            None => Task::none(),
+        }
+    }
+
+    fn schedule_draft_save(&mut self) -> Task<Message> {
+        self.draft_dirty = true;
+        self.draft_seq = self.draft_seq.wrapping_add(1);
+        self.timer(DRAFT_SAVE_DELAY, Message::DraftDue(self.draft_seq))
+    }
+
     fn set_tab(&mut self, tab: RoomListTab) -> Task<Message> {
         let query = RoomListQuery {
             tab,
-            search: self.query.search.clone(),
-            space: self.query.space.clone(),
+            ..self.query.clone()
         };
         self.set_query(query)
     }
@@ -1118,15 +1113,7 @@ impl App {
     fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Core(event) => self.on_core(*event),
-            Message::CoreClosed => {
-                if self.screen == Screen::ShuttingDown {
-                    self.core_closed = true;
-                    self.exit_if_flushed(Task::none())
-                } else {
-                    self.screen = Screen::Disconnected;
-                    self.drop_secrets()
-                }
-            }
+            Message::CoreClosed => self.on_core_closed(),
             Message::ThemeMode(mode) => {
                 self.theme_mode = mode;
                 Task::none()
@@ -1210,16 +1197,7 @@ impl App {
                 self.link_bar = None;
                 Task::none()
             }
-            Message::CommandSendAnyway => {
-                self.command_bar = None;
-                match self.selected.clone() {
-                    Some(room_id) => match composer::as_text(&self.composer, &room_id) {
-                        Some(message) => self.send_composed(message),
-                        None => Task::none(),
-                    },
-                    None => Task::none(),
-                }
-            }
+            Message::CommandSendAnyway => self.send_command_as_text(),
             Message::CommandCancelled => {
                 self.command_bar = None;
                 Task::none()
@@ -1255,36 +1233,12 @@ impl App {
                 }
                 self.cap_window_size()
             }
-            Message::NotificationShown { room_id, id } => {
-                if self.user_id.is_none() {
-                    // A late answer of a session that is gone: close the notification
-                    // right away.
-                    self.notifier.dismiss(&[id]);
-                } else {
-                    self.folding.shown(&room_id, id);
-                    self.shown_notifications.record(&room_id, id);
-                }
-                Task::none()
-            }
+            Message::NotificationShown { room_id, id } => self.notification_shown(&room_id, id),
             Message::OpenRoomFromNotification(room) => self.open_room_from_notification(room),
             Message::RoomModeChosen(choice) => self.choose_room_mode(choice),
             Message::Tray(TrayAction::Show) => focus_window(),
-            Message::Tray(TrayAction::Quit) => self.update_inner(Message::CloseRequested),
-            Message::WindowFocus(focused) => {
-                self.window_focused = focused;
-                // A key release may happen where this window does not see it.
-                self.calls.chord_held = false;
-                if !focused {
-                    // Nor is a button released outside the window.
-                    self.cancel_rail_reorder();
-                    let _ = self.list_drag.cancel();
-                    self.ptt.window_unfocused();
-                    self.stop_capture();
-                }
-                // A second chance, should the first window event have been missed.
-                self.ensure_tray();
-                self.read_receipt(Instant::now())
-            }
+            Message::Tray(TrayAction::Quit) => self.close_requested(),
+            Message::WindowFocus(focused) => self.window_focus_changed(focused),
             Message::RingArmed(seq) => {
                 self.calls.arm_ended(seq);
                 Task::none()
@@ -1294,7 +1248,7 @@ impl App {
                 Task::none()
             }
             Message::ReadDue(room_id) => {
-                if self.selected.as_ref() != Some(&room_id) {
+                if !self.is_open(&room_id) {
                     return Task::none();
                 }
                 self.timeline.read_timer_fired();
@@ -1324,36 +1278,14 @@ impl App {
                 self.composer.cancel_mode();
                 self.after_edit_left(was_edit)
             }
-            Message::PickerOpened(id) => {
-                let in_thread = self.is_thread_item(&id);
-                if self.buttons_for(&id).is_some_and(|b| b.react) && self.pane_shows_item(in_thread)
-                {
-                    self.actions.picker = Some(Picker {
-                        target: id,
-                        in_thread,
-                        query: String::new(),
-                    });
-                    return operation::focus(actions::PICKER_INPUT_ID);
-                }
-                Task::none()
-            }
+            Message::PickerOpened(id) => self.open_reaction_picker(id),
             Message::PickerQuery(query) => {
                 if let Some(picker) = &mut self.actions.picker {
                     query.expose().clone_into(&mut picker.query);
                 }
                 Task::none()
             }
-            Message::PickerSubmitted => {
-                let first = self
-                    .actions
-                    .picker
-                    .as_ref()
-                    .and_then(|p| emoji::picker_results(&p.query).first().copied());
-                match first {
-                    Some(glyph) => self.pick_reaction(glyph),
-                    None => Task::none(),
-                }
-            }
+            Message::PickerSubmitted => self.pick_first_reaction(),
             Message::PickerPicked(key) => self.pick_reaction(key.expose()),
             Message::PickerClosed => {
                 self.actions.picker = None;
@@ -1384,14 +1316,7 @@ impl App {
                     Task::none()
                 }
             }
-            Message::LogoutRequested => {
-                if logout_needs_warning(&self.security.status, self.sessions.other_devices()) {
-                    self.sessions.logout_warning = true;
-                    Task::none()
-                } else {
-                    self.logout()
-                }
-            }
+            Message::LogoutRequested => self.logout_requested(),
             // A stale click, for anyone but the peer the header draws now, is
             // dropped.
             Message::VerifyPeerRequested(user_id) => match self.dm_peer() {
@@ -1516,15 +1441,7 @@ impl App {
                 }
                 Task::none()
             }
-            Message::OpenConfirmed => match self.media.open_bar.take() {
-                Some(bar) => {
-                    let path = bar.path().to_path_buf();
-                    Task::perform(async move { dialogs::open_file(&path) }, |ok| {
-                        Message::MediaOpened { ok }
-                    })
-                }
-                None => Task::none(),
-            },
+            Message::OpenConfirmed => self.open_saved_file(),
             Message::OpenDismissed => {
                 self.media.open_bar = None;
                 Task::none()
@@ -1549,47 +1466,7 @@ impl App {
                 }
                 Task::none()
             }
-            Message::SelectRoom(id) => {
-                if !room_list::contains(&self.rooms, &id) {
-                    return Task::none();
-                }
-                // A room picked now replaces one asked for earlier.
-                self.pending_open = None;
-                let stop_typing = self.stop_typing();
-                let marker = self.move_read_marker();
-                // Before the core opens the next room (commands run in order).
-                let save = self.save_draft();
-                self.draft_dirty = false;
-                self.draft_seq = self.draft_seq.wrapping_add(1);
-                // The core closes the thread with the old room; this is for picking
-                // the open room again.
-                let close_thread = self.close_thread_panel();
-                self.selected = Some(id.clone());
-                self.timeline.reset();
-                self.media.reset_view();
-                self.uploads.reset_view();
-                self.user_trust.clear();
-                self.typing.clear();
-                self.actions.reset();
-                self.clear_draft();
-                self.reset_link_state();
-                self.rooms_ui.reset_room();
-                // These tabs belong to the room they were opened for.
-                if matches!(
-                    self.room_panel.tab,
-                    crate::room_panel::RoomPanelTab::Members
-                        | crate::room_panel::RoomPanelTab::Info
-                ) {
-                    self.room_panel.open = false;
-                }
-                Task::batch([
-                    stop_typing,
-                    marker,
-                    save,
-                    close_thread,
-                    self.send(Command::SelectRoom(id)),
-                ])
-            }
+            Message::SelectRoom(id) => self.select_room(id),
             Message::ChipClicked(tab) => {
                 let tab = if tab == self.query.tab {
                     RoomListTab::All
@@ -1599,15 +1476,7 @@ impl App {
                 self.set_tab(tab)
             }
             Message::TabChosen(tab) => self.set_tab(tab),
-            Message::SearchChanged(search) => {
-                let query = RoomListQuery {
-                    tab: self.query.tab,
-                    search: search.trim().to_owned(),
-                    space: self.query.space.clone(),
-                };
-                self.search_input = search;
-                self.set_query(query)
-            }
+            Message::SearchChanged(search) => self.search_changed(search),
             Message::RoomListScrolled {
                 offset_y,
                 viewport_h,
@@ -1616,22 +1485,7 @@ impl App {
                 self.list_viewport_h = viewport_h;
                 self.after_list_change()
             }
-            Message::CloseRequested => {
-                if self.screen == Screen::ShuttingDown {
-                    return Task::none();
-                }
-                let save = self.save_draft();
-                // The app stays alive until the core closes, so the clipboard read can
-                // still be answered.
-                let flush = self.drop_secrets();
-                self.screen = Screen::ShuttingDown;
-                Task::batch([
-                    flush,
-                    save,
-                    self.send(Command::Shutdown),
-                    self.sink.deadline(SHUTDOWN_WAIT),
-                ])
-            }
+            Message::CloseRequested => self.close_requested(),
             Message::ShutdownDeadline => {
                 if self.screen == Screen::ShuttingDown {
                     self.exit()
@@ -1639,6 +1493,160 @@ impl App {
                     Task::none()
                 }
             }
+        }
+    }
+
+    fn on_core_closed(&mut self) -> Task<Message> {
+        if self.screen == Screen::ShuttingDown {
+            self.core_closed = true;
+            self.exit_if_flushed(Task::none())
+        } else {
+            self.screen = Screen::Disconnected;
+            self.drop_secrets()
+        }
+    }
+
+    fn send_command_as_text(&mut self) -> Task<Message> {
+        self.command_bar = None;
+        match self.selected.clone() {
+            Some(room_id) => match composer::as_text(&self.composer, &room_id) {
+                Some(message) => self.send_composed(message),
+                None => Task::none(),
+            },
+            None => Task::none(),
+        }
+    }
+
+    fn notification_shown(&mut self, room_id: &RoomId, id: u32) -> Task<Message> {
+        if self.user_id.is_none() {
+            // A late answer of a session that is gone: close the notification
+            // right away.
+            self.notifier.dismiss(&[id]);
+        } else {
+            self.folding.shown(room_id, id);
+            self.shown_notifications.record(room_id, id);
+        }
+        Task::none()
+    }
+
+    fn window_focus_changed(&mut self, focused: bool) -> Task<Message> {
+        self.window_focused = focused;
+        // A key release may happen where this window does not see it.
+        self.calls.chord_held = false;
+        if !focused {
+            // Nor is a button released outside the window.
+            self.cancel_rail_reorder();
+            let _ = self.list_drag.cancel();
+            self.ptt.window_unfocused();
+            self.stop_capture();
+        }
+        // A second chance, should the first window event have been missed.
+        self.ensure_tray();
+        self.read_receipt(Instant::now())
+    }
+
+    fn open_reaction_picker(&mut self, id: String) -> Task<Message> {
+        let in_thread = self.is_thread_item(&id);
+        if self.buttons_for(&id).is_some_and(|b| b.react) && self.pane_shows_item(in_thread) {
+            self.actions.picker = Some(Picker {
+                target: id,
+                in_thread,
+                query: String::new(),
+            });
+            return operation::focus(actions::PICKER_INPUT_ID);
+        }
+        Task::none()
+    }
+
+    fn pick_first_reaction(&mut self) -> Task<Message> {
+        let first = self
+            .actions
+            .picker
+            .as_ref()
+            .and_then(|p| emoji::picker_results(&p.query).first().copied());
+        match first {
+            Some(glyph) => self.pick_reaction(glyph),
+            None => Task::none(),
+        }
+    }
+
+    fn logout_requested(&mut self) -> Task<Message> {
+        if logout_needs_warning(&self.security.status, self.sessions.other_devices()) {
+            self.sessions.logout_warning = true;
+            Task::none()
+        } else {
+            self.logout()
+        }
+    }
+
+    fn select_room(&mut self, id: RoomId) -> Task<Message> {
+        if !room_list::contains(&self.rooms, &id) {
+            return Task::none();
+        }
+        // A room picked now replaces one asked for earlier.
+        self.pending_open = None;
+        let stop_typing = self.stop_typing();
+        let marker = self.move_read_marker();
+        // Before the core opens the next room (commands run in order).
+        let save = self.save_draft();
+        self.draft_dirty = false;
+        self.draft_seq = self.draft_seq.wrapping_add(1);
+        // The core closes the thread with the old room; this is for picking
+        // the open room again.
+        let close_thread = self.close_thread_panel();
+        self.selected = Some(id.clone());
+        self.reset_room_state();
+        // These tabs belong to the room they were opened for.
+        if matches!(
+            self.room_panel.tab,
+            crate::room_panel::RoomPanelTab::Members | crate::room_panel::RoomPanelTab::Info
+        ) {
+            self.room_panel.open = false;
+        }
+        Task::batch([
+            stop_typing,
+            marker,
+            save,
+            close_thread,
+            self.send(Command::SelectRoom(id)),
+        ])
+    }
+
+    fn search_changed(&mut self, search: String) -> Task<Message> {
+        let query = RoomListQuery {
+            search: search.trim().to_owned(),
+            ..self.query.clone()
+        };
+        self.search_input = search;
+        self.set_query(query)
+    }
+
+    fn close_requested(&mut self) -> Task<Message> {
+        if self.screen == Screen::ShuttingDown {
+            return Task::none();
+        }
+        let save = self.save_draft();
+        // The app stays alive until the core closes, so the clipboard read can
+        // still be answered.
+        let flush = self.drop_secrets();
+        self.screen = Screen::ShuttingDown;
+        Task::batch([
+            flush,
+            save,
+            self.send(Command::Shutdown),
+            self.timer(SHUTDOWN_WAIT, Message::ShutdownDeadline),
+        ])
+    }
+
+    fn open_saved_file(&mut self) -> Task<Message> {
+        match self.media.open_bar.take() {
+            Some(bar) => {
+                let path = bar.path().to_path_buf();
+                Task::perform(async move { dialogs::open_file(&path) }, |ok| {
+                    Message::MediaOpened { ok }
+                })
+            }
+            None => Task::none(),
         }
     }
 
@@ -1663,354 +1671,167 @@ impl App {
         if self.screen == Screen::ShuttingDown {
             return Task::none();
         }
-        let mut task = Task::none();
         match event {
             CoreEvent::NoSession => {
                 self.pending_cancel = false;
                 self.end_login_attempt();
                 self.screen = Screen::Login;
+                Task::none()
             }
             CoreEvent::LoggedIn {
                 user_id, restored, ..
-            } => {
-                // Any cancel reply would have come before this login.
-                self.pending_cancel = false;
-                // A copy still on the clipboard is checked, not forgotten.
-                task = Task::batch([self.drop_secrets(), self.calls_after_login()]);
-                self.security = SecurityModel::default();
-                self.security.fresh_login = !restored;
-                self.room_modes.clear();
-                self.folding.clear();
-                let shown = self.shown_notifications.take_all();
-                if !shown.is_empty() {
-                    self.notifier.dismiss(&shown);
-                }
-                // A question about another session's layout is not this one's.
-                self.settings_ui.reset_sidebar_ask = false;
-                let account = user_id.clone();
-                let load = self
-                    .sidebar
-                    .load_for(user_id.clone(), &*self.sidebar_store)
-                    .map(move |load| {
-                        Message::SidebarLoaded(SidebarAnswer::new(account.clone(), load))
-                    });
-                task = Task::batch([task, load]);
-                // The space this account had selected last time, unless this is the
-                // same login again.
-                if self.user_id.as_ref() != Some(&user_id)
-                    || self.view_restore == crate::spaces::ViewRestore::Idle
-                {
-                    task = Task::batch([task, self.load_view(&user_id)]);
-                }
-                // Another account with no logout in between: nothing of the old
-                // one's rail carries over.
-                if self.user_id.as_ref() != Some(&user_id) {
-                    self.rail_expanded.clear();
-                    self.rail_hover = None;
-                    self.cancel_rail_reorder();
-                }
-                self.user_id = Some(user_id);
-                self.notice = None;
-                self.end_login_attempt();
-                self.screen = Screen::Loading;
-            }
-            CoreEvent::LoginFailed(CoreError::Cancelled)
-                if self.pending_cancel || !self.login_in_flight =>
-            {
-                // The one reply to a cancel the app sent after ending the attempt
-                // itself, or one with no attempt.
-                self.pending_cancel = false;
-            }
-            CoreEvent::LoginFailed(error) => {
-                if !matches!(error, CoreError::Cancelled) {
-                    self.pending_cancel = false;
-                }
-                self.notice = Some(match error {
-                    CoreError::Cancelled => "Sign-in cancelled.".to_owned(),
-                    other => safe_line(&other.to_string()),
-                });
-                self.end_login_attempt();
-                self.screen = Screen::Login;
-            }
+            } => self.on_logged_in(user_id, restored),
+            CoreEvent::LoginFailed(error) => self.on_login_failed(&error),
             CoreEvent::LoggedOut => {
                 // An explicit logout drops what was remembered for the account; an
                 // expired session keeps it.
                 let forget = self.forget_view();
-                task = Task::batch([self.back_to_login("You were logged out."), forget]);
+                Task::batch([self.back_to_login("You were logged out."), forget])
             }
             CoreEvent::SessionExpired => {
-                task = self.back_to_login("Your session expired. Please log in again.");
+                self.back_to_login("Your session expired. Please log in again.")
             }
-            CoreEvent::OAuthUrl(url) => task = self.on_oauth_url(url.expose()),
-            CoreEvent::SyncState(state) => self.sync_state = state,
-            CoreEvent::RoomListChanged(diffs) => {
-                let unread_before = self.rooms_with_unread_notifications();
-                room_list::apply_room_diffs(&mut self.rooms, &diffs);
-                // The sections under a drag were placed anew.
-                self.list_drag.forget_seen();
-                // Read elsewhere: the count dropped to zero. A room that is only
-                // missing now (a filter) was not read.
-                for room_id in unread_before {
-                    if self
-                        .rooms
-                        .iter()
-                        .any(|r| r.id == room_id && r.unread_notifications + r.unread_mentions == 0)
-                    {
-                        self.dismiss_room_notifications(&room_id);
-                    }
-                }
-                self.reconcile_room_modes();
-                // A search or tab filters the list, so an open room missing from it
-                // is only hidden: keep it and its draft.
-                let selection_gone = self.query == RoomListQuery::default()
-                    && self
-                        .selected
-                        .as_ref()
-                        .is_some_and(|id| !room_list::contains(&self.rooms, id));
-                if selection_gone {
-                    self.deselect();
-                }
-                if self.rooms.is_empty() {
-                    // No scrollable is built for an empty list; it restarts at the top.
-                    self.list_offset_y = 0.0;
-                }
-                if self.screen == Screen::Loading && !self.rooms.is_empty() {
-                    self.screen = Screen::Main;
-                }
-                task = Task::batch([
-                    self.after_list_change(),
-                    self.rooms_after_list_change(),
-                    self.open_pending_room(),
-                ]);
+            CoreEvent::OAuthUrl(url) => self.on_oauth_url(url.expose()),
+            CoreEvent::SyncState(state) => {
+                self.sync_state = state;
+                Task::none()
             }
+            CoreEvent::RoomListChanged(diffs) => self.on_room_list_changed(&diffs),
             CoreEvent::RoomListLoaded { total_rooms } => {
                 self.total_rooms = total_rooms;
                 if self.screen == Screen::Loading {
                     self.screen = Screen::Main;
                 }
-                task = Task::batch([self.check_paging(), self.open_pending_room()]);
+                Task::batch([self.check_paging(), self.open_pending_room()])
             }
-            CoreEvent::TimelineDiff { room_id, diffs } => {
-                task = self.apply_timeline(&room_id, diffs);
-            }
+            CoreEvent::TimelineDiff { room_id, diffs } => self.apply_timeline(&room_id, diffs),
             CoreEvent::DraftLoaded { room_id, draft } => {
-                if self.selected.as_ref() == Some(&room_id) {
-                    // A reply whose message is not loaded comes back as a plain draft;
-                    // the text is never lost.
-                    let reply = draft.reply_to.as_ref().and_then(|event| {
-                        self.timeline
-                            .items
-                            .iter()
-                            .find(|i| i.event_id.as_ref() == Some(event))
-                            .map(|i| i.id.clone())
-                    });
-                    self.composer
-                        .load_draft(draft.text.expose(), draft.mentions, reply);
-                }
+                self.on_draft_loaded(&room_id, draft);
+                Task::none()
             }
             CoreEvent::Pagination { room_id, state } => {
-                if self.selected.as_ref() == Some(&room_id) {
-                    let effects = self.timeline.pagination_changed(state);
-                    task = self.timeline_effects(effects);
+                if !self.is_open(&room_id) {
+                    return Task::none();
                 }
+                let effects = self.timeline.pagination_changed(state);
+                self.timeline_effects(effects)
             }
             CoreEvent::SendFailed { room_id, error } => {
-                if self.selected.as_ref() == Some(&room_id) {
-                    self.send_error = Some(safe_line(&error.to_string()));
-                }
+                self.on_send_failed(&room_id, &error);
+                Task::none()
             }
             CoreEvent::Error(error)
                 if calls::is_call_error(&error)
                     && matches!(self.screen, Screen::Main | Screen::Loading) =>
             {
                 self.calls.on_error(&error);
+                Task::none()
             }
-            CoreEvent::Error(error) => task = self.on_core_error(&error),
-            CoreEvent::Avatar { id, image } => self.avatars.answer(&id, image),
+            CoreEvent::Error(error) => self.on_core_error(&error),
+            CoreEvent::ActionFailed {
+                room_id,
+                action,
+                error,
+            } => self.on_action_failed(room_id, action, error),
+            CoreEvent::Avatar { id, image } => {
+                self.avatars.answer(&id, image);
+                Task::none()
+            }
             CoreEvent::Members {
                 room_id,
                 query,
                 members,
             } => {
-                if self.selected.as_ref() == Some(&room_id) {
+                if self.is_open(&room_id) {
                     self.composer.set_members(query.expose(), members);
                 }
-            }
-            CoreEvent::ActionFailed {
-                room_id,
-                action: ActionKind::Send | ActionKind::Edit,
-                error,
-            } => {
-                if self.selected.as_ref() == Some(&room_id) {
-                    self.send_error = Some(safe_line(&error.to_string()));
-                }
-            }
-            CoreEvent::ActionFailed {
-                room_id,
-                action: action @ (ActionKind::Redact | ActionKind::React),
-                error,
-            } => {
-                if self.selected.as_ref() == Some(&room_id) {
-                    task = self.show_notice(action, &error);
-                }
-            }
-            // The sidebar sets tags on any room, so the notice is shown whichever
-            // room it was.
-            CoreEvent::ActionFailed {
-                action: ActionKind::RoomTag,
-                error,
-                ..
-            } => {
-                // Fixed words only: an error's text can name a room.
-                let reason = actions::room_tag_reason(&error);
-                task = self.show_notice_detail(ActionKind::RoomTag, reason);
-            }
-            CoreEvent::ActionFailed {
-                room_id,
-                action: ActionKind::Thread,
-                ..
-            } => {
-                if self.selected.as_ref() == Some(&room_id) {
-                    task = self.show_notice_text("The thread could not be loaded.".to_owned());
-                }
-            }
-            CoreEvent::ActionFailed {
-                room_id,
-                action: ActionKind::Media,
-                ..
-            } => {
-                self.media.fail_saves(&room_id);
-                if self.selected.as_ref() == Some(&room_id) {
-                    task = self.show_notice_text("The file could not be saved.".to_owned());
-                }
-            }
-            CoreEvent::ActionFailed {
-                room_id,
-                action: ActionKind::Notifications,
-                ..
-            } => {
-                // The change did not happen: show what the list says again.
-                self.room_modes.remove(&room_id);
-                if room_id.as_str().is_empty() {
-                    self.on_account_notification_failed();
-                }
-                if self.selected.as_ref() == Some(&room_id) {
-                    task = self.show_notice_text(
-                        "The notification setting could not be changed.".to_owned(),
-                    );
-                }
-            }
-            CoreEvent::ActionFailed {
-                action: ActionKind::Profile,
-                ..
-            } => self.on_profile_failed(),
-            CoreEvent::ActionFailed {
-                room_id,
-                action: ActionKind::Rooms,
-                error,
-            } => task = self.on_rooms_failed(&room_id, &error),
-            CoreEvent::ActionFailed {
-                room_id,
-                action: ActionKind::Discard,
-                ..
-            } => {
-                if self.selected.as_ref() == Some(&room_id) {
-                    task = self.show_notice_text(upload::CANCEL_REFUSED.to_owned());
-                }
-            }
-            CoreEvent::ActionFailed {
-                room_id,
-                action: ActionKind::Upload,
-                error,
-            } => {
-                if self.selected.as_ref() == Some(&room_id) {
-                    task = self.show_notice_text(upload::failure_text(&error).to_owned());
-                }
+                Task::none()
             }
             CoreEvent::Typing { room_id, mut users } => {
-                if self.selected.as_ref() == Some(&room_id) {
+                if self.is_open(&room_id) {
                     users.truncate(timeline::MAX_TYPING_KEPT);
                     self.typing = users;
                 }
+                Task::none()
             }
-            CoreEvent::ActionFailed {
-                action: ActionKind::Verification,
-                error,
-                ..
-            } => task = self.on_verification_failed(&error),
-            CoreEvent::ActionFailed {
-                action: ActionKind::Devices,
-                error,
-                ..
-            } => self.on_devices_failed(&error),
-            CoreEvent::ActionFailed {
-                action: ActionKind::SignOutDevices,
-                error,
-                ..
-            } => self.on_sign_out_failed(&error),
             CoreEvent::ReauthRequired {
                 action: ReauthAction::DeleteDevices,
-            } => task = self.on_sessions_reauth(),
+            } => self.on_sessions_reauth(),
             // A sign-out in flight owns the page, even with its screen closed (a
             // reset is refused while one runs).
             CoreEvent::OpenAccountManagement(url)
                 if self.sessions.pending.is_some()
                     || self.security.busy != Some(Busy::Resetting) =>
             {
-                task = self.on_sessions_url(&url);
+                self.on_sessions_url(&url)
             }
-            // The rest of the failures belong to the security screens.
-            event @ (CoreEvent::ActionFailed { .. }
-            | CoreEvent::Security(_)
+            event @ (CoreEvent::Security(_)
             | CoreEvent::RecoveryProgress(_)
             | CoreEvent::RecoveryKeyReady(_)
             | CoreEvent::Recovered
             | CoreEvent::IdentityReset
             | CoreEvent::ReauthRequired { .. }
-            | CoreEvent::OpenAccountManagement(_)) => {
-                task = self.on_security_event(event);
-            }
+            | CoreEvent::OpenAccountManagement(_)) => self.on_security_event(event),
             CoreEvent::VerificationRequested { id, peer } => {
-                task = self.on_verification_requested(id, &peer);
+                self.on_verification_requested(id, &peer)
             }
-            CoreEvent::Verification { id, phase } => {
-                task = self.on_verification_phase(&id, phase);
+            CoreEvent::Verification { id, phase } => self.on_verification_phase(&id, phase),
+            CoreEvent::UserTrust { user_id, trust } => {
+                self.remember_trust(user_id, trust);
+                Task::none()
             }
-            CoreEvent::UserTrust { user_id, trust } => self.remember_trust(user_id, trust),
-            CoreEvent::Devices(list) => self.on_devices_event(list),
+            CoreEvent::Devices(list) => {
+                self.on_devices_event(list);
+                Task::none()
+            }
             CoreEvent::Media {
                 room_id,
                 item_id,
                 size,
                 result,
-            } => task = self.on_media(room_id, item_id, size, result),
+            } => self.on_media(room_id, item_id, size, result),
             CoreEvent::MediaSaved { room_id, item_id } => {
                 self.media.finish_save(&(room_id, item_id));
+                Task::none()
             }
             CoreEvent::MediaLimits { max_upload_bytes } => {
                 self.uploads.max_upload_bytes = max_upload_bytes;
+                Task::none()
             }
-            CoreEvent::Notification(view) => task = self.on_notification(view),
-            CoreEvent::NotificationSettings(settings) => self.on_notification_settings(settings),
+            CoreEvent::Notification(view) => self.on_notification(view),
+            CoreEvent::NotificationSettings(settings) => {
+                self.on_notification_settings(settings);
+                Task::none()
+            }
             CoreEvent::UnreadTotals { notifications, .. } => {
                 self.tray
                     .set_unread(notifications, self.ui_settings.tray_badge);
+                Task::none()
             }
-            CoreEvent::SpaceUnread { spaces, outside } => self.on_space_unread(spaces, outside),
-            CoreEvent::RoomCreated { room_id } => task = self.on_room_created(room_id),
-            CoreEvent::RoomJoined { room_id } => task = self.on_room_joined(room_id),
-            CoreEvent::RoomDetails(details) => task = self.on_room_details(details),
+            CoreEvent::SpaceUnread { spaces, outside } => {
+                self.on_space_unread(spaces, outside);
+                Task::none()
+            }
+            CoreEvent::RoomCreated { room_id } => self.on_room_created(room_id),
+            CoreEvent::RoomJoined { room_id } => self.on_room_joined(room_id),
+            CoreEvent::RoomDetails(details) => self.on_room_details(details),
             CoreEvent::RoomMembers {
                 room_id,
                 members,
                 truncated,
-            } => task = self.on_room_members(room_id, members, truncated),
-            CoreEvent::Spaces(spaces) => task = self.on_spaces(spaces),
+            } => self.on_room_members(room_id, members, truncated),
+            CoreEvent::Spaces(spaces) => self.on_spaces(spaces),
             event @ (CoreEvent::ThreadDiff { .. } | CoreEvent::ThreadPagination { .. }) => {
-                task = self.thread_event(event);
+                self.thread_event(event)
             }
-            CoreEvent::OwnProfile(view) => self.on_own_profile(&view),
-            CoreEvent::MicTest(state) => self.audio_ui.mic_test = state,
+            CoreEvent::OwnProfile(view) => {
+                self.on_own_profile(&view);
+                Task::none()
+            }
+            CoreEvent::MicTest(state) => {
+                self.audio_ui.mic_test = state;
+                Task::none()
+            }
             event @ (CoreEvent::CallState(_)
             | CoreEvent::CallParticipants { .. }
             | CoreEvent::ActiveCall { .. }
@@ -2028,13 +1849,13 @@ impl App {
                     );
                 }
                 self.audio_card_saw(&event);
-                task = self.on_call_event(event);
+                self.on_call_event(event)
             }
             event @ (CoreEvent::UpdateAvailable { .. }
             | CoreEvent::UpdateInstalled { .. }
             | CoreEvent::UpdateInstallFailed
             | CoreEvent::UpToDate
-            | CoreEvent::UpdateChecked { .. }) => task = self.on_update_event(event),
+            | CoreEvent::UpdateChecked { .. }) => self.on_update_event(event),
             event @ (CoreEvent::VideoDevices(_)
             | CoreEvent::ScreenSources(_)
             | CoreEvent::VideoSettings(_)
@@ -2045,9 +1866,199 @@ impl App {
             | CoreEvent::CameraPreview(_)
             | CoreEvent::LocalVideo(_)
             | CoreEvent::VideoEncoders(_)
-            | CoreEvent::VideoStats(_)) => task = self.on_video_event(event),
+            | CoreEvent::VideoStats(_)) => self.on_video_event(event),
         }
+    }
+
+    fn on_logged_in(&mut self, user_id: UserId, restored: bool) -> Task<Message> {
+        // Any cancel reply would have come before this login.
+        self.pending_cancel = false;
+        // A copy still on the clipboard is checked, not forgotten.
+        let mut task = Task::batch([self.drop_secrets(), self.calls_after_login()]);
+        self.security = SecurityModel::default();
+        self.security.fresh_login = !restored;
+        self.room_modes.clear();
+        self.folding.clear();
+        let shown = self.shown_notifications.take_all();
+        if !shown.is_empty() {
+            self.notifier.dismiss(&shown);
+        }
+        // A question about another session's layout is not this one's.
+        self.settings_ui.reset_sidebar_ask = false;
+        let account = user_id.clone();
+        let load = self
+            .sidebar
+            .load_for(user_id.clone(), &*self.sidebar_store)
+            .map(move |load| Message::SidebarLoaded(SidebarAnswer::new(account.clone(), load)));
+        task = Task::batch([task, load]);
+        // The space this account had selected last time, unless this is the
+        // same login again.
+        if self.user_id.as_ref() != Some(&user_id)
+            || self.view_restore == crate::spaces::ViewRestore::Idle
+        {
+            task = Task::batch([task, self.load_view(&user_id)]);
+        }
+        // Another account with no logout in between: nothing of the old
+        // one's rail carries over.
+        if self.user_id.as_ref() != Some(&user_id) {
+            self.rail_expanded.clear();
+            self.rail_hover = None;
+            self.cancel_rail_reorder();
+        }
+        self.user_id = Some(user_id);
+        self.notice = None;
+        self.end_login_attempt();
+        self.screen = Screen::Loading;
         task
+    }
+
+    fn on_login_failed(&mut self, error: &CoreError) -> Task<Message> {
+        let cancelled = matches!(error, CoreError::Cancelled);
+        if cancelled && (self.pending_cancel || !self.login_in_flight) {
+            // The one reply to a cancel the app sent after ending the attempt
+            // itself, or one with no attempt.
+            self.pending_cancel = false;
+            return Task::none();
+        }
+        if !cancelled {
+            self.pending_cancel = false;
+        }
+        self.notice = Some(match error {
+            CoreError::Cancelled => "Sign-in cancelled.".to_owned(),
+            other => safe_line(&other.to_string()),
+        });
+        self.end_login_attempt();
+        self.screen = Screen::Login;
+        Task::none()
+    }
+
+    fn on_room_list_changed(&mut self, diffs: &[ListDiff<RoomSummary>]) -> Task<Message> {
+        let unread_before = self.rooms_with_unread_notifications();
+        room_list::apply_room_diffs(&mut self.rooms, diffs);
+        // The sections under a drag were placed anew.
+        self.list_drag.forget_seen();
+        // Read elsewhere: the count dropped to zero. A room that is only
+        // missing now (a filter) was not read.
+        for room_id in unread_before {
+            if self
+                .room(&room_id)
+                .is_some_and(|r| r.unread_notifications + r.unread_mentions == 0)
+            {
+                self.dismiss_room_notifications(&room_id);
+            }
+        }
+        self.reconcile_room_modes();
+        // A search or tab filters the list, so an open room missing from it
+        // is only hidden: keep it and its draft.
+        let selection_gone = self.query == RoomListQuery::default()
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|id| !room_list::contains(&self.rooms, id));
+        if selection_gone {
+            self.deselect();
+        }
+        if self.rooms.is_empty() {
+            // No scrollable is built for an empty list; it restarts at the top.
+            self.list_offset_y = 0.0;
+        }
+        if self.screen == Screen::Loading && !self.rooms.is_empty() {
+            self.screen = Screen::Main;
+        }
+        Task::batch([
+            self.after_list_change(),
+            self.rooms_after_list_change(),
+            self.open_pending_room(),
+        ])
+    }
+
+    /// A reply whose message is not loaded comes back as a plain draft; the text is
+    /// never lost.
+    fn on_draft_loaded(&mut self, room_id: &RoomId, draft: Draft) {
+        if !self.is_open(room_id) {
+            return;
+        }
+        let reply = draft
+            .reply_to
+            .as_ref()
+            .and_then(|event| self.timeline.item_of_event(event))
+            .map(|(_, item)| item.id.clone());
+        self.composer
+            .load_draft(draft.text.expose(), draft.mentions, reply);
+    }
+
+    fn on_send_failed(&mut self, room_id: &RoomId, error: &CoreError) {
+        if self.is_open(room_id) {
+            self.send_error = Some(safe_line(&error.to_string()));
+        }
+    }
+
+    fn on_action_failed(
+        &mut self,
+        room_id: RoomId,
+        action: ActionKind,
+        error: CoreError,
+    ) -> Task<Message> {
+        match action {
+            ActionKind::Send | ActionKind::Edit => {
+                self.on_send_failed(&room_id, &error);
+                Task::none()
+            }
+            ActionKind::Redact | ActionKind::React => {
+                if self.is_open(&room_id) {
+                    self.show_notice(action, &error)
+                } else {
+                    Task::none()
+                }
+            }
+            // The sidebar sets tags on any room, so the notice is shown whichever
+            // room it was. Fixed words only: an error's text can name a room.
+            ActionKind::RoomTag => {
+                self.show_notice_detail(ActionKind::RoomTag, actions::room_tag_reason(&error))
+            }
+            ActionKind::Thread => {
+                self.show_open_room_notice(&room_id, "The thread could not be loaded.")
+            }
+            ActionKind::Media => {
+                self.media.fail_saves(&room_id);
+                self.show_open_room_notice(&room_id, "The file could not be saved.")
+            }
+            ActionKind::Notifications => {
+                // The change did not happen: show what the list says again.
+                self.room_modes.remove(&room_id);
+                if room_id.as_str().is_empty() {
+                    self.on_account_notification_failed();
+                }
+                self.show_open_room_notice(
+                    &room_id,
+                    "The notification setting could not be changed.",
+                )
+            }
+            ActionKind::Profile => {
+                self.on_profile_failed();
+                Task::none()
+            }
+            ActionKind::Rooms => self.on_rooms_failed(&room_id, &error),
+            ActionKind::Discard => self.show_open_room_notice(&room_id, upload::CANCEL_REFUSED),
+            ActionKind::Upload => {
+                self.show_open_room_notice(&room_id, upload::failure_text(&error))
+            }
+            ActionKind::Verification => self.on_verification_failed(&error),
+            ActionKind::Devices => {
+                self.on_devices_failed(&error);
+                Task::none()
+            }
+            ActionKind::SignOutDevices => {
+                self.on_sign_out_failed(&error);
+                Task::none()
+            }
+            // The rest belong to the security screens.
+            _ => self.on_security_event(CoreEvent::ActionFailed {
+                room_id,
+                action,
+                error,
+            }),
+        }
     }
 
     /// A plain `Error` would strand the user in two places: a failed restore (the
@@ -2098,7 +2109,7 @@ impl App {
             self.notice = Some("Enter a user name and password.".to_owned());
             return Task::none();
         }
-        let server = login::server_to_send(&self.login.server);
+        let server = server_name::server_to_send(&self.login.server);
         let password = std::mem::replace(&mut self.login.password, Password::from(String::new()));
         self.notice = None;
         self.login_in_flight = true;
@@ -2113,7 +2124,7 @@ impl App {
     /// is refused (it hides its real server, has a forbidden character, or is plain
     /// `http://` to another computer). The password stays in the form.
     fn refuse_hidden_server(&mut self) -> bool {
-        match login::server_refusal(&self.login.server) {
+        match server_name::server_refusal(&self.login.server) {
             Some(notice) => {
                 self.notice = Some(notice.to_owned());
                 true
@@ -2129,7 +2140,7 @@ impl App {
         if self.refuse_hidden_server() {
             return Task::none();
         }
-        let Some(server) = login::server_to_send(&self.login.server) else {
+        let Some(server) = server_name::server_to_send(&self.login.server) else {
             self.notice = Some("Enter a server name to sign in with the browser.".to_owned());
             return Task::none();
         };
@@ -2143,12 +2154,12 @@ impl App {
         if self.screen != Screen::Login || !self.login_in_flight {
             return Task::none();
         }
-        match login::check_browser_url(url) {
+        match browser_url::check_browser_url(url) {
             Ok(link) => {
                 self.screen = Screen::WaitingForBrowser;
                 self.browser_opened = None;
                 self.browser_link = Some(link.clone());
-                Task::perform(async move { login::open_in_browser(&link) }, |ok| {
+                Task::perform(async move { browser_url::open_in_browser(&link) }, |ok| {
                     Message::BrowserOpened { ok }
                 })
             }
@@ -2253,7 +2264,15 @@ impl App {
                 .filter_map(|room| room.avatar.clone())
                 .collect()
         };
-        let ids = self.avatars.take_unrequested(avatars);
+        self.fetch_avatars(avatars)
+    }
+
+    /// Fetches the ones not asked for yet.
+    pub(crate) fn fetch_avatars(
+        &mut self,
+        ids: impl IntoIterator<Item = AvatarId>,
+    ) -> Task<Message> {
+        let ids = self.avatars.take_unrequested(ids);
         if ids.is_empty() {
             return Task::none();
         }
@@ -2270,7 +2289,7 @@ impl App {
             return Task::none();
         }
         if self.sections_shown() || self.flat_loads_all() {
-            if !sections::must_load_all(len, self.total_rooms) {
+            if !room_list::more_on_server(len, self.total_rooms) {
                 return Task::none();
             }
             self.load_more_at = Some(len);
@@ -2385,25 +2404,26 @@ impl App {
         }
     }
 
-    /// The plain body, whether it is the user's own, and the details; `None` for
-    /// other kinds of item. Thread item IDs carry their root and never equal a room
-    /// item's, so both lists are searched.
-    fn find_message(&self, id: &str) -> Option<(&str, bool, &MessageDetails)> {
-        let thread = self.threads.panel.iter().flat_map(|p| &p.timeline.items);
+    /// From the room or the open thread. Thread item IDs carry their root and never
+    /// equal a room item's, so both lists are searched.
+    fn shown_item(&self, id: &str) -> Option<&TimelineItem> {
         self.timeline
-            .items
-            .iter()
-            .chain(thread)
-            .find(|item| item.id == id)
-            .and_then(|item| match &item.kind {
-                TimelineItemKind::Message {
-                    body,
-                    is_own,
-                    details,
-                    ..
-                } => Some((body.as_str(), *is_own, details.as_ref())),
-                _ => None,
-            })
+            .item(id)
+            .or_else(|| self.threads.panel.as_ref()?.timeline.item(id))
+    }
+
+    /// The plain body, whether it is the user's own, and the details; `None` for
+    /// other kinds of item.
+    fn find_message(&self, id: &str) -> Option<(&str, bool, &MessageDetails)> {
+        match &self.shown_item(id)?.kind {
+            TimelineItemKind::Message {
+                body,
+                is_own,
+                details,
+                ..
+            } => Some((body.as_str(), *is_own, details.as_ref())),
+            _ => None,
+        }
     }
 
     /// Whether the pane that draws the item is on screen: the room pane has no width
@@ -2424,7 +2444,7 @@ impl App {
         self.threads
             .panel
             .as_ref()
-            .is_some_and(|p| p.timeline.items.iter().any(|item| item.id == id))
+            .is_some_and(|p| p.timeline.item(id).is_some())
     }
 
     /// `None` when the message is gone.
@@ -2525,8 +2545,7 @@ impl App {
             Some(picker) if self.pane_shows_item(picker.in_thread) => {
                 self.toggle_reaction(&picker.target, key)
             }
-            Some(_) => Task::none(),
-            None => Task::none(),
+            _ => Task::none(),
         }
     }
 
@@ -2542,13 +2561,7 @@ impl App {
         let draft = self.composer.draft_parts().map(|(text, mentions, reply)| {
             // The reply target is kept by event; an item not sent yet has none, and the
             // draft then stays a plain message.
-            let reply_to = reply.and_then(|item| {
-                self.timeline
-                    .items
-                    .iter()
-                    .find(|i| i.id == item)
-                    .and_then(|i| i.event_id.clone())
-            });
+            let reply_to = reply.and_then(|item| self.timeline.event_id_of(item));
             Draft {
                 text: MessageText::from(text),
                 mentions,
@@ -2576,6 +2589,15 @@ impl App {
         self.actions.notice = Some(Notice { seq, text });
         self.sink
             .timer(NOTICE_DURATION, Message::NoticeExpired(seq))
+    }
+
+    /// Nothing is shown when the user has left `room_id`.
+    fn show_open_room_notice(&mut self, room_id: &RoomId, text: &str) -> Task<Message> {
+        if self.is_open(room_id) {
+            self.show_notice_text(text.to_owned())
+        } else {
+            Task::none()
+        }
     }
 
     /// Does nothing unless a typing notice is outstanding.
@@ -2695,6 +2717,11 @@ impl App {
         self.selected = None;
         self.room_panel.open = false;
         self.reset_threads();
+        self.reset_room_state();
+    }
+
+    /// Everything shown or typed for the room that was open.
+    fn reset_room_state(&mut self) {
         self.timeline.reset();
         self.media.reset_view();
         self.uploads.reset_view();
@@ -2746,7 +2773,7 @@ impl App {
         room_id: &RoomId,
         diffs: Vec<ListDiff<TimelineItem>>,
     ) -> Task<Message> {
-        if self.selected.as_ref() != Some(room_id) {
+        if !self.is_open(room_id) {
             return Task::none();
         }
         let effects = self.timeline.apply_diffs(diffs);
@@ -2881,16 +2908,10 @@ impl App {
     }
 
     fn message_timestamp_ms(&self, item_id: &str) -> Option<u64> {
-        let thread = self.threads.panel.iter().flat_map(|p| &p.timeline.items);
-        self.timeline
-            .items
-            .iter()
-            .chain(thread)
-            .find(|item| item.id == item_id)
-            .and_then(|item| match &item.kind {
-                TimelineItemKind::Message { timestamp_ms, .. } => Some(*timestamp_ms),
-                _ => None,
-            })
+        match &self.shown_item(item_id)?.kind {
+            TimelineItemKind::Message { timestamp_ms, .. } => Some(*timestamp_ms),
+            _ => None,
+        }
     }
 
     fn open_viewer(&mut self, item_id: String) -> Task<Message> {
@@ -2948,7 +2969,7 @@ impl App {
             return Task::none();
         };
         let path = path.as_path();
-        if self.selected.as_ref() != Some(&room_id) || self.media_filename(&item_id).is_none() {
+        if !self.is_open(&room_id) || self.media_filename(&item_id).is_none() {
             return Task::none();
         }
         if !media::save_path_usable(path) {
@@ -2968,9 +2989,8 @@ impl App {
         self.shown_notifications
             .rooms()
             .filter(|id| {
-                self.rooms
-                    .iter()
-                    .any(|r| r.id == **id && r.unread_notifications + r.unread_mentions > 0)
+                self.room(id)
+                    .is_some_and(|r| r.unread_notifications + r.unread_mentions > 0)
             })
             .cloned()
             .collect()
@@ -3110,47 +3130,26 @@ impl App {
             bridge::events_subscription(self.events.clone()),
             window::close_requests().map(|_| Message::CloseRequested),
             if self.audio_ui.capturing {
-                iced::event::listen_with(|event, _status, _id| match event {
-                    iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocus(true)),
-                    iced::Event::Window(window::Event::Unfocused) => {
-                        Some(Message::WindowFocus(false))
-                    }
-                    iced::Event::Window(window::Event::Rescaled(scale)) => {
-                        Some(Message::WindowScale(scale))
-                    }
-                    other => crate::audio_settings::capture_message(&other),
+                iced::event::listen_with(|event, _status, _id| {
+                    window_message(&event)
+                        .or_else(|| crate::audio_settings::capture_message(&event))
                 })
             } else if self.shortcuts_ui.capturing.is_some() {
-                iced::event::listen_with(|event, _status, _id| match event {
-                    iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocus(true)),
-                    iced::Event::Window(window::Event::Unfocused) => {
-                        Some(Message::WindowFocus(false))
-                    }
-                    iced::Event::Window(window::Event::Rescaled(scale)) => {
-                        Some(Message::WindowScale(scale))
-                    }
-                    other => crate::shortcut_settings::capture_message(&other),
+                iced::event::listen_with(|event, _status, _id| {
+                    window_message(&event)
+                        .or_else(|| crate::shortcut_settings::capture_message(&event))
                 })
             } else {
                 // The keymap comes through `with`, as the listener cannot capture: a
                 // changed keymap restarts it.
-                iced::event::listen_with(|event, status, _id| match event {
-                    iced::Event::Window(window::Event::Focused) => {
-                        Some(Heard::Message(Message::WindowFocus(true)))
-                    }
-                    iced::Event::Window(window::Event::Unfocused) => {
-                        Some(Heard::Message(Message::WindowFocus(false)))
-                    }
-                    iced::Event::Window(window::Event::Rescaled(scale)) => {
-                        Some(Heard::Message(Message::WindowScale(scale)))
-                    }
-                    other => match upload::event_message(&other) {
+                iced::event::listen_with(|event, status, _id| {
+                    match window_message(&event).or_else(|| upload::event_message(&event)) {
                         Some(message) => Some(Heard::Message(message)),
-                        None => matches!(other, iced::Event::Keyboard(_)).then(|| Heard::Key {
-                            event: other,
+                        None => matches!(event, iced::Event::Keyboard(_)).then(|| Heard::Key {
+                            event,
                             captured: status == iced::event::Status::Captured,
                         }),
-                    },
+                    }
                 })
                 .with(self.keymap.clone())
                 .filter_map(|(keymap, heard)| match heard {
@@ -3178,6 +3177,19 @@ impl App {
 enum Heard {
     Message(Message),
     Key { event: iced::Event, captured: bool },
+}
+
+/// The window events every listener hears, whatever it does with the keys.
+fn window_message(event: &iced::Event) -> Option<Message> {
+    let iced::Event::Window(event) = event else {
+        return None;
+    };
+    match event {
+        window::Event::Focused => Some(Message::WindowFocus(true)),
+        window::Event::Unfocused => Some(Message::WindowFocus(false)),
+        window::Event::Rescaled(scale) => Some(Message::WindowScale(*scale)),
+        _ => None,
+    }
 }
 
 /// The images within one screen of the viewport.
@@ -5271,14 +5283,14 @@ mod tests {
         let hidden = format!("https://matrix.org{}@evil.example", "a".repeat(300));
         let servers = [hidden.as_str(), "https://matrix.org@evil.example"]
             .into_iter()
-            .chain(login::tests::LOOKALIKES);
+            .chain(server_name::tests::LOOKALIKES);
         for server in servers {
             let (mut app, mut rx) = login_app();
             fill(&mut app, server, "alice", "hunter2-x");
             let _ = app.update(Message::LoginSubmitted);
             assert!(rx.try_recv().is_err(), "password login sent a command");
             assert!(!app.login_in_flight);
-            let notice = login::server_refusal(server).expect("refused");
+            let notice = server_name::server_refusal(server).expect("refused");
             assert_eq!(app.notice.as_deref(), Some(notice), "{server:?}");
             assert_eq!(app.login.password.expose(), "hunter2-x");
             app.notice = None;
@@ -5292,11 +5304,11 @@ mod tests {
     #[test]
     fn a_refused_but_honest_name_and_plain_http_keep_the_password_and_send_nothing() {
         for (server, notice) in [
-            ("matrix.org..", login::UNSUPPORTED_SERVER),
-            ("my_synapse", login::UNSUPPORTED_SERVER),
-            ("b\u{fc}cher.de", login::UNSUPPORTED_SERVER),
-            ("http://matrix.org", login::INSECURE_SERVER),
-            ("http://localhost.evil.com", login::INSECURE_SERVER),
+            ("matrix.org..", server_name::UNSUPPORTED_SERVER),
+            ("my_synapse", server_name::UNSUPPORTED_SERVER),
+            ("b\u{fc}cher.de", server_name::UNSUPPORTED_SERVER),
+            ("http://matrix.org", server_name::INSECURE_SERVER),
+            ("http://localhost.evil.com", server_name::INSECURE_SERVER),
         ] {
             let (mut app, mut rx) = login_app();
             fill(&mut app, server, "alice", "hunter2-x");
@@ -11985,7 +11997,7 @@ mod tests {
         }
 
         #[test]
-        fn members_open_with_details_and_a_list_sorted_by_role_then_name() {
+        fn members_open_with_details_and_a_list_in_the_cores_order() {
             let (mut app, mut rx, _) = rig();
             rooms(&mut app, R::OpenMembers);
             let sent = drain(&mut rx);
@@ -12000,10 +12012,10 @@ mod tests {
             let _ = app.update(core(CoreEvent::RoomMembers {
                 room_id: id("!a:x"),
                 members: vec![
-                    member("@z:x", Some("Zed"), Role::User),
-                    member("@m:x", Some("Mod"), Role::Moderator),
                     member("@c:x", Some("Boss"), Role::Creator),
+                    member("@m:x", Some("Mod"), Role::Moderator),
                     member("@a:x", Some("alice"), Role::User),
+                    member("@z:x", Some("Zed"), Role::User),
                 ],
                 truncated: true,
             }));

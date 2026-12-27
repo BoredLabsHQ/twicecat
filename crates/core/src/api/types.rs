@@ -5,6 +5,7 @@ use std::fmt;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
+use super::rooms::hide;
 use super::{MediaContent, RoomNotificationModeView, Shield, ThreadSummaryView, UtdReason};
 
 /// A `String` newtype with transparent serde (the bare string).
@@ -114,10 +115,7 @@ impl fmt::Debug for MessagePreview {
         f.debug_struct("MessagePreview")
             .field("sender", &self.sender)
             .field("sender_name", &self.sender_name)
-            .field(
-                "body",
-                &format_args!("<redacted, {} bytes>", self.body.len()),
-            )
+            .field("body", &hide(&self.body))
             .field("timestamp_ms", &self.timestamp_ms)
             .field("is_own", &self.is_own)
             .finish()
@@ -600,10 +598,7 @@ impl fmt::Debug for ReplyPreview {
             .field("event_id", &self.event_id)
             .field("sender", &self.sender)
             .field("sender_name", &self.sender_name)
-            .field(
-                "body",
-                &format_args!("<redacted, {} bytes>", self.body.len()),
-            )
+            .field("body", &hide(&self.body))
             .field("state", &self.state)
             .finish()
     }
@@ -626,7 +621,7 @@ pub struct ReactionGroup {
 impl fmt::Debug for ReactionGroup {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReactionGroup")
-            .field("key", &format_args!("<redacted, {} bytes>", self.key.len()))
+            .field("key", &hide(&self.key))
             .field("count", &self.count)
             .field("own", &self.own)
             .field("senders", &self.senders)
@@ -779,10 +774,7 @@ pub struct MentionRef {
 impl fmt::Debug for MentionRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MentionRef")
-            .field(
-                "label",
-                &format_args!("<redacted, {} bytes>", self.label.len()),
-            )
+            .field("label", &hide(&self.label))
             .field("user_id", &self.user_id)
             .finish()
     }
@@ -907,7 +899,7 @@ impl fmt::Debug for TimelineItemKind {
             } => f
                 .debug_struct("Message")
                 .field("sender", sender)
-                .field("body", &format_args!("<redacted, {} bytes>", body.len()))
+                .field("body", &hide(body))
                 .field("is_own", is_own)
                 .field("timestamp_ms", timestamp_ms)
                 .field("sent", sent)

@@ -524,8 +524,27 @@ impl AudioSettings {
         }
     }
 
+    /// The default, 100 %, is not stored.
+    pub fn set_user_volume(&mut self, user: &UserId, source: SoundSource, percent: u16) {
+        let volumes = self.volumes_of_mut(source);
+        if percent == 100 {
+            volumes.remove(user);
+        } else {
+            volumes.insert(user.clone(), percent);
+        }
+    }
+
     pub fn user_cleaning(&self, user: &UserId) -> VoiceCleaning {
         self.user_cleaning.get(user).copied().unwrap_or_default()
+    }
+
+    /// The default, automatic, is not stored.
+    pub fn set_user_cleaning(&mut self, user: &UserId, cleaning: VoiceCleaning) {
+        if cleaning == VoiceCleaning::Automatic {
+            self.user_cleaning.remove(user);
+        } else {
+            self.user_cleaning.insert(user.clone(), cleaning);
+        }
     }
 }
 

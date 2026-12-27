@@ -26,8 +26,7 @@ use crate::media::SavePath;
 use crate::room_panel::{RoomPanelMessage, RoomPanelTab};
 use crate::screens::room_dialogs::{CREATE_NAME_ID, DM_INPUT_ID, JOIN_INPUT_ID};
 use crate::state::{App, Message};
-use crate::text_safety::{name_or_placeholder, one_line_capped};
-use crate::verification::elide_middle;
+use crate::text_safety::{elide_middle, name_or_placeholder, one_line_capped};
 
 pub const MAX_ID_CHARS: usize = 256;
 
@@ -445,23 +444,6 @@ pub fn pill_label(
             }
         }
     }
-}
-
-/// By role (creator first), then name ignoring case, with nameless members last
-/// by ID.
-pub fn sort_members(members: &mut [RoomMemberView]) {
-    fn key(m: &RoomMemberView) -> (bool, String) {
-        match m.display_name.as_deref().filter(|n| !n.trim().is_empty()) {
-            Some(name) => (false, name.to_lowercase()),
-            None => (true, m.user_id.as_str().to_lowercase()),
-        }
-    }
-    members.sort_by(|a, b| {
-        a.role
-            .cmp(&b.role)
-            .then_with(|| key(a).cmp(&key(b)))
-            .then_with(|| a.user_id.as_str().cmp(b.user_id.as_str()))
-    });
 }
 
 #[derive(Debug, Clone)]
@@ -1079,14 +1061,6 @@ impl App {
         let Some(room) = self.panel_room() else {
             return Task::none();
         };
-        if self
-            .rooms_ui
-            .details
-            .as_ref()
-            .is_some_and(|d| d.room_id != room)
-        {
-            self.rooms_ui.details = None;
-        }
         self.rooms_ui.settings = Some(SettingsPanel {
             room: room.clone(),
             name: String::new(),
@@ -1098,6 +1072,13 @@ impl App {
             avatar_busy: false,
             error: None,
         });
+        self.load_room_panel(room)
+    }
+
+    /// Forgets the details of another room, and asks for `room`'s.
+    fn load_room_panel(&mut self, room: RoomId) -> Task<Message> {
+        let details = &mut self.rooms_ui.details;
+        *details = details.take().filter(|d| d.room_id == room);
         self.rooms_ui.members_requested = Some(room.clone());
         Task::batch([
             self.send(Command::OpenRoomDetails {
@@ -1273,14 +1254,6 @@ impl App {
             return Task::none();
         };
         self.rooms_ui.settings = None;
-        if self
-            .rooms_ui
-            .details
-            .as_ref()
-            .is_some_and(|d| d.room_id != room)
-        {
-            self.rooms_ui.details = None;
-        }
         self.rooms_ui.member_search.clear();
         self.rooms_ui.members_panel = Some(MembersPanel {
             room: room.clone(),
@@ -1288,14 +1261,8 @@ impl App {
             shown: MEMBERS_PAGE,
             status: None,
         });
-        self.rooms_ui.members_requested = Some(room.clone());
-        Task::batch([
-            self.send(Command::OpenRoomDetails {
-                room_id: room.clone(),
-            }),
-            self.send(Command::ListRoomMembers { room_id: room }),
-            self.fetch_member_avatars(),
-        ])
+        let load = self.load_room_panel(room);
+        Task::batch([load, self.fetch_member_avatars()])
     }
 
     fn invite_submit(&mut self) -> Task<Message> {
@@ -1423,12 +1390,7 @@ impl App {
         }
         let avatar = details.avatar.clone();
         self.rooms_ui.details = Some(details);
-        let ids = self.avatars.take_unrequested(avatar);
-        if ids.is_empty() {
-            Task::none()
-        } else {
-            self.send(Command::FetchAvatars(ids))
-        }
+        self.fetch_avatars(avatar)
     }
 
     /// Kept for pills, the leave warning and the panel, and for the
@@ -1436,14 +1398,13 @@ impl App {
     pub(crate) fn on_room_members(
         &mut self,
         room: RoomId,
-        mut members: Vec<RoomMemberView>,
+        members: Vec<RoomMemberView>,
         truncated: bool,
     ) -> Task<Message> {
         let call = self.on_call_members(&room, &members);
         if self.selected.as_ref() != Some(&room) {
             return call;
         }
-        sort_members(&mut members);
         self.rooms_ui.known = Some(KnownMembers::new(room, members, truncated));
         Task::batch([call, self.fetch_member_avatars()])
     }
@@ -1485,12 +1446,7 @@ impl App {
                 .chain(senders)
                 .filter_map(|user| known.avatars.get(user).cloned()),
         );
-        let ids = self.avatars.take_unrequested(wanted);
-        if ids.is_empty() {
-            Task::none()
-        } else {
-            self.send(Command::FetchAvatars(ids))
-        }
+        self.fetch_avatars(wanted)
     }
 
     /// The words go to the screen that asked.
@@ -2197,21 +2153,6 @@ mod tests {
         let rooms = [room("!blank:x", "   ")];
         let blank = pill_label(&MentionTarget::Room("!blank:x".into()), &[], &rooms);
         assert_eq!(blank.text, "!blank:x");
-    }
-
-    #[test]
-    fn members_sort_by_role_then_name_ignoring_case() {
-        let mut list = vec![
-            member("@z:x", Some("zed"), Role::User, MembershipView::Joined),
-            member("@a:x", Some("Alice"), Role::User, MembershipView::Joined),
-            member("@n:x", None, Role::User, MembershipView::Joined),
-            member("@m:x", Some("mod"), Role::Moderator, MembershipView::Joined),
-            member("@c:x", Some("Boss"), Role::Creator, MembershipView::Joined),
-            member("@d:x", Some("Admin"), Role::Admin, MembershipView::Invited),
-        ];
-        sort_members(&mut list);
-        let ids: Vec<&str> = list.iter().map(|m| m.user_id.as_str()).collect();
-        assert_eq!(ids, ["@c:x", "@d:x", "@m:x", "@a:x", "@z:x", "@n:x"]);
     }
 
     fn png_of(width: u32, height: u32, noisy: bool) -> Vec<u8> {

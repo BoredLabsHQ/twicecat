@@ -1,78 +1,24 @@
 //! `call_settings.json`: the persisted [`AudioSettings`], versioned. No secrets
 //! live here.
 
-use serde::{Deserialize, Serialize};
-
 use crate::api::{AudioSettings, CoreError};
 use crate::paths::DataPaths;
+use crate::settings_file;
+pub(crate) use crate::settings_file::Loaded;
 
-const VERSION: u32 = 1;
-
-#[derive(Serialize, Deserialize)]
-struct SettingsFile {
-    version: u32,
-    settings: AudioSettings,
-}
-
-/// `problem` is set when the file existed but could not be used.
-pub(crate) struct Loaded {
-    pub settings: AudioSettings,
-    pub problem: Option<CoreError>,
-}
-
-/// Lenient: unknown fields are ignored and missing ones take their defaults.
-/// serde's error is not forwarded, since it can quote file content.
-fn from_bytes(bytes: &[u8]) -> Result<AudioSettings, CoreError> {
-    let file: SettingsFile = serde_json::from_slice(bytes)
-        .map_err(|_| CoreError::Storage("call settings file is not valid".into()))?;
-    if file.version != VERSION {
-        return Err(CoreError::Storage(
-            "call settings file has an unknown version".into(),
-        ));
-    }
-    Ok(file.settings.validated())
-}
-
-/// Cannot fail: plain data with string map keys.
-fn to_bytes(settings: &AudioSettings) -> Vec<u8> {
-    let file = SettingsFile {
-        version: VERSION,
-        settings: settings.clone(),
-    };
-    serde_json::to_vec_pretty(&file).expect("audio settings serialise")
-}
-
-/// Blocking. An unreadable or invalid file gives the defaults plus a problem to
-/// report, and is left untouched until the next save.
-pub(crate) fn load(paths: &DataPaths) -> Loaded {
-    match paths.read_call_settings() {
-        Ok(None) => Loaded {
-            settings: AudioSettings::default(),
-            problem: None,
-        },
-        Ok(Some(bytes)) => match from_bytes(&bytes) {
-            Ok(settings) => Loaded {
-                settings,
-                problem: None,
-            },
-            Err(e) => Loaded {
-                settings: AudioSettings::default(),
-                problem: Some(e),
-            },
-        },
-        Err(_) => Loaded {
-            settings: AudioSettings::default(),
-            problem: Some(CoreError::Storage(
-                "call settings file could not be read".into(),
-            )),
-        },
+/// Blocking. An unusable file is left untouched until the next save.
+pub(crate) fn load(paths: &DataPaths) -> Loaded<AudioSettings> {
+    let loaded = settings_file::load::<AudioSettings>(paths.read_call_settings(), "call settings");
+    Loaded {
+        settings: loaded.settings.validated(),
+        problem: loaded.problem,
     }
 }
 
 /// Blocking.
 pub(crate) fn save(paths: &DataPaths, settings: &AudioSettings) -> Result<(), CoreError> {
     paths
-        .write_call_settings(&to_bytes(settings))
+        .write_call_settings(&settings_file::to_bytes(settings))
         .map_err(|_| CoreError::Storage("call settings could not be saved".into()))
 }
 

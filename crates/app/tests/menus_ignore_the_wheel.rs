@@ -98,6 +98,20 @@ const MENU_WRAPPERS: [&str; 6] = [
     "crate::ui::guard::no_wheel",
 ];
 
+/// How many drop-downs `files` hold, and the `pick_list`s among them that are
+/// not wrapped. A `kit::dropdown` wraps its own.
+fn drop_downs(files: &[(String, String)]) -> (usize, Vec<String>) {
+    let (lists, bare) = unwrapped(files, "pick_list");
+    (lists + calls_of(files, "kit::dropdown").len(), bare)
+}
+
+fn is_guarded(code: &str) -> bool {
+    let dropdown = code.find("kit::dropdown(").unwrap_or(usize::MAX);
+    let menu = code.find("kit::menu(").unwrap_or(usize::MAX);
+    let list = code.find("pick_list(").unwrap_or(usize::MAX);
+    dropdown.min(menu) < list
+}
+
 fn unwrapped(files: &[(String, String)], widget: &str) -> (usize, Vec<String>) {
     let calls = calls_of(files, widget);
     let bare = calls
@@ -114,7 +128,7 @@ fn unwrapped(files: &[(String, String)], widget: &str) -> (usize, Vec<String>) {
 
 #[test]
 fn every_pick_list_is_wrapped_by_the_wheel_guard() {
-    let (seen, bare) = unwrapped(&app_sources(), "pick_list");
+    let (seen, bare) = drop_downs(&app_sources());
     assert!(seen >= 14, "the scan saw {seen} menus; did it break?");
     assert!(
         bare.is_empty(),
@@ -128,7 +142,7 @@ fn the_sidebar_cards_lists_are_pick_lists_behind_the_wheel_guard() {
         .into_iter()
         .filter(|(name, _)| name.ends_with("screens/sidebar_menu.rs"))
         .collect();
-    let (seen, bare) = unwrapped(&own, "pick_list");
+    let (seen, bare) = drop_downs(&own);
     assert_eq!(
         seen, 2,
         "the Move to folder and the Move to section lists are in the scan"
@@ -138,10 +152,7 @@ fn the_sidebar_cards_lists_are_pick_lists_behind_the_wheel_guard() {
     // moved a room into a section on Ctrl + wheel would rearrange the sidebar.
     let code = code_of(&own[0].1);
     let at = code.find("\"Move to section\"").expect("the section list");
-    let wrapped = code[at..]
-        .find("kit::menu(")
-        .zip(code[at..].find("pick_list("))
-        .is_some_and(|(menu, list)| menu < list);
+    let wrapped = is_guarded(&code[at..]);
     assert!(wrapped, "the Move to section list is not inside kit::menu");
 }
 
@@ -151,7 +162,7 @@ fn the_sort_card_list_is_a_pick_list_behind_the_wheel_guard() {
         .into_iter()
         .filter(|(name, _)| name.ends_with("screens/room_list_pane.rs"))
         .collect();
-    let (seen, bare) = unwrapped(&own, "pick_list");
+    let (seen, bare) = drop_downs(&own);
     assert_eq!(
         seen, 2,
         "the Sort card's order list and the header's filter list are in the scan"
@@ -161,18 +172,12 @@ fn the_sort_card_list_is_a_pick_list_behind_the_wheel_guard() {
     // reorder the whole room list while the user only zooms.
     let code = code_of(&own[0].1);
     let card = code.find("fn sort_card(").expect("the Sort card");
-    let wrapped = code[card..]
-        .find("kit::menu(")
-        .zip(code[card..].find("pick_list("))
-        .is_some_and(|(menu, list)| menu < list);
+    let wrapped = is_guarded(&code[card..]);
     assert!(wrapped, "the Sort card's list is not inside kit::menu");
     // The header's filter list: a filter that changed on Ctrl + wheel would
     // swap the rooms shown while the user only zooms.
     let filter = code.find("fn filter_menu").expect("the filter drop-down");
-    let wrapped = code[filter..]
-        .find("kit::menu(")
-        .zip(code[filter..].find("pick_list("))
-        .is_some_and(|(menu, list)| menu < list);
+    let wrapped = is_guarded(&code[filter..]);
     assert!(wrapped, "the filter list is not inside kit::menu");
 }
 

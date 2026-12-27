@@ -13,7 +13,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use super::ringing::SLOT_ID;
 use crate::api::CoreError;
+use crate::session::is_secure_or_loopback;
 
 /// `Debug` hides the token.
 pub(crate) struct SfuAccess {
@@ -31,29 +33,12 @@ impl fmt::Debug for SfuAccess {
     }
 }
 
-/// `secure`, or `plain` only towards loopback, as for homeservers.
-fn allowed(url: &str, secure: &str, plain: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(url) else {
-        return false;
-    };
-    if parsed.scheme() == secure {
-        return parsed.host().is_some();
-    }
-    parsed.scheme() == plain
-        && match parsed.host() {
-            Some(url::Host::Domain(d)) => d == "localhost",
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            None => false,
-        }
-}
-
 pub(crate) fn service_url_allowed(url: &str) -> bool {
-    allowed(url, "https", "http")
+    is_secure_or_loopback(url, "https", "http")
 }
 
 pub(crate) fn livekit_url_allowed(url: &str) -> bool {
-    allowed(url, "wss", "ws")
+    is_secure_or_loopback(url, "wss", "ws")
 }
 
 #[derive(Deserialize)]
@@ -91,7 +76,7 @@ fn get_token_body(
 ) -> Value {
     json!({
         "room_id": room_id,
-        "slot_id": "m.call#ROOM",
+        "slot_id": SLOT_ID,
         "openid_token": openid,
         "member": { "id": member_id, "claimed_user_id": user_id, "claimed_device_id": device_id },
     })

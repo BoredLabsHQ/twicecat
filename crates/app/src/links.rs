@@ -5,7 +5,7 @@ use std::fmt;
 
 use twicecat_core::api::input::{MAX_LINK_URL_BYTES, MAX_ROOM_TARGET_BYTES, MAX_VIA};
 
-use crate::screens::login::host_of;
+use crate::browser_url::host_of;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinkKind {

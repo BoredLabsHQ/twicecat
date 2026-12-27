@@ -31,6 +31,7 @@ pub use media::{
     AttachmentData, MediaBytes, MediaContent, MediaKind, MediaSize, OutgoingAttachment,
     UploadProgress, UploadThumbnail,
 };
+use rooms::hide;
 pub use rooms::{
     CreateRoomRequest, DensityChoice, MAX_SAVED_SHORTCUTS, MAX_SHORTCUT_TEXT_BYTES,
     MAX_SPACE_ROOMS, MembershipView, NotificationKind, NotificationSettingsView, NotificationView,
@@ -474,7 +475,7 @@ impl fmt::Debug for Command {
                 .debug_struct("ToggleReaction")
                 .field("room_id", room_id)
                 .field("item_id", item_id)
-                .field("key", &format_args!("<redacted, {} bytes>", key.len()))
+                .field("key", &hide(key))
                 .finish(),
             Self::RetrySend { room_id, item_id } => f
                 .debug_struct("RetrySend")
@@ -510,7 +511,7 @@ impl fmt::Debug for Command {
             Self::SearchMembers { room_id, query } => f
                 .debug_struct("SearchMembers")
                 .field("room_id", room_id)
-                .field("query", &format_args!("<redacted, {} bytes>", query.len()))
+                .field("query", &hide(query))
                 .finish(),
             Self::SaveDraft { room_id, draft } => f
                 .debug_struct("SaveDraft")
@@ -608,17 +609,11 @@ impl fmt::Debug for Command {
                 .finish(),
             Self::AddKeyword { keyword } => f
                 .debug_struct("AddKeyword")
-                .field(
-                    "keyword",
-                    &format_args!("<redacted, {} bytes>", keyword.len()),
-                )
+                .field("keyword", &hide(keyword))
                 .finish(),
             Self::RemoveKeyword { keyword } => f
                 .debug_struct("RemoveKeyword")
-                .field(
-                    "keyword",
-                    &format_args!("<redacted, {} bytes>", keyword.len()),
-                )
+                .field("keyword", &hide(keyword))
                 .finish(),
             Self::CreateRoom(request) => f.debug_tuple("CreateRoom").field(request).finish(),
             Self::CreateDm { user_id } => f
@@ -627,10 +622,7 @@ impl fmt::Debug for Command {
                 .finish(),
             Self::JoinRoom { target, via } => f
                 .debug_struct("JoinRoom")
-                .field(
-                    "target",
-                    &format_args!("<redacted, {} bytes>", target.len()),
-                )
+                .field("target", &hide(target))
                 .field("via", via)
                 .finish(),
             Self::AcceptInvite { room_id } => f
@@ -657,7 +649,7 @@ impl fmt::Debug for Command {
             Self::SetRoomName { room_id, name } => f
                 .debug_struct("SetRoomName")
                 .field("room_id", room_id)
-                .field("name", &format_args!("<redacted, {} bytes>", name.len()))
+                .field("name", &hide(name))
                 .finish(),
             Self::SetRoomTopic { room_id, topic } => f
                 .debug_struct("SetRoomTopic")
@@ -684,7 +676,7 @@ impl fmt::Debug for Command {
                 .finish(),
             Self::SetDisplayName { name } => f
                 .debug_struct("SetDisplayName")
-                .field("name", &format_args!("<redacted, {} bytes>", name.len()))
+                .field("name", &hide(name))
                 .finish(),
             Self::SetAvatar { data, mimetype } => f
                 .debug_struct("SetAvatar")
@@ -1480,7 +1472,7 @@ mod tests {
 
     const FILE_SENTINEL: &str = "secret-name-x.png";
 
-    fn assert_no_phase5_secret(dbg: &str) {
+    fn assert_no_user_content(dbg: &str) {
         for s in [
             FILE_SENTINEL,
             "secret-body-x",
@@ -1529,13 +1521,13 @@ mod tests {
             size: MediaSize::Full,
             result: Ok(a),
         };
-        assert_no_phase5_secret(&format!("{ev:?}"));
+        assert_no_user_content(&format!("{ev:?}"));
     }
 
     #[test]
     fn media_attachment_and_command_debug_hide_names_paths_and_bytes() {
         let dbg = format!("{:?}", media_content());
-        assert_no_phase5_secret(&dbg);
+        assert_no_user_content(&dbg);
         assert!(dbg.contains("Image"), "{dbg}");
         let details = MessageDetails {
             media: Some(Box::new(media_content())),
@@ -1552,16 +1544,16 @@ mod tests {
                 details: Box::new(details),
             },
         );
-        assert_no_phase5_secret(&format!("{item:?}"));
-        assert_no_phase5_secret(&format!("{:?}", attachment()));
-        assert_no_phase5_secret(&format!("{:?}", Command::SendAttachment(attachment())));
+        assert_no_user_content(&format!("{item:?}"));
+        assert_no_user_content(&format!("{:?}", attachment()));
+        assert_no_user_content(&format!("{:?}", Command::SendAttachment(attachment())));
         let save = Command::SaveMedia {
             room_id: RoomId::from("!r:x"),
             item_id: "i".into(),
             path: PathBuf::from("/home/secret-name-x/secret-name-x.png"),
         };
         let dbg = format!("{save:?}");
-        assert_no_phase5_secret(&dbg);
+        assert_no_user_content(&dbg);
         assert!(dbg.contains("!r:x"), "{dbg}");
     }
 
@@ -1578,15 +1570,15 @@ mod tests {
             preview: Some(MessageText::from("secret-body-x")),
         };
         let dbg = format!("{view:?}");
-        assert_no_phase5_secret(&dbg);
+        assert_no_user_content(&dbg);
         assert!(dbg.contains("@a:x") && dbg.contains("Mention"), "{dbg}");
-        assert_no_phase5_secret(&format!("{:?}", CoreEvent::Notification(view)));
+        assert_no_user_content(&format!("{:?}", CoreEvent::Notification(view)));
         let settings = NotificationSettingsView {
             group_default: RoomNotificationModeView::AllMessages,
             dm_default: RoomNotificationModeView::Mute,
             keywords: vec!["secret-name-x".into()],
         };
-        assert_no_phase5_secret(&format!("{:?}", CoreEvent::NotificationSettings(settings)));
+        assert_no_user_content(&format!("{:?}", CoreEvent::NotificationSettings(settings)));
         for cmd in [
             Command::AddKeyword {
                 keyword: "secret-name-x".into(),
@@ -1623,7 +1615,7 @@ mod tests {
                 invitees: Vec::new(),
             }),
         ] {
-            assert_no_phase5_secret(&format!("{cmd:?}"));
+            assert_no_user_content(&format!("{cmd:?}"));
         }
         let events = [
             CoreEvent::OwnProfile(OwnProfileView {
@@ -1661,7 +1653,7 @@ mod tests {
             }]),
         ];
         for ev in events {
-            assert_no_phase5_secret(&format!("{ev:?}"));
+            assert_no_user_content(&format!("{ev:?}"));
         }
         let thread = ThreadSummaryView {
             replies: 2,
@@ -1673,12 +1665,12 @@ mod tests {
             thread: Some(thread),
             ..MessageDetails::default()
         };
-        assert_no_phase5_secret(&format!("{details:?}"));
-        assert_no_phase5_secret(&format!("{:?}", UiSettings::default()));
+        assert_no_user_content(&format!("{details:?}"));
+        assert_no_user_content(&format!("{:?}", UiSettings::default()));
     }
 
     #[test]
-    fn existing_constructors_give_phase5_fields_their_defaults() {
+    fn existing_constructors_give_newer_fields_their_defaults() {
         let r = RoomSummary::new(RoomId::from("!r:x"), "Lounge".into());
         assert!(r.notification_mode.is_none());
         assert!(RoomListQuery::default().space.is_none());

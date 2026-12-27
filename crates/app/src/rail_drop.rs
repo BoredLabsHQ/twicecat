@@ -3,8 +3,8 @@
 
 use twicecat_core::api::{RailEntry, RoomId, SidebarLayout};
 
-use crate::drag::{Target, Zone};
-use crate::sidebar::{self, Dir, FolderTarget, Op};
+use crate::drag::{Target, Zone, step_toward};
+use crate::sidebar::{self, FolderTarget, Op};
 use crate::spaces::RailKey;
 
 /// The operations that drop `item` on `target`; none when nothing would change.
@@ -179,13 +179,8 @@ fn reorder(
         ) else {
             return;
         };
-        let dir = match target.zone {
-            Zone::Before if i + 1 == t => return,
-            Zone::After if i == t + 1 => return,
-            Zone::Into => return,
-            Zone::Before if i < t => Dir::Down,
-            Zone::After if i < t => Dir::Down,
-            Zone::Before | Zone::After => Dir::Up,
+        let Some(dir) = step_toward(i, t, target.zone) else {
+            return;
         };
         let op = match item {
             RailKey::Space(id) => Op::MoveSpace {
@@ -207,6 +202,7 @@ mod tests {
     use twicecat_core::api::{FolderLayout, UserId};
 
     use super::*;
+    use crate::sidebar::Dir;
     use crate::sidebar::{Refused, SidebarModel, SidebarState};
     use crate::sidebar_menu::{
         Entry, FolderPick, Purpose, Target as MenuTarget, op_for, op_for_name, op_for_pick,

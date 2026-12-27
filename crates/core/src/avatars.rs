@@ -14,6 +14,7 @@ use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 
 use crate::api::{AvatarId, AvatarImage, CoreEvent};
+use crate::media::is_remote_media;
 
 /// Thumbnail or original.
 pub(crate) const MAX_AVATAR_BYTES: usize = 1024 * 1024;
@@ -27,24 +28,14 @@ pub(crate) const MAX_SEEN: usize = 4096;
 /// In bytes. Real MXC URIs are far shorter.
 pub(crate) const MAX_ID_LEN: usize = 255;
 
-/// Refuses anything but `mxc://server/media`, and `*.localhost` servers: the
-/// SDK serves `mxc://send-queue.localhost/<txn>`, the user's own pending
-/// uploads, from its local store. The bare name `localhost` (a local
-/// homeserver) stays valid.
+/// Refuses anything but a remote `mxc://server/media`.
 pub(crate) fn parse_avatar_id(id: &AvatarId) -> Option<OwnedMxcUri> {
     let raw = id.as_str();
     if raw.len() > MAX_ID_LEN {
         return None;
     }
     let mxc = OwnedMxcUri::from(raw);
-    // The validator accepts an empty media ID; a request for it is useless.
-    match mxc.parts() {
-        Ok((server, media)) if !media.is_empty() => {
-            let host = server.host().to_ascii_lowercase();
-            (!host.ends_with(".localhost")).then_some(mxc)
-        }
-        _ => None,
-    }
+    is_remote_media(&mxc).then_some(mxc)
 }
 
 /// Keeps the order.

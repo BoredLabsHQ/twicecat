@@ -134,8 +134,14 @@ fn none(arg: &str, usage: &'static str) -> Result<(), &'static str> {
 fn switch(arg: &str, usage: &'static str) -> Result<Option<bool>, &'static str> {
     match arg {
         "" => Ok(None),
-        "on" => Ok(Some(true)),
-        "off" => Ok(Some(false)),
+        word => on_off(word, usage).map(Some),
+    }
+}
+
+fn on_off(word: &str, usage: &'static str) -> Result<bool, &'static str> {
+    match word {
+        "on" => Ok(true),
+        "off" => Ok(false),
         _ => Err(usage),
     }
 }
@@ -189,18 +195,13 @@ fn noise_suppression(arg: &str) -> Result<NoiseSuppression, &'static str> {
 
 fn sounds(arg: &str) -> Result<SoundsArg, &'static str> {
     const USAGE: &str = "/sounds [on|off|others on|off|leave on|off|<0-100>]";
-    let on_off = |word| match word {
-        "on" => Ok(true),
-        "off" => Ok(false),
-        _ => Err(USAGE),
-    };
     let mut words = arg.split_whitespace();
     match (words.next(), words.next(), words.next()) {
         (None, ..) => Ok(SoundsArg::Switch(None)),
         (Some("on"), None, _) => Ok(SoundsArg::Switch(Some(true))),
         (Some("off"), None, _) => Ok(SoundsArg::Switch(Some(false))),
-        (Some("others"), Some(on), None) => on_off(on).map(SoundsArg::Others),
-        (Some("leave"), Some(on), None) => on_off(on).map(SoundsArg::Leave),
+        (Some("others"), Some(on), None) => on_off(on, USAGE).map(SoundsArg::Others),
+        (Some("leave"), Some(on), None) => on_off(on, USAGE).map(SoundsArg::Leave),
         (Some(percent), None, _) => percent
             .trim_end_matches('%')
             .parse()
@@ -252,11 +253,6 @@ fn volume(arg: &str) -> Result<CallCmd, &'static str> {
 
 fn clean(arg: &str) -> Result<CleanArg, &'static str> {
     const USAGE: &str = "/clean [on|off] | /clean limit <dB> | /clean <n|@user:server> always|never|auto | /clean skip neural|any|never | /clean announce|outside|gpu on|off";
-    let on_off = |word| match word {
-        "on" => Ok(true),
-        "off" => Ok(false),
-        _ => Err(USAGE),
-    };
     let mut words = arg.split_whitespace();
     match (words.next(), words.next(), words.next()) {
         (Some("skip"), Some(policy), None) => match policy {
@@ -265,9 +261,9 @@ fn clean(arg: &str) -> Result<CleanArg, &'static str> {
             "never" => Ok(CleanArg::Skip(SkipCleaned::Never)),
             _ => Err(USAGE),
         },
-        (Some("announce"), Some(on), None) => on_off(on).map(CleanArg::Announce),
-        (Some("outside"), Some(on), None) => on_off(on).map(CleanArg::Outside),
-        (Some("gpu"), Some(on), None) => on_off(on).map(CleanArg::Gpu),
+        (Some("announce"), Some(on), None) => on_off(on, USAGE).map(CleanArg::Announce),
+        (Some("outside"), Some(on), None) => on_off(on, USAGE).map(CleanArg::Outside),
+        (Some("gpu"), Some(on), None) => on_off(on, USAGE).map(CleanArg::Gpu),
         (None, ..) => Ok(CleanArg::Switch(None)),
         (Some("on"), None, _) => Ok(CleanArg::Switch(Some(true))),
         (Some("off"), None, _) => Ok(CleanArg::Switch(Some(false))),

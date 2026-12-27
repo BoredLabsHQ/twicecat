@@ -580,6 +580,23 @@ impl TimelineView {
         };
     }
 
+    pub fn item(&self, id: &str) -> Option<&TimelineItem> {
+        self.items.iter().find(|item| item.id == id)
+    }
+
+    /// `None` for an unknown item, and for one the server has not taken yet.
+    pub fn event_id_of(&self, id: &str) -> Option<EventId> {
+        self.item(id)?.event_id.clone()
+    }
+
+    /// With its place in the list.
+    pub fn item_of_event(&self, event: &EventId) -> Option<(usize, &TimelineItem)> {
+        self.items
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.event_id.as_ref() == Some(event))
+    }
+
     pub fn window(&self) -> Range<usize> {
         visible_window(
             &self.prefix,
@@ -723,13 +740,11 @@ impl TimelineView {
             return;
         };
         let found = self
-            .items
-            .iter()
-            .position(|item| item.event_id.as_ref() == Some(&jump.event_id));
-        if let Some(i) = found {
+            .item_of_event(&jump.event_id)
+            .map(|(i, item)| (i, item.id.clone()));
+        if let Some((i, id)) = found {
             self.jump = None;
             effects.scroll_to = Some(self.scroll_to_item(i));
-            let id = self.items[i].id.clone();
             self.flash = Some(id.clone());
             effects.flash = Some(id);
             return;
@@ -852,8 +867,7 @@ impl TimelineView {
             && (column(width) - column(self.width)).abs() > WIDTH_EPS_PX;
         if width_changed {
             self.width = width;
-            self.measured.clear();
-            self.prefix = rebuild_prefix(&self.items, &self.measured, self.width, self.density);
+            self.reset_measurements();
         }
         self.offset_from_bottom = finite_or_zero(offset_from_bottom);
         self.anchor = record_anchor(

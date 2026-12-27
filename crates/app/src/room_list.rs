@@ -110,16 +110,26 @@ pub enum Badge {
     Dot,
 }
 
-pub fn badge_for(room: &RoomSummary) -> Badge {
-    if room.highlights > 0 {
-        Badge::Highlight(room.highlights)
-    } else if room.unread_notifications > 0 {
-        Badge::Count(room.unread_notifications)
-    } else if room.unread_messages > 0 || room.marked_unread {
-        Badge::Dot
-    } else {
-        Badge::None
+impl Badge {
+    pub fn from_counts(highlights: u64, notifications: u64, unread: bool) -> Self {
+        if highlights > 0 {
+            Self::Highlight(highlights)
+        } else if notifications > 0 {
+            Self::Count(notifications)
+        } else if unread {
+            Self::Dot
+        } else {
+            Self::None
+        }
     }
+}
+
+pub fn badge_for(room: &RoomSummary) -> Badge {
+    Badge::from_counts(
+        room.highlights,
+        room.unread_notifications,
+        room.unread_messages > 0 || room.marked_unread,
+    )
 }
 
 /// Whether the avatar carries the small speaker mark.
@@ -279,9 +289,11 @@ impl App {
 
 /// Within [`LOAD_MORE_MARGIN`] rows of the end, with more rooms on the server.
 pub fn should_load_more(visible_end: usize, len: usize, total: Option<u32>) -> bool {
-    let more_on_server =
-        total.is_some_and(|total| usize::try_from(total).unwrap_or(usize::MAX) > len);
-    more_on_server && visible_end.saturating_add(LOAD_MORE_MARGIN) >= len
+    more_on_server(len, total) && visible_end.saturating_add(LOAD_MORE_MARGIN) >= len
+}
+
+pub fn more_on_server(len: usize, total: Option<u32>) -> bool {
+    total.is_some_and(|total| usize::try_from(total).unwrap_or(usize::MAX) > len)
 }
 
 pub fn row_name(name: &str) -> String {

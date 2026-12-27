@@ -4,6 +4,7 @@
 //! iced 0.14 has no drag and drop, and the sweeten columns the rail uses cannot
 //! reorder a virtualized list.
 
+use crate::sidebar::Dir;
 use iced::{Point, Size};
 
 /// In pixels: a press that moved less than this is still a click.
@@ -374,6 +375,18 @@ impl<I: Clone + PartialEq> Drag<I> {
                 }
             }
         }
+    }
+}
+
+/// The step that brings item `i` right before or after item `t`, or `None` when
+/// it is there.
+pub(crate) fn step_toward(i: usize, t: usize, zone: Zone) -> Option<Dir> {
+    match zone {
+        Zone::Before if i + 1 == t => None,
+        Zone::After if i == t + 1 => None,
+        Zone::Into => None,
+        Zone::Before | Zone::After if i < t => Some(Dir::Down),
+        Zone::Before | Zone::After => Some(Dir::Up),
     }
 }
 

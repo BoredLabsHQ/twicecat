@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedTimelineEvent;
 use matrix_sdk::notification_settings::{
@@ -28,6 +28,7 @@ use crate::api::{
     NotificationSettingsView, NotificationView, RoomId, RoomNotificationModeView, SpaceUnreadView,
     UnreadCountsView, UserId,
 };
+use crate::call::now_ms;
 use crate::rich_text;
 use crate::room_list::{highlights_of, name_or_id};
 use crate::spaces::SpaceChildren;
@@ -928,14 +929,6 @@ async fn refresh_room_modes(client: Client, settings: NotificationSettings) {
                 .await;
         }
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .unwrap_or(0)
 }
 
 /// The notification work of one session.

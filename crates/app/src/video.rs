@@ -258,7 +258,7 @@ pub fn tiles(model: &VideoModel, call: &CurrentCall) -> Vec<Tile> {
             avatar: avatar.clone(),
             is_local: p.is_local,
             speaking: p.speaking,
-            mic_off: p.muted || (p.is_local && (call.muted || call.deafened)),
+            mic_off: call.is_muted(p),
             camera_off: view.is_some_and(|v| v.muted && kind == Some(VideoKind::Camera)),
             width: view.map_or(0, |v| v.width),
             height: view.map_or(0, |v| v.height),

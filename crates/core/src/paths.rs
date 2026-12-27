@@ -17,9 +17,46 @@ use crate::api::{
 pub const MAX_VIEW_BYTES: u64 = 4 * 1024;
 
 const VIEW_VERSION: u64 = 1;
+const SIDEBAR_VERSION: u64 = 1;
 
 /// A bigger settings file is ignored.
 const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
+
+/// A setting's name in the settings file, for reading and writing alike.
+trait SavedName: Sized {
+    fn saved_name(self) -> &'static str;
+    fn from_saved_name(name: &str) -> Option<Self>;
+}
+
+macro_rules! saved_names {
+    ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+        impl SavedName for $name {
+            fn saved_name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $text,)+
+                }
+            }
+
+            fn from_saved_name(name: &str) -> Option<Self> {
+                match name {
+                    $($text => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+saved_names!(ThemeChoice { System => "System", Light => "Light", Dark => "Dark" });
+saved_names!(DensityChoice { Comfortable => "Comfortable", Compact => "Compact" });
+saved_names!(RoomListChoice { Expanded => "Expanded", Rail => "Rail" });
+saved_names!(SpacesRailChoice { Expanded => "Expanded", Collapsed => "Collapsed" });
+saved_names!(UpdateCheckChoice { Unasked => "Unasked", Off => "Off", On => "On" });
+saved_names!(RoomSortChoice { Activity => "Activity", Name => "Name" });
+
+fn saved_choice<T: SavedName>(text: Option<&str>, default: T) -> T {
+    text.and_then(T::from_saved_name).unwrap_or(default)
+}
 
 /// Field by field: a missing field or an unknown value takes that field's
 /// default.
@@ -32,50 +69,25 @@ fn settings_from_map(map: &serde_json::Map<String, serde_json::Value>) -> UiSett
     };
     let defaults = UiSettings::default();
     UiSettings {
-        theme: match text("theme") {
-            Some("System") => ThemeChoice::System,
-            Some("Light") => ThemeChoice::Light,
-            Some("Dark") => ThemeChoice::Dark,
-            _ => defaults.theme,
-        },
+        theme: saved_choice(text("theme"), defaults.theme),
         desktop_notifications: flag("desktop_notifications", defaults.desktop_notifications),
         show_message_content: flag("show_message_content", defaults.show_message_content),
         tray_badge: flag("tray_badge", defaults.tray_badge),
         theme_name: text("theme_name").and_then(|name| ThemeName::try_from(name).ok()),
-        density: match text("density") {
-            Some("Compact") => DensityChoice::Compact,
-            Some("Comfortable") => DensityChoice::Comfortable,
-            _ => defaults.density,
-        },
-        room_list: match text("room_list") {
-            Some("Rail") => RoomListChoice::Rail,
-            Some("Expanded") => RoomListChoice::Expanded,
-            _ => defaults.room_list,
-        },
-        spaces_rail: match text("spaces_rail") {
-            Some("Collapsed") => SpacesRailChoice::Collapsed,
-            Some("Expanded") => SpacesRailChoice::Expanded,
-            _ => defaults.spaces_rail,
-        },
+        density: saved_choice(text("density"), defaults.density),
+        room_list: saved_choice(text("room_list"), defaults.room_list),
+        spaces_rail: saved_choice(text("spaces_rail"), defaults.spaces_rail),
         text_scale_percent: map
             .get("text_scale_percent")
             .and_then(serde_json::Value::as_u64)
             .map_or(defaults.text_scale_percent, clamp_text_scale),
         advanced_settings: flag("advanced_settings", defaults.advanced_settings),
-        update_check: match text("update_check") {
-            Some("Off") => UpdateCheckChoice::Off,
-            Some("On") => UpdateCheckChoice::On,
-            _ => defaults.update_check,
-        },
+        update_check: saved_choice(text("update_check"), defaults.update_check),
         update_checked_at: map
             .get("update_checked_at")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(defaults.update_checked_at),
-        room_sort: match text("room_sort") {
-            Some("Name") => RoomSortChoice::Name,
-            Some("Activity") => RoomSortChoice::Activity,
-            _ => defaults.room_sort,
-        },
+        room_sort: saved_choice(text("room_sort"), defaults.room_sort),
         unread_first: flag("unread_first", defaults.unread_first),
         shortcuts: map
             .get("shortcuts")
@@ -95,10 +107,13 @@ fn shortcuts_from_value(value: &serde_json::Value) -> Vec<(String, String)> {
     map.iter()
         .filter_map(|(id, chord)| {
             let chord = chord.as_str()?;
-            (!id.is_empty() && is_valid_shortcut_text(id) && is_valid_shortcut_text(chord))
-                .then(|| (id.clone(), chord.to_owned()))
+            is_saved_shortcut(id, chord).then(|| (id.clone(), chord.to_owned()))
         })
         .collect()
+}
+
+fn is_saved_shortcut(id: &str, chord: &str) -> bool {
+    !id.is_empty() && is_valid_shortcut_text(id) && is_valid_shortcut_text(chord)
 }
 
 /// Into range and to a whole step.
@@ -152,6 +167,35 @@ fn create_private_dir_all(dir: &Path) -> std::io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(dir)
+}
+
+/// `Ok(None)` if the file is missing.
+fn read_if_exists(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// For removals: a target that is already gone counts as removed.
+fn missing_is_ok(removed: std::io::Result<()>) -> std::io::Result<()> {
+    match removed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// Renames a corrupt file to `<name>.bad`, so the next write does not destroy
+/// it.
+fn set_aside(path: &Path) {
+    let _ = std::fs::rename(path, with_suffix(path, ".bad"));
 }
 
 /// `None` for anything but a readable regular file of at most `cap` bytes. A
@@ -273,8 +317,8 @@ fn sidebar_from_value(value: &serde_json::Value, account: &UserId) -> SidebarRea
         return SidebarRead::Corrupt;
     };
     match map.get("version").and_then(serde_json::Value::as_u64) {
-        Some(1) => {}
-        Some(newer) if newer > 1 => return SidebarRead::Newer(newer),
+        Some(SIDEBAR_VERSION) => {}
+        Some(newer) if newer > SIDEBAR_VERSION => return SidebarRead::Newer(newer),
         _ => return SidebarRead::Corrupt,
     }
     let stored = map.get("account").and_then(serde_json::Value::as_str);
@@ -347,7 +391,7 @@ fn sidebar_json(layout: &SidebarLayout) -> serde_json::Value {
         })
         .collect();
     json!({
-        "version": 1,
+        "version": SIDEBAR_VERSION,
         "account": layout.account.as_str(),
         "rail": rail,
         "spaces": spaces,
@@ -441,20 +485,15 @@ impl DataPaths {
 
     /// A missing file is `Ok`.
     pub fn remove_last_account(&self) -> std::io::Result<()> {
-        match std::fs::remove_file(self.last_account_file()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        missing_is_ok(std::fs::remove_file(self.last_account_file()))
     }
 
     /// A missing directory is `Ok`. Blocks, on Windows for up to
     /// [`STORE_RELEASE_WAIT`] while files are still in use.
     pub fn remove_session_store_dir(&self, session_id: &str) -> Result<(), PathsError> {
         let dir = self.session_store_dir(session_id)?;
-        match remove_dir_all_when_released(&dir, STORE_RELEASE_WAIT) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(PathsError::Io),
-            _ => Ok(()),
-        }
+        missing_is_ok(remove_dir_all_when_released(&dir, STORE_RELEASE_WAIT))
+            .map_err(|_| PathsError::Io)
     }
 
     /// The typed [`UiSettings`]: no secrets, no content.
@@ -472,7 +511,7 @@ impl DataPaths {
         match serde_json::from_slice::<serde_json::Value>(&bytes) {
             Ok(serde_json::Value::Object(map)) => settings_from_map(&map),
             _ => {
-                let _ = std::fs::rename(&path, self.root.join("settings.json.bad"));
+                set_aside(&path);
                 UiSettings::default()
             }
         }
@@ -485,43 +524,19 @@ impl DataPaths {
     /// Left out while they have their defaults, so later changes of the
     /// defaults reach this user: `theme_name` and `shortcuts`.
     pub fn write_settings(&self, settings: &UiSettings) -> std::io::Result<()> {
-        use std::io::Write as _;
-
-        create_private_dir_all(&self.root)?;
-        let theme = match settings.theme {
-            ThemeChoice::System => "System",
-            ThemeChoice::Light => "Light",
-            ThemeChoice::Dark => "Dark",
-        };
         let mut json = serde_json::json!({
-            "theme": theme,
+            "theme": settings.theme.saved_name(),
             "desktop_notifications": settings.desktop_notifications,
             "show_message_content": settings.show_message_content,
             "tray_badge": settings.tray_badge,
-            "density": match settings.density {
-                DensityChoice::Comfortable => "Comfortable",
-                DensityChoice::Compact => "Compact",
-            },
-            "room_list": match settings.room_list {
-                RoomListChoice::Expanded => "Expanded",
-                RoomListChoice::Rail => "Rail",
-            },
-            "spaces_rail": match settings.spaces_rail {
-                SpacesRailChoice::Expanded => "Expanded",
-                SpacesRailChoice::Collapsed => "Collapsed",
-            },
+            "density": settings.density.saved_name(),
+            "room_list": settings.room_list.saved_name(),
+            "spaces_rail": settings.spaces_rail.saved_name(),
             "text_scale_percent": settings.text_scale_percent,
             "advanced_settings": settings.advanced_settings,
-            "update_check": match settings.update_check {
-                UpdateCheckChoice::Unasked => "Unasked",
-                UpdateCheckChoice::Off => "Off",
-                UpdateCheckChoice::On => "On",
-            },
+            "update_check": settings.update_check.saved_name(),
             "update_checked_at": settings.update_checked_at,
-            "room_sort": match settings.room_sort {
-                RoomSortChoice::Activity => "Activity",
-                RoomSortChoice::Name => "Name",
-            },
+            "room_sort": settings.room_sort.saved_name(),
             "unread_first": settings.unread_first,
         });
         if let (Some(name), Some(map)) = (settings.theme_name, json.as_object_mut()) {
@@ -534,44 +549,12 @@ impl DataPaths {
             let shortcuts: serde_json::Map<String, serde_json::Value> = settings
                 .shortcuts
                 .iter()
-                .filter(|(id, chord)| {
-                    !id.is_empty() && is_valid_shortcut_text(id) && is_valid_shortcut_text(chord)
-                })
+                .filter(|(id, chord)| is_saved_shortcut(id, chord))
                 .map(|(id, chord)| (id.clone(), chord.as_str().into()))
                 .collect();
             map.insert("shortcuts".into(), shortcuts.into());
         }
-        let json = json.to_string();
-        let tmp = self.root.join("settings.json.tmp");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let result = (|| {
-            // Never write through a leftover file or symlink at the temp path.
-            match std::fs::remove_file(&tmp) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-            let mut file = options.open(&tmp)?;
-            // `mode` applies only when the file is created.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
-            file.write_all(json.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&tmp, self.settings_file())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        result
+        self.write_private(&self.settings_file(), json.to_string().as_bytes())
     }
 
     /// Holds only a user ID, never a secret.
@@ -586,16 +569,12 @@ impl DataPaths {
 
     /// A missing file is `Ok(None)`.
     pub fn read_call_settings(&self) -> std::io::Result<Option<Vec<u8>>> {
-        match std::fs::read(self.call_settings_file()) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
+        read_if_exists(&self.call_settings_file())
     }
 
     /// Atomic: a crash leaves either the old or the new file.
     pub fn write_call_settings(&self, bytes: &[u8]) -> std::io::Result<()> {
-        self.write_private("call_settings.json", bytes)
+        self.write_private(&self.call_settings_file(), bytes)
     }
 
     /// Camera, quality, codec and encoder choices. No secrets.
@@ -605,16 +584,12 @@ impl DataPaths {
 
     /// A missing file is `Ok(None)`.
     pub fn read_video_settings(&self) -> std::io::Result<Option<Vec<u8>>> {
-        match std::fs::read(self.video_settings_file()) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
+        read_if_exists(&self.video_settings_file())
     }
 
     /// Atomic, as [`Self::write_call_settings`].
     pub fn write_video_settings(&self, bytes: &[u8]) -> std::io::Result<()> {
-        self.write_private("video_settings.json", bytes)
+        self.write_private(&self.video_settings_file(), bytes)
     }
 
     /// The ScreenCast portal's token for the screen or window picked last time,
@@ -635,15 +610,12 @@ impl DataPaths {
 
     /// Atomic, as [`Self::write_call_settings`].
     pub fn write_screen_restore_token(&self, token: &str) -> std::io::Result<()> {
-        self.write_private("screen_restore_token", token.as_bytes())
+        self.write_private(&self.screen_restore_token_file(), token.as_bytes())
     }
 
     /// A missing file is `Ok`.
     pub fn remove_screen_restore_token(&self) -> std::io::Result<()> {
-        match std::fs::remove_file(self.screen_restore_token_file()) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        missing_is_ok(std::fs::remove_file(self.screen_restore_token_file()))
     }
 
     /// `<root>/sidebar-<digest>.json`. The digest is a hash of the user ID, so
@@ -659,10 +631,7 @@ impl DataPaths {
     pub fn read_sidebar(&self, account: &UserId) -> SidebarRead {
         let read = self.read_sidebar_file(account);
         if read == SidebarRead::Corrupt {
-            let path = self.sidebar_file(account);
-            let mut bad = path.clone().into_os_string();
-            bad.push(".bad");
-            let _ = std::fs::rename(&path, bad);
+            set_aside(&self.sidebar_file(account));
         }
         read
     }
@@ -687,8 +656,6 @@ impl DataPaths {
     /// ([`SidebarWriteError::Protected`]); a corrupt one is set aside as `.bad`
     /// first.
     pub fn write_sidebar(&self, layout: &SidebarLayout) -> Result<(), SidebarWriteError> {
-        use std::io::Write as _;
-
         if !layout.fits() {
             return Err(SidebarWriteError::Invalid);
         }
@@ -699,41 +666,8 @@ impl DataPaths {
             return Err(SidebarWriteError::Protected);
         }
         let json = sidebar_json(layout).to_string();
-        let path = self.sidebar_file(&layout.account);
-        let mut tmp_name = path.clone().into_os_string();
-        tmp_name.push(".tmp");
-        let tmp = PathBuf::from(tmp_name);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
-        }
-        let result = (|| {
-            create_private_dir_all(&self.root)?;
-            // Never write through a leftover file or symlink at the temp path.
-            match std::fs::remove_file(&tmp) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-            let mut file = options.open(&tmp)?;
-            // `mode` applies only when the file is created.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt as _;
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
-            file.write_all(json.as_bytes())?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&tmp, &path)
-        })();
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(SidebarWriteError::Io(e));
-        }
-        Ok(())
+        self.write_private(&self.sidebar_file(&layout.account), json.as_bytes())
+            .map_err(SidebarWriteError::Io)
     }
 
     /// A missing file is `Ok`. A file saved by a newer Twicecat or for another
@@ -745,10 +679,8 @@ impl DataPaths {
         ) {
             return Err(SidebarWriteError::Protected);
         }
-        match std::fs::remove_file(self.sidebar_file(account)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(SidebarWriteError::Io(e)),
-            _ => Ok(()),
-        }
+        missing_is_ok(std::fs::remove_file(self.sidebar_file(account)))
+            .map_err(SidebarWriteError::Io)
     }
 
     /// `<root>/view-<digest>.json`: the space the user had selected. Separate
@@ -771,9 +703,7 @@ impl DataPaths {
         let value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
             Ok(value) if value.is_object() => value,
             _ => {
-                let mut bad = path.clone().into_os_string();
-                bad.push(".bad");
-                let _ = std::fs::rename(&path, bad);
+                set_aside(&path);
                 return None;
             }
         };
@@ -814,41 +744,49 @@ impl DataPaths {
             "account": account.as_str(),
             "space": space.map(RoomId::as_str),
         });
-        let name = self
-            .view_file(account)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "no file name"))?;
-        self.write_private(&name, json.to_string().as_bytes())
+        self.write_private(&self.view_file(account), json.to_string().as_bytes())
     }
 
     /// For an explicit logout. A missing file is `Ok`.
     pub fn remove_view(&self, account: &UserId) -> std::io::Result<()> {
-        match std::fs::remove_file(self.view_file(account)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        missing_is_ok(std::fs::remove_file(self.view_file(account)))
     }
 
-    fn write_private(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-        use std::io::Write as _;
-
+    /// Replaces a file in the data directory atomically: a temporary file beside
+    /// it, then a rename. The temporary file never outlives a failure.
+    fn write_private(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         create_private_dir_all(&self.root)?;
-        let path = self.root.join(name);
-        let tmp = self.root.join(format!("{name}.tmp"));
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
+        let tmp = with_suffix(path, ".tmp");
+        let result = write_new_private_file(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        let mut file = options.open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, &path)
+        result
     }
+}
+
+/// Removes what is at `path` first, so it never writes through a leftover file
+/// or symlink. Mode 0o600 on Unix.
+fn write_new_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+
+    missing_is_ok(std::fs::remove_file(path))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    // `mode` applies only when the file is created.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 const STORE_RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);

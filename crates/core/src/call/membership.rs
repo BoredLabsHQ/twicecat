@@ -164,7 +164,7 @@ pub(crate) fn parse(
         user_id: sender.to_owned(),
         device_id: device_id.to_owned(),
         member_id,
-        backend_identity: format!("{sender}:{device_id}"),
+        backend_identity: self::member_id(sender, device_id),
         livekit_service_url,
         focus,
         joined_ms,

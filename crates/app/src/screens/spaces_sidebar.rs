@@ -9,16 +9,15 @@ use std::time::Duration;
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Column, Stack, button, column, container, image, mouse_area, row, scrollable, space, text,
-    tooltip,
+    Column, Stack, button, column, container, mouse_area, row, scrollable, space, text, tooltip,
 };
 use iced::{Background, Color, Element, Padding, border, mouse};
 use sweeten::widget::column::Style as DragStyle;
 use twicecat_core::api::{RoomId, SpaceView, UnreadCountsView};
 
-use crate::avatars::{AvatarState, Avatars, NEUTRAL_INITIALS, initials, placeholder_color};
+use crate::avatars::{Avatars, NEUTRAL_INITIALS, initials, placeholder_color};
 use crate::rail_reorder::RailColumn;
-use crate::sidebar::SidebarState;
+
 use crate::sidebar_menu::SidebarMenuMessage;
 use crate::spaces::{RailFolder, RailItem, RailKey, SpacesMessage};
 use crate::state::{App, Message};
@@ -26,7 +25,7 @@ use crate::text_safety::{MAX_NAME_CHARS, name_or_placeholder};
 use crate::theme;
 use crate::ui::focus_stop::focus_stop;
 use crate::ui::icons::{self, Icon};
-use crate::ui::kit;
+use crate::ui::kit::{self, AvatarLook};
 use crate::ui::press_spy::press_spy;
 use crate::ui::tokens;
 
@@ -199,7 +198,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
             chevron: None,
             cue: cue(app, &RailKey::Home),
             key: RailKey::Home,
-            icon: round(Icon::Home.glyph().to_owned(), None, ICON / 2.0),
+            icon: kit::initials_box(
+                Icon::Home.glyph().to_owned(),
+                None,
+                icon_look(ICON, ICON / 2.0),
+            ),
             state: ItemState::of(
                 selected.is_none(),
                 hover == Some(&RailKey::Home),
@@ -300,14 +303,6 @@ fn separator<'a>(wide: bool) -> Element<'a, Message> {
     .into()
 }
 
-fn wash(top: Color, base: Color, alpha: f32) -> Color {
-    Color::from_rgb(
-        base.r + (top.r - base.r) * alpha,
-        base.g + (top.g - base.g) * alpha,
-        base.b + (top.b - base.b) * alpha,
-    )
-}
-
 /// [`SEPARATOR_ALPHA_MIN`], or the least more that gives [`SEPARATOR_CONTRAST`]
 /// against the rail.
 fn separator_alpha(t: &iced::Theme) -> f32 {
@@ -317,7 +312,8 @@ fn separator_alpha(t: &iced::Theme) -> f32 {
     // `SEPARATOR_ALPHA_MIN` as a whole percent, then 5 % at a time.
     debug_assert!((SEPARATOR_ALPHA_MIN * 100.0 - f32::from(percent)).abs() < 0.01);
     while percent < 100
-        && theme::contrast(wash(text, rail, f32::from(percent) / 100.0), rail) < SEPARATOR_CONTRAST
+        && theme::contrast(theme::mix(rail, text, f32::from(percent) / 100.0), rail)
+            < SEPARATOR_CONTRAST
     {
         percent += 5;
     }
@@ -333,10 +329,7 @@ fn separator_color(t: &iced::Theme) -> Color {
 
 /// Whether the layout can be changed, so that the rail can be dragged.
 fn customizable(app: &App) -> bool {
-    matches!(
-        app.sidebar.state(),
-        SidebarState::Loaded | SidebarState::Full
-    )
+    app.sidebar.can_change()
 }
 
 /// The top-level items in one sweeten column. sweeten has no cancel, so after a
@@ -652,7 +645,7 @@ fn folder_view<'a>(app: &'a App, folder: &RailFolder<'a>, wide: bool) -> Element
             container(row![space().width(NESTED_INDENT), inside])
                 .width(full)
                 .padding([4, 0])
-                .style(band_style),
+                .style(|t| tree_band_style(t, false)),
         ]
         .spacing(4),
     )
@@ -660,14 +653,6 @@ fn folder_view<'a>(app: &'a App, folder: &RailFolder<'a>, wide: bool) -> Element
         RailKey::Folder(id),
     )))
     .into()
-}
-
-fn band_style(t: &iced::Theme) -> container::Style {
-    container::Style {
-        background: Some(Background::Color(theme::semantic(t).surface)),
-        border: border::rounded(tokens::LARGE),
-        ..container::Style::default()
-    }
 }
 
 /// One item of the rail: the icon, the pill, the badge and, in the wide rail,
@@ -693,40 +678,8 @@ fn slot(slot: Slot<'_>) -> Element<'_, Message> {
     } else {
         row_width
     };
-    let (icon_side, height) = (kind.icon(), kind.height());
-    let radius = match kind {
-        Kind::Item => icon_radius(state),
-        Kind::Sub => sub_icon_radius(state),
-    };
-    let icon = if state == ItemState::Selected {
-        iced::widget::stack![icon, ring(icon_side, radius)].into()
-    } else {
-        icon
-    };
-    let mut layers: Stack<'_, Message> = Stack::new()
-        .width(width)
-        .height(height)
-        .push(container(icon).center_x(width).center_y(height));
-    let pill = pill_height(state);
-    if pill > 0.0 {
-        layers = layers.push(
-            container(container(space().width(PILL_WIDTH).height(pill)).style(pill_style))
-                .height(height)
-                .center_y(height),
-        );
-    }
-    if let Some(badge) = badge_text(&counts) {
-        // The badge sits 4 px beyond the icon's right edge.
-        layers = layers.push(
-            container(badge_view(badge))
-                .align_right(width)
-                .align_bottom(height)
-                .padding(Padding {
-                    right: (width - icon_side) / 2.0 - 4.0,
-                    ..Padding::ZERO
-                }),
-        );
-    }
+    let height = kind.height();
+    let mut layers = slot_layers(kind, icon, state, &counts, width);
     // The topmost layer, which takes its own press: a click on the chevron
     // neither picks the item up nor selects it.
     if let Some(chevron) = chevron.filter(|c| c.open || c.hover) {
@@ -746,11 +699,74 @@ fn slot(slot: Slot<'_>) -> Element<'_, Message> {
     } else {
         layers.into()
     };
+    tooltip(
+        slot_area(content, kind, cue, key),
+        container(text(name).size(tokens::CAPTION))
+            .padding(tokens::S)
+            .style(kit::card_style),
+        tooltip::Position::Right,
+    )
+    .delay(TOOLTIP_DELAY)
+    .into()
+}
+
+/// The icon, with the pill at its left and the badge over its corner.
+fn slot_layers<'a>(
+    kind: Kind,
+    icon: Element<'a, Message>,
+    state: ItemState,
+    counts: &UnreadCountsView,
+    width: f32,
+) -> Stack<'a, Message> {
+    let (icon_side, height) = (kind.icon(), kind.height());
+    let radius = match kind {
+        Kind::Item => icon_radius(state),
+        Kind::Sub => sub_icon_radius(state),
+    };
+    let icon = if state == ItemState::Selected {
+        iced::widget::stack![icon, ring(icon_side, radius)].into()
+    } else {
+        icon
+    };
+    let mut layers: Stack<'a, Message> = Stack::new()
+        .width(width)
+        .height(height)
+        .push(container(icon).center_x(width).center_y(height));
+    let pill = pill_height(state);
+    if pill > 0.0 {
+        layers = layers.push(
+            container(container(space().width(PILL_WIDTH).height(pill)).style(pill_style))
+                .height(height)
+                .center_y(height),
+        );
+    }
+    if let Some(badge) = badge_text(counts) {
+        // The badge sits 4 px beyond the icon's right edge.
+        layers = layers.push(
+            container(badge_view(badge))
+                .align_right(width)
+                .align_bottom(height)
+                .padding(Padding {
+                    right: (width - icon_side) / 2.0 - 4.0,
+                    ..Padding::ZERO
+                }),
+        );
+    }
+    layers
+}
+
+/// `content` with the presses of its kind of slot.
+fn slot_area<'a>(
+    content: Element<'a, Message>,
+    kind: Kind,
+    cue: Cue,
+    key: RailKey,
+) -> Element<'a, Message> {
     let mut area = mouse_area(content)
         .interaction(cue.cursor)
         .on_enter(Message::Spaces(SpacesMessage::Enter(key.clone())))
         .on_exit(Message::Spaces(SpacesMessage::Exit(key.clone())));
-    let reported: Element<'_, Message> = match (kind, &key) {
+    match (kind, &key) {
         (Kind::Sub, RailKey::Space(id)) => {
             // This takes the press, so the column that reorders the rail never
             // picks from a sub-space.
@@ -766,16 +782,7 @@ fn slot(slot: Slot<'_>) -> Element<'_, Message> {
             }
             press_spy(area, pressed)
         }
-    };
-    tooltip(
-        reported,
-        container(text(name).size(tokens::CAPTION))
-            .padding(tokens::S)
-            .style(kit::card_style),
-        tooltip::Position::Right,
-    )
-    .delay(TOOLTIP_DELAY)
-    .into()
+    }
 }
 
 /// Shows or hides the sub-spaces.
@@ -875,70 +882,32 @@ fn space_icon<'a>(
     radius: f32,
     avatars: &Avatars,
 ) -> Element<'a, Message> {
-    let ready = space
-        .avatar
-        .as_ref()
-        .and_then(|id| avatars.state(id))
-        .and_then(|state| match state {
-            AvatarState::Ready(handle) => Some(handle),
-            AvatarState::Unavailable => None,
-        });
-    match ready {
-        Some(handle) => image(handle.clone())
-            .width(size)
-            .height(size)
-            .border_radius(radius)
-            .into(),
-        None => {
-            let name = space_name(space);
-            let label = initials(&name);
-            let fill = (label != NEUTRAL_INITIALS).then(|| placeholder_color(&space.id));
-            if size <= MINI {
-                let first: String = label.chars().take(1).collect();
-                mini_round(first, fill, size, radius)
-            } else if size < ICON {
-                sized_round(label, fill, size, radius, 12)
-            } else {
-                round(label, fill, radius)
-            }
-        }
+    let look = icon_look(size, radius);
+    if let Some(picture) = kit::ready_avatar(space.avatar.as_ref(), avatars, look) {
+        return picture;
     }
+    let mut label = initials(&space_name(space));
+    let fill = (label != NEUTRAL_INITIALS).then(|| placeholder_color(&space.id));
+    if size <= MINI {
+        label = label.chars().take(1).collect();
+    }
+    kit::initials_box(label, fill, look)
 }
 
-/// The muted colour when `fill` is `None`.
-fn round<'a>(label: String, fill: Option<Color>, radius: f32) -> Element<'a, Message> {
-    sized_round(label, fill, ICON, radius, 15)
-}
-
-fn mini_round<'a>(
-    label: String,
-    fill: Option<Color>,
-    size: f32,
-    radius: f32,
-) -> Element<'a, Message> {
-    sized_round(label, fill, size, radius, 10)
-}
-
-fn sized_round<'a>(
-    label: String,
-    fill: Option<Color>,
-    size: f32,
-    radius: f32,
-    font: u32,
-) -> Element<'a, Message> {
-    container(text(label).size(font).color(Color::WHITE))
-        .width(size)
-        .height(size)
-        .center_x(size)
-        .center_y(size)
-        .style(move |t| container::Style {
-            background: Some(Background::Color(
-                fill.unwrap_or_else(|| theme::semantic(t).muted),
-            )),
-            border: border::rounded(radius),
-            ..container::Style::default()
-        })
-        .into()
+fn icon_look(size: f32, radius: f32) -> AvatarLook {
+    let font = if size <= MINI {
+        10.0
+    } else if size < ICON {
+        12.0
+    } else {
+        15.0
+    };
+    AvatarLook {
+        size,
+        radius,
+        font,
+        alpha: 1.0,
+    }
 }
 
 /// A squircle with a preview of the folder's first four spaces.
@@ -1110,7 +1079,7 @@ mod tests {
             assert_eq!(drawn.a, alpha);
             assert!(alpha >= SEPARATOR_ALPHA_MIN, "never fainter than 20 %");
             // What the renderer paints: the colour at that alpha over the rail.
-            let seen = wash(drawn, rail, drawn.a);
+            let seen = theme::mix(rail, drawn, drawn.a);
             let ratio = theme::contrast(seen, rail);
             assert!(
                 ratio >= 3.0,
@@ -1118,7 +1087,7 @@ mod tests {
             );
             // The least alpha that does it: one step less would not.
             if alpha > SEPARATOR_ALPHA_MIN + 0.001 {
-                let weaker = wash(drawn, rail, alpha - 0.05);
+                let weaker = theme::mix(rail, drawn, alpha - 0.05);
                 assert!(
                     theme::contrast(weaker, rail) < 3.0,
                     "{alpha} is more than needed"

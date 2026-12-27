@@ -27,12 +27,17 @@ impl CueHandle {
         let Some(volume) = volume else {
             return false;
         };
-        let queued = voice_control(voice).play_cue(call_sounds::samples(cue), volume);
-        if queued {
-            tracing::debug!(cue = cue.name(), "call sound");
-        }
-        queued
+        queue(voice, cue, volume)
     }
+}
+
+/// Returns whether the voice engine took it.
+pub(crate) fn queue(voice: &Voice, cue: Cue, volume_percent: u16) -> bool {
+    let queued = voice_control(voice).play_cue(call_sounds::samples(cue), volume_percent);
+    if queued {
+        tracing::debug!(cue = cue.name(), "call sound");
+    }
+    queued
 }
 
 #[cfg(test)]

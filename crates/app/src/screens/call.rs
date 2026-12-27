@@ -14,10 +14,12 @@ use iced::{Element, Fill, Length, Theme, border};
 
 use crate::calls::{
     CallMessage, CallPhase, CleaningChoice, MAX_VOLUME, MUTED_MARK, PANEL_WIDTH, ParticipantRow,
+    UserControls,
 };
 use crate::layout::PaneLayout;
-use crate::screens::main_view::display_name;
+use crate::screens::main_view::{self, display_name};
 use crate::state::{App, Message};
+use crate::text_safety::elide_middle;
 use crate::theme;
 use crate::ui::icons::{Icon, icon};
 use crate::ui::kit::{
@@ -26,8 +28,7 @@ use crate::ui::kit::{
     speaking_ring, tip,
 };
 use crate::ui::tokens;
-use crate::verification::elide_middle;
-use twicecat_core::api::InputMode;
+use twicecat_core::api::{InputMode, UserId};
 
 const DECLINED_NAMED: usize = 3;
 
@@ -80,9 +81,6 @@ pub fn ring_lines(caller: &str, room_name: Option<&str>, is_dm: bool) -> (String
     (headline, under)
 }
 
-/// Breaks inside a word (a user ID) that has no other break.
-const WRAP: Wrapping = Wrapping::WordOrGlyph;
-
 fn action_button<'a>(
     glyph: Icon,
     words: &'static str,
@@ -109,7 +107,7 @@ fn action_button<'a>(
 /// a click already on its way when it came up was meant for what was under it.
 pub fn ring_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
     let card = app.calls.card().map(|ring| {
-        let room = app.rooms.iter().find(|r| r.id == ring.room_id);
+        let room = app.room(&ring.room_id);
         // A DM's room is named after the other person and has their picture.
         let is_dm = room.is_some_and(|r| r.is_dm);
         let caller_name = room.filter(|r| r.is_dm).map_or_else(
@@ -128,7 +126,7 @@ pub fn ring_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, M
             text(headline)
                 .size(tokens::HEADLINE)
                 .width(Fill)
-                .wrapping(WRAP)
+                .wrapping(kit::BANNER_WRAPPING)
         ]
         .spacing(tokens::XS)
         .width(Fill);
@@ -137,7 +135,7 @@ pub fn ring_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, M
                 text(under)
                     .size(tokens::BODY)
                     .width(Fill)
-                    .wrapping(WRAP)
+                    .wrapping(kit::BANNER_WRAPPING)
                     .style(muted),
             );
         }
@@ -168,15 +166,15 @@ pub fn ring_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, M
                     "Ready to answer"
                 })
                 .size(tokens::CAPTION)
-                .wrapping(WRAP)
+                .wrapping(kit::BANNER_WRAPPING)
                 .style(muted),
                 text("Esc hides this; the room keeps ringing.")
                     .size(tokens::CAPTION)
-                    .wrapping(WRAP)
+                    .wrapping(kit::BANNER_WRAPPING)
                     .style(muted),
                 text(app.keymap.ring_keys_line())
                     .size(tokens::CAPTION)
-                    .wrapping(WRAP)
+                    .wrapping(kit::BANNER_WRAPPING)
                     .style(muted),
             ]
             .spacing(tokens::XS),
@@ -331,9 +329,7 @@ pub fn dock_call(app: &App) -> Option<DockCall> {
     let current = app.calls.call.as_ref()?;
     let (mute, deafen) = mute_labels(current.muted, current.deafened);
     let room_name = app
-        .rooms
-        .iter()
-        .find(|r| r.id == current.room_id)
+        .room(&current.room_id)
         .map(|r| r.name.as_str())
         .or(current.room_name.as_deref())
         .map_or_else(|| "Call".to_owned(), display_name);
@@ -494,122 +490,16 @@ fn mic_button<'a>(look: MicLook, words: String) -> Element<'a, Message> {
 }
 
 /// The call dock and, below it, the call's notice. An empty space without
-/// either, so the slot keeps its place. Leave is kept apart from the other
-/// controls, so a stray click cannot hit it.
+/// either, so the slot keeps its place.
 pub fn dock(app: &App) -> Element<'_, Message> {
-    let calls = &app.calls;
     let density = app.density();
     let mut blocks: Vec<Element<'_, Message>> = Vec::new();
     if let Some(dock) = dock_call(app) {
-        let mut lines: Vec<Element<'_, Message>> = Vec::new();
-        let mut phase = Row::new()
-            .push(phase_dot(dock.severity))
-            .push(
-                text(dock.phase_words.clone())
-                    .size(tokens::CAPTION)
-                    .width(Fill)
-                    .wrapping(WRAP)
-                    .style(severity_text(dock.severity)),
-            )
-            .spacing(tokens::XS)
-            .align_y(iced::Center);
-        if let Some(lock) = dock.lock {
-            phase = phase.push(marker(
-                lock.icon().glyph(),
-                lock.severity(),
-                Some(lock.visible_words()),
-                lock.words().to_owned(),
-            ));
-        }
-        lines.push(phase.into());
-        lines.push(tip(
-            button(
-                text(dock.room_name.clone())
-                    .size(tokens::BODY)
-                    .width(Fill)
-                    .wrapping(WRAP),
-            )
-            .on_press(call(CallMessage::ShowCall))
-            .padding([tokens::XS, tokens::S])
-            .width(Fill)
-            .style(ghost_style),
-            "Show the call's room and people",
-        ));
-        if let Some(declined) = dock.declined.clone() {
-            lines.push(
-                row![
-                    text(Icon::People.glyph()).size(tokens::CAPTION),
-                    text(declined)
-                        .size(tokens::CAPTION)
-                        .width(Fill)
-                        .wrapping(WRAP)
-                ]
-                .spacing(tokens::XS)
-                .align_y(iced::Center)
-                .into(),
-            );
-        }
-        if let Some((look, words)) = dock.talk.clone() {
-            // Opens the Talking page, where the key is set.
-            lines.push(
-                button(
-                    row![
-                        text(look.icon().glyph()).size(tokens::CAPTION),
-                        text(words).size(tokens::CAPTION).width(Fill).wrapping(WRAP)
-                    ]
-                    .spacing(tokens::XS)
-                    .align_y(iced::Center),
-                )
-                .on_press(Message::Audio(crate::audio_settings::AudioMessage::OpenAt(
-                    crate::audio_settings::AudioPage::Talking,
-                )))
-                .padding([tokens::XS, tokens::M])
-                .width(Fill)
-                .style(pill_button_style(look))
-                .into(),
-            );
-        }
-        let deafen = kit::toggle_icon_button_labelled(
-            if dock.deafened {
-                Icon::Deafened
-            } else {
-                Icon::Speaker
-            },
-            dock.deafened,
-            dock.deafen_words,
-            call(CallMessage::ToggleDeafen),
-        );
-        let audio = tip(
-            button(icon(Icon::Settings))
-                .on_press(Message::Audio(crate::audio_settings::AudioMessage::Open))
-                .padding(tokens::S)
-                .style(icon_style),
-            "Audio settings",
-        );
-        lines.push(
-            row![
-                mic_button(dock.mic, dock.mic_words.clone()),
-                deafen,
-                crate::screens::stage::camera_button(app),
-                crate::screens::stage::share_button(app),
-            ]
-            .spacing(tokens::S)
-            .align_y(iced::Center)
-            .into(),
-        );
-        lines.push(
-            row![
-                audio,
-                space().width(Fill),
-                kit::danger_button(
-                    "Leave",
-                    calls.pending.is_none().then_some(call(CallMessage::Leave))
-                ),
-            ]
-            .spacing(tokens::S)
-            .align_y(iced::Center)
-            .into(),
-        );
+        let [devices, leave] = dock_controls(app, &dock);
+        let mut lines = vec![dock_phase(&dock), dock_room(&dock)];
+        lines.extend(dock.declined.map(dock_declined));
+        lines.extend(dock.talk.map(|(look, words)| talk_pill(look, words)));
+        lines.extend([devices, leave]);
         blocks.push(
             container(Column::from_vec(lines).spacing(density.gap()).width(Fill))
                 .padding(density.pad())
@@ -618,7 +508,7 @@ pub fn dock(app: &App) -> Element<'_, Message> {
                 .into(),
         );
     }
-    if let Some(notice) = &calls.notice {
+    if let Some(notice) = &app.calls.notice {
         blocks.push(kit::banner_with(
             Severity::Danger,
             notice.as_str(),
@@ -635,6 +525,126 @@ pub fn dock(app: &App) -> Element<'_, Message> {
         .spacing(density.gap())
         .width(Fill)
         .into()
+}
+
+fn dock_phase<'a>(dock: &DockCall) -> Element<'a, Message> {
+    let mut phase = Row::new()
+        .push(phase_dot(dock.severity))
+        .push(
+            text(dock.phase_words.clone())
+                .size(tokens::CAPTION)
+                .width(Fill)
+                .wrapping(kit::BANNER_WRAPPING)
+                .style(severity_text(dock.severity)),
+        )
+        .spacing(tokens::XS)
+        .align_y(iced::Center);
+    if let Some(lock) = dock.lock {
+        phase = phase.push(marker(
+            lock.icon().glyph(),
+            lock.severity(),
+            Some(lock.visible_words()),
+            lock.words().to_owned(),
+        ));
+    }
+    phase.into()
+}
+
+fn dock_room<'a>(dock: &DockCall) -> Element<'a, Message> {
+    tip(
+        button(
+            text(dock.room_name.clone())
+                .size(tokens::BODY)
+                .width(Fill)
+                .wrapping(kit::BANNER_WRAPPING),
+        )
+        .on_press(call(CallMessage::ShowCall))
+        .padding([tokens::XS, tokens::S])
+        .width(Fill)
+        .style(ghost_style),
+        "Show the call's room and people",
+    )
+}
+
+fn dock_declined<'a>(declined: String) -> Element<'a, Message> {
+    row![
+        text(Icon::People.glyph()).size(tokens::CAPTION),
+        text(declined)
+            .size(tokens::CAPTION)
+            .width(Fill)
+            .wrapping(kit::BANNER_WRAPPING)
+    ]
+    .spacing(tokens::XS)
+    .align_y(iced::Center)
+    .into()
+}
+
+/// Opens the Talking page, where the key is set.
+fn talk_pill<'a>(look: MicLook, words: String) -> Element<'a, Message> {
+    button(
+        row![
+            text(look.icon().glyph()).size(tokens::CAPTION),
+            text(words)
+                .size(tokens::CAPTION)
+                .width(Fill)
+                .wrapping(kit::BANNER_WRAPPING)
+        ]
+        .spacing(tokens::XS)
+        .align_y(iced::Center),
+    )
+    .on_press(Message::Audio(crate::audio_settings::AudioMessage::OpenAt(
+        crate::audio_settings::AudioPage::Talking,
+    )))
+    .padding([tokens::XS, tokens::M])
+    .width(Fill)
+    .style(pill_button_style(look))
+    .into()
+}
+
+/// The devices, then the audio settings and Leave, which is kept apart so a
+/// stray click cannot hit it.
+fn dock_controls<'a>(app: &'a App, dock: &DockCall) -> [Element<'a, Message>; 2] {
+    let deafen = kit::toggle_icon_button_labelled(
+        if dock.deafened {
+            Icon::Deafened
+        } else {
+            Icon::Speaker
+        },
+        dock.deafened,
+        dock.deafen_words,
+        call(CallMessage::ToggleDeafen),
+    );
+    let audio = tip(
+        button(icon(Icon::Settings))
+            .on_press(Message::Audio(crate::audio_settings::AudioMessage::Open))
+            .padding(tokens::S)
+            .style(icon_style),
+        "Audio settings",
+    );
+    let devices = row![
+        mic_button(dock.mic, dock.mic_words.clone()),
+        deafen,
+        crate::screens::stage::camera_button(app),
+        crate::screens::stage::share_button(app),
+    ]
+    .spacing(tokens::S)
+    .align_y(iced::Center)
+    .into();
+    let leave = row![
+        audio,
+        space().width(Fill),
+        kit::danger_button(
+            "Leave",
+            app.calls
+                .pending
+                .is_none()
+                .then_some(call(CallMessage::Leave))
+        ),
+    ]
+    .spacing(tokens::S)
+    .align_y(iced::Center)
+    .into();
+    [devices, leave]
 }
 
 /// The dock for the narrow rail: the marks alone, with their words in tooltips.
@@ -736,14 +746,14 @@ pub fn panel_slot(app: &App, layout: PaneLayout) -> Element<'_, Message> {
         return space().width(0).into();
     }
     let rows = app.calls.rows();
-    let mut head: Vec<Element<'_, Message>> = vec![crate::screens::main_view::panel_title(
+    let mut head: Vec<Element<'_, Message>> = vec![main_view::panel_title(
         app,
         text(format!("In the call ({})", rows.len())).size(tokens::TITLE),
         layout.panel_fills,
     )];
     if let Some(trust) = layout
         .panel_fills
-        .then(|| crate::screens::main_view::trust_strip(app))
+        .then(|| main_view::trust_strip(app))
         .flatten()
     {
         head.push(trust);
@@ -758,25 +768,12 @@ pub fn panel_slot(app: &App, layout: PaneLayout) -> Element<'_, Message> {
     let list = Column::with_children(rows.into_iter().map(|r| participant(app, r)))
         .spacing(tokens::M)
         .width(Fill);
-    let body = column![header, scrollable(list).height(Fill)]
-        .spacing(tokens::S)
-        .width(Fill)
-        .height(Fill);
-    row![
-        kit::vertical_divider(),
-        container(body)
-            .padding(tokens::S)
-            .width(Fill)
-            .height(Fill)
-            .style(kit::surface_style)
-    ]
-    .width(if layout.panel_fills {
-        Length::Fill
-    } else {
-        Length::Fixed(PANEL_WIDTH)
-    })
-    .height(Fill)
-    .into()
+    main_view::side_panel(
+        header,
+        scrollable(list).height(Fill),
+        PANEL_WIDTH,
+        layout.panel_fills,
+    )
 }
 
 /// A volume step with its own tooltip: the icons mean "Add" and "Remove"
@@ -814,8 +811,37 @@ fn participant(app: &App, row_view: ParticipantRow) -> Element<'_, Message> {
         ),
         speaking,
     );
+    let details = participant_details(&row_view);
+    let open = row_view.controls.is_some() && app.calls.row_open(&row_view.user_id);
+    let mut top = Row::new()
+        .push(picture)
+        .push(details)
+        .spacing(tokens::S)
+        .align_y(iced::Alignment::Start);
+    if row_view.controls.is_some() {
+        top = top.push(kit::toggle_icon_button(
+            Icon::More,
+            open,
+            Message::CallRowMore(row_view.user_id.clone()),
+        ));
+    }
+    let controls: Element<'_, Message> = match row_view.controls.filter(|_| open) {
+        Some(controls) => participant_controls(&row_view.user_id, &controls),
+        None => space().height(0).into(),
+    };
+    Column::from_vec(vec![top.into(), controls])
+        .spacing(tokens::XS)
+        .width(Fill)
+        .into()
+}
+
+fn participant_details<'a>(row_view: &ParticipantRow) -> Element<'a, Message> {
     let mut name = Row::new()
-        .push(text(row_view.name.clone()).width(Fill).wrapping(WRAP))
+        .push(
+            text(row_view.name.clone())
+                .width(Fill)
+                .wrapping(kit::BANNER_WRAPPING),
+        )
         .spacing(tokens::XS)
         .align_y(iced::Center);
     if row_view.is_local {
@@ -827,7 +853,7 @@ fn participant(app: &App, row_view: ParticipantRow) -> Element<'_, Message> {
     let mut details = Column::new().push(name).spacing(2).width(Fill);
     if row_view.muted {
         details = details.push(text("Muted").size(tokens::CAPTION).style(muted));
-    } else if speaking {
+    } else if row_view.speaking {
         details = details.push(
             container(
                 row![
@@ -851,85 +877,67 @@ fn participant(app: &App, row_view: ParticipantRow) -> Element<'_, Message> {
             text(cleaning)
                 .size(tokens::CAPTION)
                 .width(Fill)
-                .wrapping(WRAP)
+                .wrapping(kit::BANNER_WRAPPING)
                 .style(muted),
         );
     }
-    let open = row_view.controls.is_some() && app.calls.row_open(&row_view.user_id);
-    let mut top = Row::new()
-        .push(picture)
-        .push(details)
-        .spacing(tokens::S)
-        .align_y(iced::Alignment::Start);
-    if row_view.controls.is_some() {
-        top = top.push(kit::toggle_icon_button(
-            Icon::More,
-            open,
-            Message::CallRowMore(row_view.user_id.clone()),
-        ));
-    }
-    let controls: Element<'_, Message> = match row_view.controls.filter(|_| open) {
-        Some(controls) => {
-            let slide_user = row_view.user_id.clone();
-            // iced's slider takes Ctrl + wheel (the zoom gesture) as a step.
-            let volume = crate::ui::guard::no_wheel(
-                slider(0..=MAX_VOLUME, controls.volume, move |percent| {
-                    call(CallMessage::Volume {
-                        user_id: slide_user.clone(),
-                        percent,
-                    })
-                })
-                .step(5u16)
-                .shift_step(1u16)
-                .default(100u16)
-                .on_release(call(CallMessage::VolumeReleased))
-                .width(Fill),
-            );
-            let cleaning_user = row_view.user_id.clone();
-            column![
-                kit::field(
-                    "Volume",
-                    row![
-                        step_button(Icon::Minus, "Quieter", &row_view.user_id, false),
-                        volume,
-                        step_button(Icon::Plus, "Louder", &row_view.user_id, true),
-                        text(format!("{}\u{a0}%", controls.volume))
-                            .size(tokens::CAPTION)
-                            .wrapping(Wrapping::None)
-                            .width(Length::Fixed(44.0)),
-                    ]
-                    .spacing(tokens::XS)
-                    .align_y(iced::Center),
-                ),
-                kit::field(
-                    "Voice cleaning",
-                    kit::menu(
-                        pick_list(
-                            CleaningChoice::ALL,
-                            Some(controls.cleaning),
-                            move |choice| {
-                                call(CallMessage::Cleaning {
-                                    user_id: cleaning_user.clone(),
-                                    choice,
-                                })
-                            },
-                        )
-                        .text_size(tokens::CAPTION)
-                        .padding([tokens::XS, tokens::S])
-                        .width(Fill)
-                        .style(kit::menu_style),
-                    ),
-                ),
+    details.into()
+}
+
+fn participant_controls<'a>(user_id: &UserId, controls: &UserControls) -> Element<'a, Message> {
+    let slide_user = user_id.clone();
+    // iced's slider takes Ctrl + wheel (the zoom gesture) as a step.
+    let volume = crate::ui::guard::no_wheel(
+        slider(0..=MAX_VOLUME, controls.volume, move |percent| {
+            call(CallMessage::Volume {
+                user_id: slide_user.clone(),
+                percent,
+            })
+        })
+        .step(5u16)
+        .shift_step(1u16)
+        .default(100u16)
+        .on_release(call(CallMessage::VolumeReleased))
+        .width(Fill),
+    );
+    let cleaning_user = user_id.clone();
+    column![
+        kit::field(
+            "Volume",
+            row![
+                step_button(Icon::Minus, "Quieter", user_id, false),
+                volume,
+                step_button(Icon::Plus, "Louder", user_id, true),
+                text(format!("{}\u{a0}%", controls.volume))
+                    .size(tokens::CAPTION)
+                    .wrapping(Wrapping::None)
+                    .width(Length::Fixed(44.0)),
             ]
-            .spacing(tokens::S)
-            .into()
-        }
-        None => space().height(0).into(),
-    };
-    Column::from_vec(vec![top.into(), controls])
-        .spacing(tokens::XS)
-        .width(Fill)
-        .into()
+            .spacing(tokens::XS)
+            .align_y(iced::Center),
+        ),
+        kit::field(
+            "Voice cleaning",
+            kit::menu(
+                pick_list(
+                    CleaningChoice::ALL,
+                    Some(controls.cleaning),
+                    move |choice| {
+                        call(CallMessage::Cleaning {
+                            user_id: cleaning_user.clone(),
+                            choice,
+                        })
+                    },
+                )
+                .text_size(tokens::CAPTION)
+                .padding([tokens::XS, tokens::S])
+                .width(Fill)
+                .style(kit::menu_style),
+            ),
+        ),
+    ]
+    .spacing(tokens::S)
+    .into()
 }
 
 #[cfg(test)]

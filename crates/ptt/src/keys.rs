@@ -119,25 +119,20 @@ pub(crate) use windows::Listener;
 mod windows {
     use std::cell::RefCell;
     use std::sync::Arc;
-    use std::sync::mpsc;
-    use std::thread::JoinHandle;
 
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, VIRTUAL_KEY, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL,
         VK_RMENU, VK_RSHIFT, VK_RWIN,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG,
-        PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-        WH_KEYBOARD_LL, WM_QUIT, WM_TIMER, WM_USER,
+        CallNextHookEx, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, WH_KEYBOARD_LL,
     };
 
     use super::KeyWatch;
     use crate::binding::KeyBinding;
     use crate::held_poll::HeldPoll;
+    use crate::win_hook::{HookError, HookThread};
     use crate::{PttEvent, Shared, Source};
 
     /// Lives on the hook's thread, where the hook procedure runs.
@@ -164,103 +159,51 @@ mod windows {
     }
 
     pub(crate) struct Listener {
-        thread_id: u32,
-        thread: Option<JoinHandle<()>>,
+        _hook: HookThread,
     }
 
     impl Listener {
         /// `Err` (and nothing reported) when the hook is refused.
         pub(crate) fn start(key: KeyBinding, shared: Arc<Shared>) -> Result<Self, String> {
-            let (started, thread_id) = mpsc::channel();
-            let events = shared.clone();
-            let thread = std::thread::Builder::new()
-                .name("ptt-keys".into())
-                .spawn(move || run(key, events, &started))
-                .map_err(|e| e.to_string())?;
-            match thread_id.recv() {
-                Ok(Ok(thread_id)) => {
-                    shared.notify(PttEvent::Ready {
-                        source: Source::Hotkey,
-                        trigger: key.to_string(),
-                    });
-                    Ok(Self {
-                        thread_id,
-                        thread: Some(thread),
-                    })
-                }
-                Ok(Err(reason)) => {
-                    let _ = thread.join();
-                    Err(reason)
-                }
-                Err(_) => {
-                    let _ = thread.join();
-                    Err("the key thread ended".into())
-                }
-            }
-        }
-    }
-
-    impl Drop for Listener {
-        fn drop(&mut self) {
-            // SAFETY: a plain call; the thread has a message queue (`run`
-            // made it before sending its ID).
-            unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
-        }
-    }
-
-    fn run(key: KeyBinding, shared: Arc<Shared>, started: &mpsc::Sender<Result<u32, String>>) {
-        // SAFETY: MSG is plain data; all zeroes is a valid value.
-        let mut msg: MSG = unsafe { std::mem::zeroed() };
-        // SAFETY: plain calls with valid arguments. Peeking makes the
-        // thread's message queue, so `Drop`'s WM_QUIT reaches it. A
-        // low-level hook may name the executable's own module.
-        let hook = unsafe {
-            PeekMessageW(
-                &mut msg,
-                std::ptr::null_mut(),
-                WM_USER,
-                WM_USER,
-                PM_NOREMOVE,
-            );
-            SetWindowsHookExW(
-                WH_KEYBOARD_LL,
-                Some(on_key),
-                GetModuleHandleW(std::ptr::null()),
-                0,
-            )
-        };
-        if hook.is_null() {
-            let _ = started.send(Err(std::io::Error::last_os_error().to_string()));
-            return;
-        }
-        WATCH.with(|watch| {
-            *watch.borrow_mut() = Some(Watch {
+            let watch = Watch {
                 keys: KeyWatch::new(key),
                 poll: None,
                 shared: shared.clone(),
+            };
+            let hook = HookThread::start(
+                "ptt-keys",
+                WH_KEYBOARD_LL,
+                Some(on_key),
+                move || WATCH.set(Some(watch)),
+                check_release,
+                release,
+            )
+            .map_err(|e| match e {
+                HookError::Refused(reason) => reason,
+                HookError::Ended => "the key thread ended".into(),
+            })?;
+            shared.notify(PttEvent::Ready {
+                source: Source::Hotkey,
+                trigger: key.to_string(),
             });
-        });
-        // SAFETY: a plain call.
-        let _ = started.send(Ok(unsafe { GetCurrentThreadId() }));
-        // The hook procedure runs from here, until WM_QUIT (0) or an error (-1).
-        // SAFETY: `msg` is a valid MSG to write into.
-        while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
-            if msg.message == WM_TIMER {
-                WATCH.with(|watch| {
-                    if let Some(w) = watch.borrow_mut().as_mut() {
-                        w.check_release();
-                    }
-                });
-            }
+            Ok(Self { _hook: hook })
         }
-        // SAFETY: the hook this thread set.
-        unsafe { UnhookWindowsHookEx(hook) };
-        let watch = WATCH.with(|watch| watch.borrow_mut().take());
-        if watch.is_some_and(|w| w.keys.pressed()) {
-            shared.report(Source::Hotkey, false);
+    }
+
+    fn check_release() {
+        WATCH.with_borrow_mut(|watch| {
+            if let Some(w) = watch {
+                w.check_release();
+            }
+        });
+    }
+
+    /// Reports the release of a key still held when the hook goes.
+    fn release() {
+        if let Some(watch) = WATCH.take()
+            && watch.keys.pressed()
+        {
+            watch.shared.report(Source::Hotkey, false);
         }
     }
 

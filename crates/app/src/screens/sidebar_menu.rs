@@ -53,12 +53,7 @@ fn top(app: &App) -> Option<Element<'_, Message>> {
 /// The space's name, or the folder's (or "Folder").
 fn title_of(app: &App, items: &[RailItem<'_>], target: &Target) -> String {
     match target {
-        Target::Space(id) => app
-            .spaces
-            .spaces()
-            .iter()
-            .find(|space| space.id == *id)
-            .map_or_else(|| "Space".to_owned(), space_name),
+        Target::Space(id) => space_title(app, id),
         Target::Folder(id) => items
             .iter()
             .find_map(|item| match item {
@@ -75,6 +70,14 @@ fn title_of(app: &App, items: &[RailItem<'_>], target: &Target) -> String {
             String::new()
         }
     }
+}
+
+fn space_title(app: &App, id: &RoomId) -> String {
+    app.spaces
+        .spaces()
+        .iter()
+        .find(|space| space.id == *id)
+        .map_or_else(|| "Space".to_owned(), space_name)
 }
 
 fn card<'a>(
@@ -98,28 +101,23 @@ fn list_card<'a>(
     error: Option<&'static str>,
     window_height: f32,
 ) -> Element<'a, Message> {
-    let title = app
-        .spaces
-        .spaces()
-        .iter()
-        .find(|s| s.id == *space)
-        .map_or_else(|| "Space".to_owned(), space_name);
+    let title = space_title(app, space);
     let mut body: Column<'a, Message> = Column::new().spacing(tokens::S);
     for entry in entries(&Target::List(space.clone()), false) {
         body = body.push(entry_button(entry, true));
     }
-    frame(title, body, error, window_height)
+    frame(title, body.push(error_line(error)), window_height)
 }
 
-fn frame<'a>(
+/// A card of the sidebar with a Close button at the end.
+pub(crate) fn frame<'a>(
     title: String,
     body: Column<'a, Message>,
-    error: Option<&'static str>,
     window_height: f32,
 ) -> Element<'a, Message> {
     dialog(
         dialog_header(title, msg(SidebarMenuMessage::Close)),
-        body.push(error_line(error)).into(),
+        body.into(),
         Some(dialog_footer(vec![
             secondary_button("Close", Some(msg(SidebarMenuMessage::Close))).into(),
         ])),
@@ -164,7 +162,7 @@ fn section_card<'a>(
         };
         body = body.push(entry_button(entry, enabled));
     }
-    frame(title, body, error, window_height)
+    frame(title, body.push(error_line(error)), window_height)
 }
 
 /// The card of a room row of a space's sectioned list.
@@ -177,7 +175,7 @@ fn room_card<'a>(
 ) -> Element<'a, Message> {
     let lines = app.section_lines().unwrap_or_default();
     let spot = spot_of(&lines, room);
-    let summary = app.rooms.iter().find(|r| r.id == *room);
+    let summary = app.room(room);
     let title = summary.map_or_else(|| "Room".to_owned(), |r| row_name(&r.name));
     let mut body: Column<'a, Message> = Column::new().spacing(tokens::S);
     let mut current = None;
@@ -213,7 +211,7 @@ fn room_card<'a>(
             .width(Fill),
         ),
     ));
-    frame(title, body, error, window_height)
+    frame(title, body.push(error_line(error)), window_height)
 }
 
 /// Shared by both room cards. The tags are kept on the homeserver, so they are
@@ -237,10 +235,10 @@ fn flat_room_card<'a>(
     error: Option<&'static str>,
     window_height: f32,
 ) -> Element<'a, Message> {
-    let summary = app.rooms.iter().find(|r| r.id == *room);
+    let summary = app.room(room);
     let title = summary.map_or_else(|| "Room".to_owned(), |r| row_name(&r.name));
     let body = tag_buttons(Column::new().spacing(tokens::S), summary);
-    frame(title, body, error, window_height)
+    frame(title, body.push(error_line(error)), window_height)
 }
 
 fn rail_card<'a>(
@@ -259,21 +257,12 @@ fn rail_card<'a>(
     let in_folder = place.is_some_and(|p| p.in_folder);
     let mut body: Column<'a, Message> = Column::new().spacing(tokens::S);
     for entry in entries(target, in_folder) {
-        body = body.push(
-            secondary_button(
-                entry.label(),
-                can(entry).then(|| msg(SidebarMenuMessage::Entry(entry))),
-            )
-            .width(Fill),
-        );
+        body = body.push(entry_button(entry, can(entry)));
     }
     if let Target::Space(id) = target {
         let has_subs = !app.spaces.sub_spaces(id).is_empty();
         if let Some(entry) = tree_entry(has_subs, app.rail_expanded.contains(id)) {
-            body = body.push(
-                secondary_button(entry.label(), Some(msg(SidebarMenuMessage::Entry(entry))))
-                    .width(Fill),
-            );
+            body = body.push(entry_button(entry, true));
         }
         let choices = folder_choices(&items, id);
         body = body.push(field(
@@ -288,17 +277,9 @@ fn rail_card<'a>(
             ),
         ));
     }
-    body = body.push(error_line(error));
-    dialog(
-        dialog_header(
-            title_of(app, &items, target),
-            msg(SidebarMenuMessage::Close),
-        ),
-        body.into(),
-        Some(dialog_footer(vec![
-            secondary_button("Close", Some(msg(SidebarMenuMessage::Close))).into(),
-        ])),
-        CARD_WIDTH,
+    frame(
+        title_of(app, &items, target),
+        body.push(error_line(error)),
         window_height,
     )
 }

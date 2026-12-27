@@ -49,14 +49,6 @@ impl Severity {
     }
 }
 
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    Color::from_rgb(
-        a.r + (b.r - a.r) * t,
-        a.g + (b.g - a.g) * t,
-        a.b + (b.b - a.b) * t,
-    )
-}
-
 /// At least 4.5:1 for any opaque colour.
 fn on_color(background: Color) -> Color {
     if theme::contrast(Color::BLACK, background) >= theme::contrast(Color::WHITE, background) {
@@ -83,8 +75,8 @@ fn filled(background: Color, text_color: Color, border: Border) -> button::Style
 fn solid(base: Color, status: Status, disabled: (Color, Color)) -> button::Style {
     let background = match status {
         Status::Active => base,
-        Status::Hovered => mix(base, on_color(base), 0.12),
-        Status::Pressed => mix(base, on_color(base), 0.22),
+        Status::Hovered => theme::mix(base, on_color(base), 0.12),
+        Status::Pressed => theme::mix(base, on_color(base), 0.22),
         Status::Disabled => return filled(disabled.0, disabled.1, shape()),
     };
     filled(background, on_color(background), shape())
@@ -110,7 +102,11 @@ pub fn secondary_style(theme: &Theme, status: Status) -> button::Style {
     match status {
         Status::Active => filled(sem.surface_raised, text_color, outline),
         Status::Hovered => filled(sem.selection, text_color, outline),
-        Status::Pressed => filled(mix(sem.selection, text_color, 0.08), text_color, outline),
+        Status::Pressed => filled(
+            theme::mix(sem.selection, text_color, 0.08),
+            text_color,
+            outline,
+        ),
         Status::Disabled => filled(sem.surface, sem.muted, outline),
     }
 }
@@ -172,8 +168,16 @@ pub fn active_icon_style(theme: &Theme, status: Status) -> button::Style {
     };
     match status {
         Status::Active => filled(sem.selection, text_color, outline),
-        Status::Hovered => filled(mix(sem.selection, text_color, 0.06), text_color, outline),
-        Status::Pressed => filled(mix(sem.selection, text_color, 0.12), text_color, outline),
+        Status::Hovered => filled(
+            theme::mix(sem.selection, text_color, 0.06),
+            text_color,
+            outline,
+        ),
+        Status::Pressed => filled(
+            theme::mix(sem.selection, text_color, 0.12),
+            text_color,
+            outline,
+        ),
         Status::Disabled => filled(sem.surface, sem.muted, outline),
     }
 }
@@ -189,8 +193,8 @@ pub fn filter_chip_style(active: bool) -> impl Fn(&Theme, Status) -> button::Sty
             (sem.surface_raised, sem.border)
         };
         let background = match status {
-            Status::Hovered => mix(fill, text_color, 0.08),
-            Status::Pressed => mix(fill, text_color, 0.16),
+            Status::Hovered => theme::mix(fill, text_color, 0.08),
+            Status::Pressed => theme::mix(fill, text_color, 0.16),
             Status::Active | Status::Disabled => fill,
         };
         filled(
@@ -398,6 +402,23 @@ pub fn menu<'a, M: 'a>(list: impl Into<Element<'a, M>>) -> Element<'a, M> {
     crate::ui::guard::no_wheel(list)
 }
 
+/// A drop-down as wide as its place.
+pub fn dropdown<'a, T, M>(
+    options: impl std::borrow::Borrow<[T]> + 'a,
+    selected: Option<T>,
+    on_pick: impl Fn(T) -> M + 'a,
+) -> Element<'a, M>
+where
+    T: ToString + PartialEq + Clone + 'a,
+    M: Clone + 'a,
+{
+    crate::ui::guard::no_wheel(
+        pick_list(options, selected, on_pick)
+            .style(menu_style)
+            .width(Fill),
+    )
+}
+
 pub fn menu_style(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     let sem = theme::semantic(theme);
     let text_color = theme.palette().text;
@@ -451,7 +472,7 @@ pub fn checkbox_style(theme: &Theme, status: checkbox::Status) -> checkbox::Styl
         let fill = if disabled {
             sem.badge
         } else if hovered {
-            mix(sem.highlight, away, 0.2)
+            theme::mix(sem.highlight, away, 0.2)
         } else {
             sem.highlight
         };
@@ -470,7 +491,7 @@ pub fn checkbox_style(theme: &Theme, status: checkbox::Status) -> checkbox::Styl
     } else {
         checkbox::Style {
             background: Background::Color(if disabled {
-                mix(sem.surface_raised, sem.border, 0.35)
+                theme::mix(sem.surface_raised, sem.border, theme::DISABLED_BOX_MIX)
             } else if hovered {
                 sem.message_hover
             } else {
@@ -531,7 +552,7 @@ pub fn card_style(theme: &Theme) -> container::Style {
     }
 }
 
-fn panel_style(theme: &Theme) -> container::Style {
+pub fn panel_style(theme: &Theme) -> container::Style {
     let sem = theme::semantic(theme);
     container::Style {
         background: Some(Background::Color(sem.surface)),
@@ -643,8 +664,8 @@ pub fn chip_style(own: bool) -> impl Fn(&Theme, Status) -> button::Style {
             (sem.surface_raised, sem.border)
         };
         let background = match status {
-            Status::Hovered => mix(fill, text_color, 0.08),
-            Status::Pressed => mix(fill, text_color, 0.16),
+            Status::Hovered => theme::mix(fill, text_color, 0.08),
+            Status::Pressed => theme::mix(fill, text_color, 0.16),
             Status::Active | Status::Disabled => fill,
         };
         filled(
@@ -686,18 +707,34 @@ pub fn card<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
         .into()
 }
 
+const MODAL_PADDING: f32 = 20.0;
+
 /// In the middle of a dimmed window; it takes every click.
 pub fn modal<'a, M: 'a>(content: impl Into<Element<'a, M>>, width: f32) -> Element<'a, M> {
     opaque(
         container(
             container(content)
-                .padding(20)
+                .padding(MODAL_PADDING)
                 .max_width(width)
                 .style(card_style),
         )
         .center(Fill)
         .style(backdrop_style),
     )
+}
+
+/// A [`modal`] that takes the height the window has, up to 620 pixels with its
+/// padding, so it does not jump between pages of different lengths.
+pub fn tall_modal<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    width: f32,
+    window_height: f32,
+) -> Element<'a, M> {
+    const HEIGHT: f32 = 620.0;
+    const MIN_HEIGHT: f32 = 240.0;
+    let height = (window_height - 2.0 * MODAL_PADDING - 2.0 * tokens::L)
+        .clamp(MIN_HEIGHT, HEIGHT - 2.0 * MODAL_PADDING);
+    modal(container(content).height(height), width)
 }
 
 /// What a dialog's header, footer, spacing and padding take from the window's
@@ -710,6 +747,35 @@ const DIALOG_MIN_BODY: f32 = 120.0;
 /// never drawn past its box.
 pub fn words<'a>(label: impl IntoFragment<'a>) -> text::Text<'a> {
     text(label).wrapping(BANNER_WRAPPING)
+}
+
+pub fn page_heading<'a, M: 'a>(label: impl IntoFragment<'a>) -> Element<'a, M> {
+    words(label).size(tokens::TITLE).into()
+}
+
+/// A muted sentence at body size.
+pub fn note<'a, M: 'a>(label: impl IntoFragment<'a>) -> Element<'a, M> {
+    words(label).size(tokens::BODY).style(muted).into()
+}
+
+/// A muted sentence in small print.
+pub fn caption<'a, M: 'a>(label: impl IntoFragment<'a>) -> Element<'a, M> {
+    words(label).size(tokens::CAPTION).style(muted).into()
+}
+
+/// A setting: its name in a column of `label_width`, then its control.
+pub fn setting_row<'a, M: 'a>(
+    label_width: f32,
+    label: impl IntoFragment<'a>,
+    control: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    row![
+        words(label).width(label_width),
+        container(control).width(Fill)
+    ]
+    .spacing(tokens::S)
+    .align_y(iced::Center)
+    .into()
 }
 
 /// The title wraps rather than runs under the button.
@@ -734,6 +800,23 @@ pub fn dialog_footer<'a, M: 'a>(actions: Vec<Element<'a, M>>) -> Element<'a, M> 
         .spacing(tokens::M)
         .align_y(iced::Center)
         .into()
+}
+
+/// The way back at the left, the main action at the right, so a second click on
+/// what opened a question cannot answer it. A slot with nothing is an empty
+/// space, so the other keeps its place.
+pub fn split_footer<'a, M: 'a>(
+    left: Option<Element<'a, M>>,
+    right: Option<Element<'a, M>>,
+) -> Element<'a, M> {
+    row![
+        left.unwrap_or_else(|| space().into()),
+        space().width(Fill),
+        right.unwrap_or_else(|| space().into()),
+    ]
+    .spacing(tokens::M)
+    .align_y(iced::Center)
+    .into()
 }
 
 /// The `body` scrolls when the window is too short, with a scrollbar beside it
@@ -1053,35 +1136,83 @@ pub fn avatar_sized<'a, M: 'a>(
     avatars: &Avatars,
     size: f32,
 ) -> Element<'a, M> {
-    let ready = avatar
-        .and_then(|id| avatars.state(id))
-        .and_then(|state| match state {
-            AvatarState::Ready(handle) => Some(handle),
-            AvatarState::Unavailable => None,
-        });
-    if let Some(handle) = ready {
-        return image(handle.clone())
-            .width(size)
-            .height(size)
-            .border_radius(size / 2.0)
-            .into();
+    let look = AvatarLook {
+        size,
+        radius: size / 2.0,
+        font: 14.0 * size / PERSON_SLOT,
+        alpha: 1.0,
+    };
+    let id = RoomId::from(user.as_str());
+    ready_avatar(avatar, avatars, look).unwrap_or_else(|| initials_avatar(name, &id, look))
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AvatarLook {
+    pub size: f32,
+    pub radius: f32,
+    /// The size of the initials.
+    pub font: f32,
+    /// The opacity.
+    pub alpha: f32,
+}
+
+/// The decoded image, once it arrived.
+pub(crate) fn ready_avatar<'a, M: 'a>(
+    avatar: Option<&AvatarId>,
+    avatars: &Avatars,
+    look: AvatarLook,
+) -> Option<Element<'a, M>> {
+    match avatars.state(avatar?)? {
+        AvatarState::Ready(handle) => Some(
+            image(handle.clone())
+                .width(look.size)
+                .height(look.size)
+                .border_radius(look.radius)
+                .opacity(look.alpha)
+                .into(),
+        ),
+        AvatarState::Unavailable => None,
     }
+}
+
+/// The initials of `name`, which must be sanitised already, on the colour of
+/// `id`.
+pub(crate) fn initials_avatar<'a, M: 'a>(
+    name: &str,
+    id: &RoomId,
+    look: AvatarLook,
+) -> Element<'a, M> {
     let label = initials(name);
-    let fill = (label != NEUTRAL_INITIALS).then(|| placeholder_color(&RoomId::from(user.as_str())));
-    container(
-        text(label)
-            .size(14.0 * size / PERSON_SLOT)
-            .color(Color::WHITE),
-    )
+    let fill = (label != NEUTRAL_INITIALS).then(|| placeholder_color(id));
+    initials_box(label, fill, look)
+}
+
+/// `label` on `fill`, or on the muted colour without one.
+pub(crate) fn initials_box<'a, M: 'a>(
+    label: String,
+    fill: Option<Color>,
+    look: AvatarLook,
+) -> Element<'a, M> {
+    let AvatarLook {
+        size,
+        radius,
+        font,
+        alpha,
+    } = look;
+    container(text(label).size(font).color(Color {
+        a: alpha,
+        ..Color::WHITE
+    }))
     .width(size)
     .height(size)
     .center_x(size)
     .center_y(size)
     .style(move |t| container::Style {
-        background: Some(Background::Color(
-            fill.unwrap_or_else(|| theme::semantic(t).muted),
-        )),
-        border: border::rounded(size / 2.0),
+        background: Some(Background::Color(Color {
+            a: alpha,
+            ..fill.unwrap_or_else(|| theme::semantic(t).muted)
+        })),
+        border: border::rounded(radius),
         ..container::Style::default()
     })
     .into()
@@ -1809,7 +1940,7 @@ mod tests {
                     assert!(style.border.width >= 1.0, "{name}: an outline");
                     // One step worse: the same text, pulled most of the way to its
                     // background, must fail the same check (the check bites).
-                    let worse = mix(style.text_color, back, 0.85);
+                    let worse = theme::mix(style.text_color, back, 0.85);
                     assert!(
                         contrast(worse, back) < 4.5,
                         "{name} {status:?} active={active}: the check would not catch a fainter text"
