@@ -200,6 +200,7 @@ impl AudioSession {
         let remote_cleaning = CleaningBackend::default();
         let closing = Arc::new(AtomicBool::new(false));
         let task = tokio::spawn(report(
+            mode,
             io,
             drain,
             control.clone(),
@@ -403,6 +404,7 @@ impl Drop for AudioSession {
 /// Reports levels, stats and device problems, drains the unused outgoing stream
 /// (mic test), and closes the devices at the end.
 async fn report(
+    mode: Mode,
     io: AudioIo,
     mut drain: Option<Outgoing>,
     control: Voice,
@@ -446,7 +448,12 @@ async fn report(
                     );
                     continue;
                 }
-                IoEvent::Stopped(e) => audio_error(e),
+                IoEvent::Stopped(e) => {
+                    if mode != Mode::Call {
+                        let _ = events.send(CoreEvent::MicTest(None)).await;
+                    }
+                    audio_error(e)
+                }
             };
             if events.send(CoreEvent::Error(error)).await.is_err() {
                 break;

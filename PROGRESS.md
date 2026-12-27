@@ -4953,3 +4953,4 @@ A review of all source code (not tests, scripts or configuration): bugs, comment
 - [x] 4. **Bug:** each visited room kept its timeline and two tasks until logout. They are stopped on leaving the room. No test covers this. (review.4)
 - [x] 5. **Bug:** a call without a usable microphone was silent, nobody could be heard. It now plays, and opens a microphone once one works. Unit tests; real devices need a human. (review.5)
 - [x] 6. **Bug:** a crash message with a word starting with a non-ASCII letter panicked inside the panic hook and lost the report. Unit test. (review.6)
+- [x] 7. **Bug:** a note such as a missing saved microphone showed the mic test as stopped while the microphone stayed open. The core now reports the state (`CoreEvent::MicTest`). Unit tests in both crates. (review.7)

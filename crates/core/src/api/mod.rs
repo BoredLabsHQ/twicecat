@@ -1007,6 +1007,10 @@ pub enum CoreEvent {
     InputLevel(InputLevel),
     /// About 1 Hz while the microphone is open.
     AudioStats(AudioStats),
+    /// `Some(loopback)` while the mic test holds the microphone open. Sent after
+    /// each [`Command::StartMicTest`] and [`Command::StopMicTest`], and when a
+    /// running test ends by itself.
+    MicTest(Option<bool>),
     /// Answers [`Command::ProbeGpuEnhancement`]; also sent when where
     /// DeepFilterNet3 runs changes.
     GpuEnhancement(GpuEnhancement),

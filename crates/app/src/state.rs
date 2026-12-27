@@ -1824,7 +1824,6 @@ impl App {
                     && matches!(self.screen, Screen::Main | Screen::Loading) =>
             {
                 self.calls.on_error(&error);
-                self.audio_card_error(&error);
             }
             CoreEvent::Error(error) => task = self.on_core_error(&error),
             CoreEvent::Avatar { id, image } => self.avatars.answer(&id, image),
@@ -2011,6 +2010,7 @@ impl App {
                 task = self.thread_event(event);
             }
             CoreEvent::OwnProfile(view) => self.on_own_profile(&view),
+            CoreEvent::MicTest(state) => self.audio_ui.mic_test = state,
             event @ (CoreEvent::CallState(_)
             | CoreEvent::CallParticipants { .. }
             | CoreEvent::ActiveCall { .. }

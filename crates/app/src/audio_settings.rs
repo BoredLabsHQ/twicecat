@@ -1507,13 +1507,6 @@ impl App {
         self.send(Command::StartMicTest { loopback })
     }
 
-    /// A mic test the core could not start (no device, a busy one) is not running.
-    pub(crate) fn audio_card_error(&mut self, error: &twicecat_core::api::CoreError) {
-        if matches!(error, twicecat_core::api::CoreError::Audio(_)) {
-            self.audio_ui.mic_test = None;
-        }
-    }
-
     pub(crate) fn audio_card_saw(&mut self, event: &twicecat_core::api::CoreEvent) {
         use twicecat_core::api::{CallState, CoreEvent};
         match event {
@@ -2051,6 +2044,21 @@ mod tests {
         }
     }
 
+    /// A note, such as a missing saved microphone, does not end the test; showing
+    /// it as stopped would hide an open microphone.
+    #[test]
+    fn a_note_leaves_the_mic_test_running_and_stoppable() {
+        let (mut app, mut rx) = card();
+        let _ = app.update(audio(AudioMessage::MicTest));
+        drain(&mut rx);
+        let note = twicecat_core::api::CoreError::Audio("using the default".into());
+        let _ = app.update(core(CoreEvent::Error(note)));
+        let _ = app.update(core(CoreEvent::MicTest(Some(false))));
+        assert_eq!(app.audio_ui.mic_test, Some(false));
+        let _ = app.update(audio(AudioMessage::MicTest));
+        assert!(matches!(drain(&mut rx).as_slice(), [Command::StopMicTest]));
+    }
+
     #[test]
     fn a_refused_mic_test_is_not_shown_as_running() {
         let (mut app, mut rx) = card();
@@ -2059,6 +2067,7 @@ mod tests {
         let _ = app.update(core(CoreEvent::Error(
             twicecat_core::api::CoreError::Audio("no input device".into()),
         )));
+        let _ = app.update(core(CoreEvent::MicTest(None)));
         assert!(app.audio_ui.mic_test.is_none());
         assert_eq!(app.calls.notice.as_deref(), Some("Audio: no input device"));
         let _ = app.view();
