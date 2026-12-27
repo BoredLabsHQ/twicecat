@@ -6,6 +6,10 @@ use zeroize::Zeroizing;
 
 use super::{DeviceId, UserId};
 
+/// The text of the error when the account has a backup this device is not
+/// connected to: the recovery key is needed.
+pub const BACKUP_EXISTS: &str = "a key backup already exists; enter your recovery key";
+
 /// A recovery key (or recovery passphrase) as typed or shown to the user.
 ///
 /// `Debug` never prints it, each clone is zeroized separately on drop, and

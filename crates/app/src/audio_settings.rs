@@ -15,6 +15,7 @@ use twicecat_core::api::{
 };
 use twicecat_ptt::{GamepadButton, KeyBinding, MouseButton};
 
+use crate::choice::{self, Choice};
 use crate::state::{App, Message};
 use crate::text_safety::{MAX_NAME_CHARS, name_or_placeholder};
 use crate::ui::kit::Severity;
@@ -424,57 +425,24 @@ pub fn capture_message(event: &iced::Event) -> Option<Message> {
     })))
 }
 
-#[derive(Clone, Debug)]
-pub struct DeviceChoice {
-    pub id: Option<AudioDeviceId>,
-    pub label: String,
-}
+pub type DeviceChoice = Choice<Option<AudioDeviceId>>;
 
-impl PartialEq for DeviceChoice {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-
-impl fmt::Display for DeviceChoice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.label)
-    }
-}
-
-/// The entries and the chosen one. A saved device that is not connected now stays in the menu.
 pub fn device_menu(
     devices: &[AudioDevice],
     chosen: Option<&AudioDeviceId>,
     names: &HashMap<AudioDeviceId, String>,
 ) -> (Vec<DeviceChoice>, DeviceChoice) {
-    let mut menu = vec![DeviceChoice {
-        id: None,
-        label: "System default".to_owned(),
-    }];
-    menu.extend(devices.iter().map(|d| DeviceChoice {
+    let entries = devices.iter().map(|d| Choice {
         id: Some(d.id.clone()),
         label: name_or_placeholder(&d.name, MAX_NAME_CHARS),
-    }));
-    let selected = match chosen {
-        None => menu[0].clone(),
-        Some(id) => match menu.iter().find(|c| c.id.as_ref() == Some(id)) {
-            Some(found) => found.clone(),
-            None => {
-                let name = names.get(id).map_or("Saved device", String::as_str);
-                let missing = DeviceChoice {
-                    id: Some(id.clone()),
-                    label: format!(
-                        "{} (not connected)",
-                        name_or_placeholder(name, MAX_NAME_CHARS)
-                    ),
-                };
-                menu.push(missing.clone());
-                missing
-            }
-        },
-    };
-    (menu, selected)
+    });
+    choice::device_menu(entries, chosen, |id| {
+        let name = names.get(id).map_or("Saved device", String::as_str);
+        format!(
+            "{} (not connected)",
+            name_or_placeholder(name, MAX_NAME_CHARS)
+        )
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

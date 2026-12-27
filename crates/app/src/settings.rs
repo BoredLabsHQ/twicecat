@@ -14,6 +14,7 @@ use twicecat_core::api::{
 use twicecat_core::paths::DataPaths;
 
 use crate::blocking;
+use crate::locks::unpoisoned;
 use crate::media::SavePath;
 use crate::rooms::{AvatarRefusal, AvatarUpload, read_avatar_file};
 use crate::sessions::SessionsMessage;
@@ -323,10 +324,6 @@ impl DiskSettings {
             writing: Arc::new(Mutex::new(())),
         }
     }
-}
-
-fn unpoisoned<T>(result: std::sync::LockResult<T>) -> T {
-    result.unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl SettingsStore for DiskSettings {

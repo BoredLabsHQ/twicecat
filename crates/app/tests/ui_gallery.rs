@@ -5391,7 +5391,7 @@ mod settings_pages {
 
 mod sessions_screen {
     use iced::advanced::widget::{Id, Operation, operation::Focusable};
-    use twicecat_app::screens::sessions::{CARD_WIDTH, WRONG_PASSWORD, trust_severity};
+    use twicecat_app::screens::sessions::{WRONG_PASSWORD, trust_severity};
     use twicecat_app::sessions::{REAUTH_INPUT_ID, RENAME_INPUT_ID};
     use twicecat_core::api::DeviceTrust;
 
@@ -5431,7 +5431,7 @@ mod sessions_screen {
     fn card_width_of(name: &str) -> f32 {
         match name {
             "sessions-reauth" | "sessions-reauth-failed" | "sessions-logout-warning" => 520.0,
-            _ => CARD_WIDTH,
+            _ => twicecat_app::ui::kit::PAGE_WIDTH,
         }
     }
 

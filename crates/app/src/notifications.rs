@@ -397,10 +397,7 @@ impl Notifier for SystemNotifier {
 
     fn dismiss(&self, ids: &[u32]) {
         #[cfg(all(unix, not(target_os = "macos")))]
-        self.closers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .close(ids);
+        crate::locks::unpoisoned(self.closers.lock()).close(ids);
         #[cfg(windows)]
         if !ids.is_empty() {
             let ids = ids.to_vec();
@@ -452,10 +449,7 @@ fn deliver(
         return;
     }
     // Registered before the app learns the ID, so a close request always finds the waiter.
-    let (generation, close_rx) = closers
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .register(id);
+    let (generation, close_rx) = crate::locks::unpoisoned(closers.lock()).register(id);
     let _ = tx.send(Message::NotificationShown {
         room_id: room_id.clone(),
         id,
@@ -473,10 +467,7 @@ fn deliver(
             handle.close_async().await;
         }
     });
-    closers
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .finish(id, generation);
+    crate::locks::unpoisoned(closers.lock()).finish(id, generation);
     WAITING.fetch_sub(1, Ordering::AcqRel);
 }
 

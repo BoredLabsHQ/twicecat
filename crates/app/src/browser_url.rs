@@ -109,23 +109,13 @@ pub(crate) fn host_of(authority: &str) -> Result<&str, UrlRefused> {
     }
     if !host.starts_with('[')
         && (host.len() > crate::links::MAX_HOST_BYTES
-            || !host
-                .split('.')
-                .all(|label| label.len() <= crate::links::MAX_LABEL_BYTES && is_dns_label(label)))
+            || !host.split('.').all(|label| {
+                label.len() <= crate::links::MAX_LABEL_BYTES && crate::links::is_dns_label(label)
+            }))
     {
         return Err(UrlRefused::Malformed);
     }
     Ok(host)
-}
-
-/// Letters, digits and inner hyphens, not empty.
-fn is_dns_label(label: &str) -> bool {
-    !label.is_empty()
-        && !label.starts_with('-')
-        && !label.ends_with('-')
-        && label
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// Starts a process, which is slow: run it inside a `Task`, never in `update`.

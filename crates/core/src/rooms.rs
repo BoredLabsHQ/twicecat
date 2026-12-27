@@ -30,18 +30,15 @@ use crate::api::input::{
     is_bidi_control, is_valid_alias_local_part, sniff_image,
 };
 use crate::api::{
-    ActionKind, CoreError, CoreEvent, CreateRoomRequest, MembershipView, OwnProfileView,
-    PowerLevelView, Role, RoomDetailsView, RoomId, RoomMemberView, RoomPermissions, RoomTagView,
-    RoomVisibility, UserId,
+    ActionKind, CoreError, CoreEvent, CreateRoomRequest, MAX_MEMBERS, MembershipView,
+    OwnProfileView, PowerLevelView, Role, RoomDetailsView, RoomId, RoomMemberView, RoomPermissions,
+    RoomTagView, RoomVisibility, UserId,
 };
 use crate::avatars::MAX_AVATAR_BYTES;
 use crate::notifications::clean_line;
 use crate::room_list::pick_avatar;
 use crate::spaces::{self, SpaceChildren};
 use crate::upload::parse_mime;
-
-/// The rest is reported as truncated.
-pub(crate) const MAX_MEMBERS: usize = 5000;
 
 /// Trims a room or display name; refuses an empty or too long one, and control
 /// or bidirectional characters.

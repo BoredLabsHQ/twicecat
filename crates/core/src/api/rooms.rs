@@ -8,6 +8,9 @@ use std::fmt;
 
 use super::{AvatarId, EventId, MessageText, RoomId, UserId};
 
+/// Of a member list; the rest is reported as truncated.
+pub const MAX_MEMBERS: usize = 5000;
+
 /// Printed as a length only.
 pub(super) struct Hidden(usize);
 

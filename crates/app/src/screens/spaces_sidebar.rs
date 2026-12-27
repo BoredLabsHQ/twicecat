@@ -990,7 +990,7 @@ mod tests {
         assert!(
             !label
                 .chars()
-                .any(|c| matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')),
+                .any(twicecat_core::api::input::is_bidi_control),
             "{label:?}"
         );
         assert!(label.chars().count() <= budget, "{label:?}");

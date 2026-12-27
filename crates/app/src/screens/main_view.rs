@@ -102,20 +102,6 @@ pub fn peer_id_full(peer: &UserId) -> String {
     elide_middle(peer.as_str(), MAX_PEER_USER_ID_CHARS)
 }
 
-const TOPIC_CHARS: usize = 120;
-
-/// One sanitized line, capped; `None` when there is no topic.
-pub fn topic_line(topic: Option<&str>) -> Option<String> {
-    let topic = topic?.trim();
-    (!topic.is_empty()).then(|| one_line_capped(topic, TOPIC_CHARS))
-}
-
-/// Always `None`: the room list carries no topic, the core reports it to the
-/// room settings only.
-fn room_topic(_app: &App) -> Option<&str> {
-    None
-}
-
 /// Room pane width (logical pixels) under which the panel toggles show only
 /// their icon and a tooltip.
 pub const HEADER_LABELS_BELOW: f32 = 480.0;
@@ -298,32 +284,16 @@ fn header_names<'a>(
     let mut under = Column::new()
         .spacing(2.0)
         .push(header_tags(app.selected_room(), trust));
-    match trust {
-        // If the pane is narrower than the cut ID, the line wraps: no part of
-        // it is lost.
-        Some((peer, _)) => {
-            under = under.push(kit::tip(
-                text(peer_id_line(peer))
-                    .size(tokens::CAPTION)
-                    .wrapping(Wrapping::WordOrGlyph)
-                    .style(kit::muted),
-                peer_id_full(peer),
-            ));
-        }
-        None => {
-            if let Some(topic) = topic_line(room_topic(app)) {
-                under = under.push(
-                    text(topic)
-                        .size(tokens::CAPTION)
-                        .wrapping(if stacked {
-                            Wrapping::WordOrGlyph
-                        } else {
-                            Wrapping::None
-                        })
-                        .style(kit::muted),
-                );
-            }
-        }
+    if let Some((peer, _)) = trust {
+        // Wraps when the pane is narrower than the cut ID: no part of it is
+        // lost.
+        under = under.push(kit::tip(
+            text(peer_id_line(peer))
+                .size(tokens::CAPTION)
+                .wrapping(Wrapping::WordOrGlyph)
+                .style(kit::muted),
+            peer_id_full(peer),
+        ));
     }
     Column::from_vec(vec![
         text(title)
@@ -1438,19 +1408,6 @@ mod tests {
         );
         assert_eq!(sync_severity(&SyncState::Terminated), Severity::Danger);
         assert_eq!(sync_text(&SyncState::Running), "Sync: Running");
-    }
-
-    #[test]
-    fn the_topic_is_one_capped_line_or_nothing() {
-        assert_eq!(topic_line(None), None);
-        assert_eq!(topic_line(Some("  \n ")), None);
-        assert_eq!(
-            topic_line(Some("Plans\nfor lunch")).as_deref(),
-            Some("Plans\u{23CE}for lunch")
-        );
-        let long = topic_line(Some(&"t".repeat(1000))).expect("a line");
-        assert_eq!(long.chars().count(), TOPIC_CHARS);
-        assert!(long.ends_with('\u{2026}'));
     }
 
     #[test]

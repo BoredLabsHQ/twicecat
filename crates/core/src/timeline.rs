@@ -14,6 +14,7 @@ use matrix_sdk_ui::timeline::{
     VirtualTimelineItem, default_event_filter,
 };
 
+use crate::api::input::is_invisible;
 use crate::api::{
     CoreError, EventId, ItemActions, Member, MessageDetails, MessageKind, PlaceholderKind,
     ReactionGroup, ReplyPreview, ReplyState, RoomId, SendFailure, SendStatus, Shield, ShieldCode,
@@ -483,30 +484,10 @@ pub(crate) fn map_thread_summary(summary: &ThreadSummary) -> ThreadSummaryView {
     thread_view(summary.num_replies, latest)
 }
 
-/// Not whitespace, zero-width, a bidi control or a filler character: the app
-/// draws a line of only those as nothing.
-fn is_visible(c: char) -> bool {
-    !(c.is_whitespace()
-        || matches!(
-            c,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{180E}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{206F}'
-                | '\u{3164}'
-                | '\u{FEFF}'
-                | '\u{FFA0}'
-        ))
-}
-
 /// The first non-blank line of `body`, cut to [`REPLY_BODY_CHARS`].
 pub(crate) fn reply_body(body: &str) -> String {
     body.lines()
-        .find(|line| line.chars().any(is_visible))
+        .find(|line| line.chars().any(|c| !c.is_whitespace() && !is_invisible(c)))
         .unwrap_or("")
         .chars()
         .take(REPLY_BODY_CHARS)

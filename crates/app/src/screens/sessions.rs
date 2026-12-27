@@ -25,7 +25,6 @@ use crate::ui::kit::{
 };
 use crate::ui::tokens;
 
-pub const CARD_WIDTH: f32 = 760.0;
 const PROMPT_WIDTH: f32 = 520.0;
 pub const REAUTH_TEXT: &str =
     "Your homeserver needs your account password to sign out these sessions.";
@@ -119,7 +118,7 @@ fn page(app: &App, window_height: f32) -> Element<'_, Message> {
         footer = footer.push(sign_out_all(model));
     }
     let content = column![header, bars, list, footer].spacing(tokens::M);
-    kit::tall_modal(content, CARD_WIDTH, window_height)
+    kit::tall_modal(content, kit::PAGE_WIDTH, window_height)
 }
 
 /// The button is off while the core is busy with a security action.

@@ -17,20 +17,6 @@ pub enum Zone {
     After,
 }
 
-impl Zone {
-    /// The third of the slot that `y` falls in; outside the slot, the nearest
-    /// one.
-    pub fn of(y: f32, height: f32) -> Self {
-        if height <= 0.0 || y < height / 3.0 {
-            Self::Before
-        } else if y < 2.0 * height / 3.0 {
-            Self::Into
-        } else {
-            Self::After
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target<I> {
     pub item: I,
@@ -548,21 +534,6 @@ mod tests {
         d.press("a", true);
         let _ = d.moved(at(0.0, 0.0));
         assert_eq!(d.moved(at(3.0, 3.0)), Outcome::Started);
-    }
-
-    #[test]
-    fn the_thirds_give_before_into_and_after() {
-        assert_eq!(Zone::of(0.0, 48.0), Zone::Before);
-        assert_eq!(Zone::of(15.9, 48.0), Zone::Before);
-        assert_eq!(Zone::of(16.0, 48.0), Zone::Into);
-        assert_eq!(Zone::of(31.9, 48.0), Zone::Into);
-        assert_eq!(Zone::of(32.0, 48.0), Zone::After);
-        assert_eq!(Zone::of(48.0, 48.0), Zone::After);
-        // Outside the slot the nearest zone is used.
-        assert_eq!(Zone::of(-5.0, 48.0), Zone::Before);
-        assert_eq!(Zone::of(80.0, 48.0), Zone::After);
-        // A slot with no height is never "into".
-        assert_ne!(Zone::of(0.0, 0.0), Zone::Into);
     }
 
     #[test]

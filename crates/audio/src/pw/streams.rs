@@ -23,7 +23,7 @@ use crate::AudioError;
 use crate::devices::{DeviceInfo, DeviceList};
 use crate::frame::SAMPLE_RATE;
 use crate::io::{IoConfig, IoEvent, IoInfo, StreamInfo};
-use crate::pipeline::{CaptureSide, IoCounters, PlaybackSide, capture_ring_len, playback_ring_len};
+use crate::pipeline::{CaptureSide, IoCounters, PlaybackSide, ring_len};
 
 const SAMPLE_BYTES: usize = std::mem::size_of::<f32>();
 
@@ -113,7 +113,7 @@ pub(crate) fn open(
             events,
         );
         info.input = Some(stream_info(target.as_deref(), &devices.inputs));
-        let (producer, consumer) = rtrb::RingBuffer::new(capture_ring_len(SAMPLE_RATE));
+        let (producer, consumer) = rtrb::RingBuffer::new(ring_len(SAMPLE_RATE));
         capture = Some(CaptureSide::new(consumer, SAMPLE_RATE)?);
         capture_ring = Some(producer);
         plans.push(Plan {
@@ -129,7 +129,7 @@ pub(crate) fn open(
             events,
         );
         info.output = Some(stream_info(target.as_deref(), &devices.outputs));
-        let (producer, consumer) = rtrb::RingBuffer::new(playback_ring_len(SAMPLE_RATE));
+        let (producer, consumer) = rtrb::RingBuffer::new(ring_len(SAMPLE_RATE));
         playback = Some(PlaybackSide::new(producer, SAMPLE_RATE)?);
         playback_ring = Some(consumer);
         plans.push(Plan {
@@ -139,7 +139,7 @@ pub(crate) fn open(
         if config.echo_reference {
             // The device the call plays on.
             info.echo_reference = Some(stream_info(target.as_deref(), &devices.outputs));
-            let (producer, consumer) = rtrb::RingBuffer::new(capture_ring_len(SAMPLE_RATE));
+            let (producer, consumer) = rtrb::RingBuffer::new(ring_len(SAMPLE_RATE));
             reference = Some(CaptureSide::new(consumer, SAMPLE_RATE)?);
             reference_ring = Some(producer);
             plans.push(Plan {

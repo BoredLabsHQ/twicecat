@@ -4,16 +4,16 @@
 
 use iced::widget::{Column, column, pick_list, responsive, space, stack, text_input};
 use iced::{Element, Fill};
-use twicecat_core::api::{RoomId, RoomSummary, SectionKey};
+use twicecat_core::api::{RoomId, RoomSummary, SectionKey, SidebarLabel};
 
 use crate::room_list::row_name;
 use crate::screens::room_dialogs::error_line;
 use crate::screens::spaces_sidebar::space_name;
 use crate::sections::{Line, drawn_sections, spot_of};
 use crate::sidebar_menu::{
-    Entry, FolderChoice, NAME_ID, NameDialog, Purpose, SectionChoice, SidebarMenu,
-    SidebarMenuMessage, Target, entries, folder_choices, place_of, room_entries, section_choices,
-    section_entries, tag_entries, tree_entry,
+    Entry, NAME_ID, NameDialog, Pick, PickChoice, Purpose, SidebarMenu, SidebarMenuMessage, Target,
+    entries, folder_choices, place_of, room_entries, section_choices, section_entries, tag_entries,
+    tree_entry,
 };
 use crate::spaces::RailItem;
 use crate::state::{App, Message};
@@ -200,15 +200,10 @@ fn room_card<'a>(
         .map_or(&[][..], |record| record.custom.as_slice());
     body = body.push(field(
         "Move to section",
-        kit::menu(
-            pick_list(
-                section_choices(custom, current),
-                None::<SectionChoice>,
-                |choice: SectionChoice| msg(SidebarMenuMessage::Section(choice.pick)),
-            )
-            .placeholder("Choose a section\u{2026}")
-            .style(kit::menu_style)
-            .width(Fill),
+        pick_menu(
+            section_choices(custom, current),
+            "Choose a section\u{2026}",
+            SidebarMenuMessage::Section,
         ),
     ));
     frame(title, body.push(error_line(error)), window_height)
@@ -267,13 +262,10 @@ fn rail_card<'a>(
         let choices = folder_choices(&items, id);
         body = body.push(field(
             "Move to folder",
-            kit::menu(
-                pick_list(choices, None::<FolderChoice>, |choice: FolderChoice| {
-                    msg(SidebarMenuMessage::Folder(choice.pick))
-                })
-                .placeholder("Choose a folder\u{2026}")
-                .style(kit::menu_style)
-                .width(Fill),
+            pick_menu(
+                choices,
+                "Choose a folder\u{2026}",
+                SidebarMenuMessage::Folder,
             ),
         ));
     }
@@ -284,24 +276,41 @@ fn rail_card<'a>(
     )
 }
 
+/// Nothing is chosen at first: a choice moves the item and closes the card.
+fn pick_menu<'a>(
+    choices: Vec<PickChoice>,
+    placeholder: &'static str,
+    on_pick: fn(Pick) -> SidebarMenuMessage,
+) -> Element<'a, Message> {
+    kit::menu(
+        pick_list(choices, None::<PickChoice>, move |choice| {
+            msg(on_pick(choice.id))
+        })
+        .placeholder(placeholder)
+        .style(kit::menu_style)
+        .width(Fill),
+    )
+}
+
 fn name_dialog(dialog_state: &NameDialog, window_height: f32) -> Element<'_, Message> {
+    let limit = format!("Up to {} characters.", SidebarLabel::MAX_CHARS);
     let (title, note, submit) = match dialog_state.purpose {
         Purpose::NewFolder(_) => (
             "New folder",
-            "Name the folder, or leave the name blank. Up to 32 characters.",
+            format!("Name the folder, or leave the name blank. {limit}"),
             "Create",
         ),
         Purpose::RenameFolder(_) => (
             "Rename folder",
-            "Up to 32 characters. Leave it blank to remove the name.",
+            format!("{limit} Leave it blank to remove the name."),
             "Save",
         ),
         Purpose::NewSection { .. } => (
             "New section",
-            "Name the section. Up to 32 characters.",
+            format!("Name the section. {limit}"),
             "Create",
         ),
-        Purpose::RenameSection { .. } => ("Rename section", "Up to 32 characters.", "Save"),
+        Purpose::RenameSection { .. } => ("Rename section", limit, "Save"),
     };
     let placeholder = if dialog_state.purpose.is_section() {
         "Section name"

@@ -39,10 +39,6 @@ pub struct Source {
     pub fps: u32,
 }
 
-/// Largest first.
-const HEIGHTS: [u32; 7] = [2160, 1440, 1080, 720, 540, 360, 180];
-/// Highest first.
-const RATES: [u32; 3] = [60, 30, 15];
 /// livekit-server forwards no more.
 pub const MAX_LAYERS: usize = 3;
 
@@ -105,65 +101,6 @@ fn sized(source: Source, height: u32) -> (u32, u32) {
     (width.max(2), height.max(2))
 }
 
-/// The (height, fps) pairs to try, in the order `content` gives up quality: a
-/// screen walks down the framerates at each height, a camera down the heights at
-/// each framerate. The source's own height comes first.
-fn candidates(content: Content, source: Source) -> Vec<(u32, u32)> {
-    let mut heights: Vec<u32> = HEIGHTS
-        .iter()
-        .copied()
-        .filter(|h| *h < source.height)
-        .collect();
-    heights.insert(0, source.height);
-    let rates: Vec<u32> = RATES
-        .iter()
-        .copied()
-        .filter(|f| *f <= source.fps)
-        .chain((source.fps < 15).then_some(source.fps))
-        .collect();
-    let mut out = Vec::new();
-    match content {
-        Content::Screen => {
-            for h in &heights {
-                for f in &rates {
-                    out.push((*h, *f));
-                }
-            }
-        }
-        Content::Camera => {
-            for f in &rates {
-                for h in &heights {
-                    out.push((*h, *f));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// The first candidate in `content`'s degradation order whose bitrate fits, or the
-/// smallest one when none does.
-pub fn best_layer(content: Content, codec: Codec, source: Source, target_bps: u32) -> Layer {
-    let all = candidates(content, source);
-    let pick = all
-        .iter()
-        .copied()
-        .find(|(h, f)| bitrate_bps(content, codec, *h, *f) <= target_bps)
-        .unwrap_or_else(|| {
-            all.iter()
-                .copied()
-                .min_by_key(|(h, f)| bitrate_bps(content, codec, *h, *f))
-                .expect("there is always the source itself")
-        });
-    let (width, height) = sized(source, pick.0);
-    Layer {
-        width,
-        height,
-        fps: pick.1,
-        bitrate_bps: bitrate_bps(content, codec, pick.0, pick.1),
-    }
-}
-
 /// The simulcast layers under `top`, top first, at most [`MAX_LAYERS`], each only
 /// when smaller than the layer above it.
 pub fn layers(content: Content, codec: Codec, source: Source, top: Layer) -> Vec<Layer> {
@@ -189,31 +126,12 @@ pub fn layers(content: Content, codec: Codec, source: Source, top: Layer) -> Vec
     out
 }
 
-/// Shares WebRTC's estimate among `layers` (top first). The smallest are served
-/// first; a layer that cannot get its bitrate is turned off (0) with every layer
-/// above it, as the SFU pauses a layer a viewer cannot take. What is left goes to
-/// the top layer that is on, up to 1.5 × its bitrate.
-pub fn split(target_bps: u32, layers: &[Layer]) -> Vec<u32> {
-    let mut out = vec![0; layers.len()];
-    let mut left = target_bps;
-    let mut top_on = None;
-    for (i, layer) in layers.iter().enumerate().rev() {
-        if layer.bitrate_bps > left {
-            break;
-        }
-        out[i] = layer.bitrate_bps;
-        left -= layer.bitrate_bps;
-        top_on = Some(i);
-    }
-    if let Some(i) = top_on {
-        out[i] += left.min(layers[i].bitrate_bps / 2);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const HEIGHTS: [u32; 7] = [2160, 1440, 1080, 720, 540, 360, 180];
+    const RATES: [u32; 3] = [60, 30, 15];
 
     const UHD60: Source = Source {
         width: 3840,
@@ -265,64 +183,33 @@ mod tests {
         assert!((10_000_000..14_000_000).contains(&uhd30), "{uhd30}");
     }
 
-    #[test]
-    fn a_screen_keeps_its_resolution_and_drops_framerate_first() {
-        let pick = |target| best_layer(Content::Screen, Codec::H264, UHD60, target);
-        assert_eq!(
-            pick(25_000_000),
-            Layer {
-                width: 3840,
-                height: 2160,
-                fps: 60,
-                bitrate_bps: 20_000_000
-            }
-        );
-        let l = pick(15_000_000);
-        assert_eq!((l.height, l.fps), (2160, 30));
-        let l = pick(8_000_000);
-        assert_eq!((l.height, l.fps), (2160, 15));
-        // Under 4K at 15 fps: the next size down, at its best rate that fits.
-        let l = pick(5_000_000);
-        assert_eq!((l.height, l.fps), (1440, 15));
-        let l = pick(3_000_000);
-        assert_eq!((l.width, l.height, l.fps), (1920, 1080, 15));
+    /// The whole of `source`, as a top layer.
+    fn whole(content: Content, source: Source) -> Layer {
+        Layer {
+            width: source.width,
+            height: source.height,
+            fps: source.fps,
+            bitrate_bps: bitrate_bps(content, Codec::H264, source.height, source.fps),
+        }
     }
 
     #[test]
-    fn a_camera_keeps_its_framerate_and_drops_resolution_first() {
-        let pick = |target| best_layer(Content::Camera, Codec::H264, UHD60, target);
-        let l = pick(30_000_000);
-        assert_eq!((l.height, l.fps), (2160, 60));
-        let l = pick(12_000_000);
-        assert_eq!((l.height, l.fps), (1440, 60));
-        let l = pick(3_000_000);
-        assert_eq!((l.height, l.fps), (720, 60));
-        // Below the smallest size at 60 fps: 30 fps at the largest that fits.
-        let small_60 = bitrate_bps(Content::Camera, Codec::H264, 180, 60);
-        let l = pick(small_60 - 1);
-        assert_eq!(l.fps, 30);
-        // Nothing fits: the cheapest layer.
-        let l = pick(1);
-        assert_eq!((l.height, l.fps), (180, 15));
-    }
-
-    #[test]
-    fn layers_never_exceed_the_source_and_keep_its_aspect() {
+    fn a_lower_layer_keeps_the_aspect_and_has_even_sides() {
         let source = Source {
             width: 2560,
             height: 1600,
             fps: 30,
         };
-        let l = best_layer(Content::Screen, Codec::H264, source, 100_000_000);
-        assert_eq!((l.width, l.height, l.fps), (2560, 1600, 30));
-        let l = best_layer(Content::Screen, Codec::H264, source, 4_000_000);
-        assert_eq!((l.width, l.height, l.fps), (2304, 1440, 15));
-        assert!(l.width.is_multiple_of(2) && l.height.is_multiple_of(2));
+        assert_eq!(sized(source, 1440), (2304, 1440));
+        let (w, h) = sized(source, 541);
+        assert_eq!(h, 540);
+        assert!(w.is_multiple_of(2));
+        assert_eq!(sized(source, 2160), (2560, 1600), "never above the source");
     }
 
     #[test]
     fn simulcast_layers_follow_the_plan() {
-        let top = best_layer(Content::Screen, Codec::H264, UHD60, 20_000_000);
+        let top = whole(Content::Screen, UHD60);
         let screen = layers(Content::Screen, Codec::H264, UHD60, top);
         let shape: Vec<_> = screen
             .iter()
@@ -337,7 +224,7 @@ mod tests {
             ]
         );
 
-        let top = best_layer(Content::Camera, Codec::H264, UHD60, 25_000_000);
+        let top = whole(Content::Camera, UHD60);
         let camera = layers(Content::Camera, Codec::H264, UHD60, top);
         let shape: Vec<_> = camera
             .iter()
@@ -358,24 +245,11 @@ mod tests {
             height: 720,
             fps: 30,
         };
-        let top = best_layer(Content::Camera, Codec::H264, source, 10_000_000);
+        let top = whole(Content::Camera, source);
         let shape: Vec<_> = layers(Content::Camera, Codec::H264, source, top)
             .iter()
             .map(|l| (l.width, l.height, l.fps))
             .collect();
         assert_eq!(shape, [(1280, 720, 30), (640, 360, 30)]);
-    }
-
-    #[test]
-    fn split_serves_the_small_layers_first() {
-        let top = best_layer(Content::Screen, Codec::H264, UHD60, 20_000_000);
-        let all = layers(Content::Screen, Codec::H264, UHD60, top);
-        assert_eq!(split(24_800_000, &all), [20_000_000, 4_000_000, 800_000]);
-        // Extra goes to the top layer, up to half again.
-        assert_eq!(split(40_000_000, &all), [30_000_000, 4_000_000, 800_000]);
-        // The top does not fit: off, and the leftover lifts the next one.
-        assert_eq!(split(6_000_000, &all), [0, 5_200_000, 800_000]);
-        assert_eq!(split(900_000, &all), [0, 0, 900_000]);
-        assert_eq!(split(100_000, &all), [0, 0, 0]);
     }
 }

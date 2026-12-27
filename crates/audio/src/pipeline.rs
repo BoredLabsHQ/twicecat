@@ -155,12 +155,7 @@ impl IoCounters {
 }
 
 /// 200 ms.
-pub(crate) fn capture_ring_len(device_rate: u32) -> usize {
-    device_rate as usize / 5
-}
-
-/// 200 ms.
-pub(crate) fn playback_ring_len(device_rate: u32) -> usize {
+pub(crate) fn ring_len(device_rate: u32) -> usize {
     device_rate as usize / 5
 }
 
@@ -372,8 +367,8 @@ mod tests {
         PlaybackSide,
         rtrb::Consumer<f32>,
     ) {
-        let (cap_tx, cap_rx) = rtrb::RingBuffer::new(capture_ring_len(rate));
-        let (play_tx, play_rx) = rtrb::RingBuffer::new(playback_ring_len(rate));
+        let (cap_tx, cap_rx) = rtrb::RingBuffer::new(ring_len(rate));
+        let (play_tx, play_rx) = rtrb::RingBuffer::new(ring_len(rate));
         (
             cap_tx,
             CaptureSide::new(cap_rx, rate).unwrap(),
@@ -476,7 +471,7 @@ mod tests {
     fn an_echo_reference_ahead_of_capture_is_trimmed_not_queued() {
         let counters = Arc::new(IoCounters::default());
         let (mut mic, capture, _, _) = rings(SAMPLE_RATE);
-        let (mut loopback, reference_rx) = rtrb::RingBuffer::new(capture_ring_len(SAMPLE_RATE));
+        let (mut loopback, reference_rx) = rtrb::RingBuffer::new(ring_len(SAMPLE_RATE));
         let mut pipeline = Pipeline::new(Some(capture), None, References(Vec::new()), counters);
         pipeline.set_echo_reference(Some(CaptureSide::new(reference_rx, SAMPLE_RATE).unwrap()));
         // The output device's clock runs ahead: 8 frames of reference
@@ -511,7 +506,7 @@ mod tests {
     fn an_echo_reference_within_the_bound_is_kept() {
         let counters = Arc::new(IoCounters::default());
         let (mut mic, capture, _, _) = rings(SAMPLE_RATE);
-        let (mut loopback, reference_rx) = rtrb::RingBuffer::new(capture_ring_len(SAMPLE_RATE));
+        let (mut loopback, reference_rx) = rtrb::RingBuffer::new(ring_len(SAMPLE_RATE));
         let mut pipeline = Pipeline::new(Some(capture), None, References(Vec::new()), counters);
         pipeline.set_echo_reference(Some(CaptureSide::new(reference_rx, SAMPLE_RATE).unwrap()));
         // A burst of four frames (one used now, three queued: the bound).
@@ -533,7 +528,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn without_a_microphone_tick_hands_over_the_echo_reference() {
         let counters = Arc::new(IoCounters::default());
-        let (mut loopback, reference_rx) = rtrb::RingBuffer::new(capture_ring_len(SAMPLE_RATE));
+        let (mut loopback, reference_rx) = rtrb::RingBuffer::new(ring_len(SAMPLE_RATE));
         let mut pipeline = Pipeline::new(None, None, References(Vec::new()), counters);
         pipeline.set_echo_reference(Some(CaptureSide::new(reference_rx, SAMPLE_RATE).unwrap()));
         loopback.push_entire_slice(&[0.5; FRAME_LEN]).unwrap();
@@ -548,7 +543,7 @@ mod tests {
     #[test]
     fn without_a_microphone_tick_feeds_silence() {
         let counters = Arc::new(IoCounters::default());
-        let (play_tx, mut speaker) = rtrb::RingBuffer::new(playback_ring_len(SAMPLE_RATE));
+        let (play_tx, mut speaker) = rtrb::RingBuffer::new(ring_len(SAMPLE_RATE));
         let tone = |capture: &Frame, playback: &mut Frame| {
             assert!(capture.iter().all(|s| *s == 0.0));
             playback.fill(0.25);

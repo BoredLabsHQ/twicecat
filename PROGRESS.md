@@ -4975,3 +4975,15 @@ A review of all source code (not tests, scripts or configuration): bugs, comment
 - [ ] Human: choose a microphone, unplug it, start the mic test: it shows as running, and Stop closes the microphone.
 - [ ] Human (Linux desktop): share a window and close it, and unplug a camera in a call: the video ends, it does not freeze.
 - [ ] Human: click through the app once (rooms, a thread, settings, a call): the refactor touched every screen.
+
+## Clean-up steps after the code review (no plan; branch fix/clean-up; 2026-12-27)
+
+What the review left: comments, duplicates and long functions. No bug fixes.
+
+- [x] 12. Duplicates merged, unused code removed, functions that mixed jobs split. Ten-line blocks that occur more than once: 121 before, 19 after. Functions over 100 lines: 28 before, 18 after. Most of the rest are a `match` with one short arm per message, which stay whole. Three small differences: the command line masks U+061C in names too, a reply quote skips a first line made only of a few more invisible characters, and two PipeWire thread errors have a more general text. (review.12)
+
+## Clean-up human checkpoint
+- [ ] Human (Linux desktop with a GPU): share a screen on Wayland: the picture is right, also after resizing the window that is shared (the DMA-BUF path has no test here).
+- [ ] Human (Linux desktop): share a screen with sound: the others hear the shared application, not themselves.
+- [ ] Human (Linux, X11): push-to-talk with a key and with a mouse button while another window has the focus.
+- [ ] Human: a call with real devices: join, start the camera, share a screen, leave.

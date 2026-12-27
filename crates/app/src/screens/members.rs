@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use iced::widget::{Column, column, row, scrollable, text_input};
 use iced::{Element, Fill};
-use twicecat_core::api::{MessageText, RoomMemberView, UserId};
+use twicecat_core::api::{MAX_MEMBERS, MessageText, RoomMemberView, UserId};
 
 use crate::rooms::{
     MemberSection, MembersPanel, RoomsMessage, member_lines, member_page, role_badge,
@@ -21,7 +21,10 @@ use crate::ui::tokens;
 
 pub const SEARCH_ID: &str = "members-search";
 pub const INVITE_ID: &str = "members-invite";
-pub const TRUNCATED_NOTE: &str = "Showing the first 5,000 members";
+fn truncated_note() -> String {
+    let (thousands, rest) = (MAX_MEMBERS / 1000, MAX_MEMBERS % 1000);
+    format!("Showing the first {thousands},{rest:03} members")
+}
 pub const IN_CALL: &str = "In the call";
 
 pub fn title_text(listed: Option<usize>, truncated: bool) -> String {
@@ -266,7 +269,7 @@ fn list<'a>(
         ));
     }
     if known.truncated {
-        list = list.push(words(TRUNCATED_NOTE).size(tokens::CAPTION).style(muted));
+        list = list.push(words(truncated_note()).size(tokens::CAPTION).style(muted));
     }
     list.into()
 }
@@ -433,6 +436,6 @@ mod tests {
 
     #[test]
     fn the_cut_list_note_says_5000() {
-        assert_eq!(TRUNCATED_NOTE, "Showing the first 5,000 members");
+        assert_eq!(truncated_note(), "Showing the first 5,000 members");
     }
 }

@@ -42,10 +42,7 @@ impl EventsSlot {
     /// `None` if it was already taken. A poisoned lock is fine: the `Option` inside
     /// is still valid.
     fn take(&self) -> Option<mpsc::Receiver<CoreEvent>> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
+        crate::locks::unpoisoned(self.0.lock()).take()
     }
 }
 

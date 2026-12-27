@@ -33,7 +33,7 @@ pub use media::{
 };
 use rooms::hide;
 pub use rooms::{
-    CreateRoomRequest, DensityChoice, MAX_SAVED_SHORTCUTS, MAX_SHORTCUT_TEXT_BYTES,
+    CreateRoomRequest, DensityChoice, MAX_MEMBERS, MAX_SAVED_SHORTCUTS, MAX_SHORTCUT_TEXT_BYTES,
     MAX_SPACE_ROOMS, MembershipView, NotificationKind, NotificationSettingsView, NotificationView,
     OwnProfileView, PowerLevelView, Role, RoomDetailsView, RoomListChoice, RoomMemberView,
     RoomNotificationModeView, RoomPermissions, RoomSortChoice, RoomVisibility, SpaceUnreadView,
@@ -41,9 +41,9 @@ pub use rooms::{
     UiSettings, UnreadCountsView, UpdateCheckChoice, is_valid_shortcut_text,
 };
 pub use security::{
-    CancelReason, CrossSigning, DeviceSummary, DeviceTrust, DeviceVerification, QrImage,
-    ReauthAction, RecoveryKey, RecoveryProgress, RecoveryStatus, SasEmoji, SecurityStatus, Shield,
-    ShieldCode, UserTrust, UtdReason, VerificationId, VerificationPeer, VerificationPhase,
+    BACKUP_EXISTS, CancelReason, CrossSigning, DeviceSummary, DeviceTrust, DeviceVerification,
+    QrImage, ReauthAction, RecoveryKey, RecoveryProgress, RecoveryStatus, SasEmoji, SecurityStatus,
+    Shield, ShieldCode, UserTrust, UtdReason, VerificationId, VerificationPeer, VerificationPhase,
 };
 pub use sidebar::{
     CustomSection, FolderLayout, RailEntry, SectionKey, SidebarLabel, SidebarLabelError,

@@ -771,16 +771,9 @@ impl<Link: Clone + 'static, M: Clone> Widget<M, Theme, iced::Renderer> for Selec
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) if state.dragging => {
-                if let (Some(position), Some(model), Some(shadow)) =
-                    (cursor.position(), &state.model, &state.shadow)
-                {
+                if let Some(position) = cursor.position() {
                     let point = position - Vector::new(bounds.x, bounds.y);
-                    let head = Self::offset_at(shadow, model, point);
-                    if let Some((anchor, old)) = state.selection
-                        && old != head
-                    {
-                        state.selection = Some((anchor, head));
-                        self.refresh_quads(renderer, state);
+                    if self.extend_selection(state, renderer, point) {
                         shell.request_redraw();
                     }
                 }
@@ -901,6 +894,22 @@ impl<Link: Clone + 'static, M> Selectable<'_, Link, M> {
             && let Some(selected) = Self::selected(state)
         {
             clipboard.write(clipboard::Kind::Primary, selected);
+        }
+    }
+
+    /// A drag to `point`; whether the selection changed.
+    fn extend_selection(&self, state: &mut State, renderer: &iced::Renderer, point: Point) -> bool {
+        let (Some(model), Some(shadow)) = (&state.model, &state.shadow) else {
+            return false;
+        };
+        let head = Self::offset_at(shadow, model, point);
+        match state.selection {
+            Some((anchor, old)) if old != head => {
+                state.selection = Some((anchor, head));
+                self.refresh_quads(renderer, state);
+                true
+            }
+            _ => false,
         }
     }
 }

@@ -143,17 +143,19 @@ fn the_sidebar_cards_lists_are_pick_lists_behind_the_wheel_guard() {
         .filter(|(name, _)| name.ends_with("screens/sidebar_menu.rs"))
         .collect();
     let (seen, bare) = drop_downs(&own);
-    assert_eq!(
-        seen, 2,
-        "the Move to folder and the Move to section lists are in the scan"
-    );
+    assert_eq!(seen, 1, "`pick_menu` holds the only list of the cards");
     assert!(bare.is_empty(), "unwrapped: {bare:?}");
-    // And the second one is the section list, wrapped on its own: a card that
-    // moved a room into a section on Ctrl + wheel would rearrange the sidebar.
+    assert_eq!(
+        calls_of(&own, "pick_menu").len(),
+        2,
+        "the Move to folder and the Move to section lists use `pick_menu`"
+    );
+    // A card that moved a room into a section on Ctrl + wheel would rearrange
+    // the sidebar.
     let code = code_of(&own[0].1);
-    let at = code.find("\"Move to section\"").expect("the section list");
+    let at = code.find("fn pick_menu").expect("the shared list");
     let wrapped = is_guarded(&code[at..]);
-    assert!(wrapped, "the Move to section list is not inside kit::menu");
+    assert!(wrapped, "`pick_menu` is not inside kit::menu");
 }
 
 #[test]

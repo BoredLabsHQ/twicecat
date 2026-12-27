@@ -109,7 +109,7 @@ fn check_mailto(rest: &str) -> Result<CheckedUrl, LinkRefused> {
     let domain_ok = domain.len() <= MAX_HOST_BYTES
         && domain
             .split('.')
-            .all(|label| label.len() <= MAX_LABEL_BYTES && is_dns_label_like(label));
+            .all(|label| label.len() <= MAX_LABEL_BYTES && is_dns_label(label));
     if !local_ok || !domain_ok {
         return Err(LinkRefused::Malformed);
     }
@@ -121,7 +121,7 @@ fn check_mailto(rest: &str) -> Result<CheckedUrl, LinkRefused> {
 }
 
 /// A non-empty run of letters, digits and inner hyphens.
-fn is_dns_label_like(label: &str) -> bool {
+pub(crate) fn is_dns_label(label: &str) -> bool {
     !label.is_empty()
         && !label.starts_with('-')
         && !label.ends_with('-')

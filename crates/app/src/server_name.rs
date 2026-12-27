@@ -1,5 +1,7 @@
 //! What the Server field of the login screen holds, and whether it may be used.
 
+use twicecat_core::api::input::is_invisible;
+
 use crate::text_safety::elide_middle;
 
 /// Shown instead of a destination when the address hides its real server.
@@ -138,27 +140,10 @@ fn is_loopback_host(authority: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// Characters that draw nothing or reorder what is drawn: a trick, not an
-/// international name.
-fn is_invisible(c: char) -> bool {
-    matches!(
-        c,
-        '\u{ad}'
-            | '\u{34f}'
-            | '\u{61c}'
-            | '\u{115f}'..='\u{1160}'
-            | '\u{17b4}'..='\u{17b5}'
-            | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{3164}'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '\u{feff}'
-            | '\u{ffa0}'
-            | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e0fff}'
-    )
+/// A trick, not an international name. Covers the whole tag block, assigned or
+/// not.
+fn is_hidden(c: char) -> bool {
+    is_invisible(c) || matches!(c, '\u{E0000}'..='\u{E0FFF}')
 }
 
 /// The authority of an already trimmed `s`, and its scheme. `Err` is the
@@ -167,7 +152,7 @@ fn locate_authority(
     s: &str,
 ) -> Result<(Option<&'static str>, std::ops::Range<usize>), ServerInput> {
     if s.chars()
-        .any(|c| c.is_whitespace() || c.is_control() || is_invisible(c))
+        .any(|c| c.is_whitespace() || c.is_control() || is_hidden(c))
     {
         return Err(ServerInput::Hidden);
     }

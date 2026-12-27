@@ -32,7 +32,7 @@
 
 use iced::theme::{Mode, Palette};
 use iced::{Color, Theme, color};
-use std::sync::{PoisonError, RwLock};
+use std::sync::RwLock;
 use twicecat_core::api::ThemeChoice;
 
 /// Neutral names; all opaque.
@@ -293,7 +293,7 @@ static REGISTRY: RwLock<Vec<(String, Palette, Semantic)>> = RwLock::new(Vec::new
 const REGISTRY_CAP: usize = 1 + 2 * crate::themes::MAX_FILES;
 
 fn register(resolved: &Resolved) {
-    let mut list = REGISTRY.write().unwrap_or_else(PoisonError::into_inner);
+    let mut list = crate::locks::unpoisoned(REGISTRY.write());
     push_bounded(&mut list, REGISTRY_CAP, resolved);
 }
 
@@ -315,7 +315,7 @@ fn push_bounded(list: &mut Vec<(String, Palette, Semantic)>, cap: usize, resolve
 /// The built-in theme's for a theme that [`theme_of`] did not register.
 pub fn semantic(theme: &Theme) -> Semantic {
     let palette = theme.palette();
-    let list = REGISTRY.read().unwrap_or_else(PoisonError::into_inner);
+    let list = crate::locks::unpoisoned(REGISTRY.read());
     if list.iter().any(|(_, p, _)| *p == palette) {
         let name = theme.to_string();
         if let Some((_, _, semantic)) = list

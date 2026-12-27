@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use calls::Reply;
 use tokio::sync::mpsc;
+use twicecat_core::api::input::is_bidi_control;
 use twicecat_core::api::{
     AUDIO_FRAME_LEN, AudioBackend, Command, CoreEvent, ListDiff, MessageText, Password, RoomId,
     RoomSummary, SecurityStatus, SyncState, TimelineItem, TimelineItemKind, VideoBackend,
@@ -374,11 +375,7 @@ fn status_line(state: &SyncState) -> String {
 
 /// Bidirectional and invisible formatting characters that can disguise text.
 fn is_spoofing_format_char(c: char) -> bool {
-    matches!(c,
-        '\u{200B}'..='\u{200F}'
-        | '\u{202A}'..='\u{202E}'
-        | '\u{2066}'..='\u{2069}'
-        | '\u{FEFF}')
+    is_bidi_control(c) || matches!(c, '\u{200B}'..='\u{200D}' | '\u{FEFF}')
 }
 
 /// Keeps server-controlled text from driving the terminal with escape

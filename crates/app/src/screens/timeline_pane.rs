@@ -1142,10 +1142,6 @@ pub fn placeholder_text(what: PlaceholderKind) -> &'static str {
     match what {
         PlaceholderKind::Redacted => "Message deleted",
         PlaceholderKind::UnableToDecrypt => "Unable to decrypt this message",
-        PlaceholderKind::Image => "sent an image (not shown yet)",
-        PlaceholderKind::Video => "sent a video (not shown yet)",
-        PlaceholderKind::Audio => "sent an audio clip (not shown yet)",
-        PlaceholderKind::File => "sent a file (not shown yet)",
         PlaceholderKind::Sticker => "sent a sticker (not shown yet)",
         PlaceholderKind::Poll => "started a poll (not shown yet)",
         PlaceholderKind::Location => "shared a location (not shown yet)",
@@ -1412,10 +1408,6 @@ mod tests {
         let all = [
             PlaceholderKind::Redacted,
             PlaceholderKind::UnableToDecrypt,
-            PlaceholderKind::Image,
-            PlaceholderKind::Video,
-            PlaceholderKind::Audio,
-            PlaceholderKind::File,
             PlaceholderKind::Sticker,
             PlaceholderKind::Poll,
             PlaceholderKind::Location,
@@ -1435,8 +1427,8 @@ mod tests {
             "Unable to decrypt this message"
         );
         assert_eq!(
-            placeholder_text(PlaceholderKind::Image),
-            "sent an image (not shown yet)"
+            placeholder_text(PlaceholderKind::Sticker),
+            "sent a sticker (not shown yet)"
         );
     }
 

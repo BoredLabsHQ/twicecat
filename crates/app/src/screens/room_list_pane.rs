@@ -1216,11 +1216,6 @@ fn row_grounds(theme: &iced::Theme) -> [Color; 3] {
     [theme.palette().background, sem.message_hover, sem.selection]
 }
 
-/// `color` moved `t` of the way to the list's background.
-fn toward_background(on: &iced::Theme, color: Color, t: f32) -> Color {
-    theme::mix(color, on.palette().background, t)
-}
-
 /// The muted colour, pulled toward the background until it does not outshine
 /// the text colour on any row background: some themes have a muted colour
 /// brighter than their text.
@@ -1229,7 +1224,7 @@ fn read_color(theme: &iced::Theme) -> Color {
     let text = theme.palette().text;
     let grounds = row_grounds(theme);
     (0..=20u8)
-        .map(|step| toward_background(theme, muted, f32::from(step) / 20.0))
+        .map(|step| theme::mix(muted, theme.palette().background, f32::from(step) / 20.0))
         .find(|c| {
             grounds
                 .iter()
@@ -1260,7 +1255,7 @@ fn dimmed(theme: &iced::Theme, color: Color) -> Color {
     let grounds = row_grounds(theme);
     (1..=8u8)
         .rev()
-        .map(|step| toward_background(theme, color, f32::from(step) / 20.0))
+        .map(|step| theme::mix(color, theme.palette().background, f32::from(step) / 20.0))
         .find(|mixed| {
             grounds
                 .iter()

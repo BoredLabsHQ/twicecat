@@ -2,6 +2,8 @@
 //! sender's line, and bidi controls or zero-width characters could reorder or hide
 //! text, so every remote string goes through here before it reaches a widget.
 
+use twicecat_core::api::input::is_bidi_control;
+
 pub const LINE_BREAK_MARK: char = '\u{23CE}';
 
 /// Shown in place of a control or bidi character.
@@ -56,12 +58,7 @@ pub fn one_line(text: &str) -> String {
         let written = match c {
             '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}' => Some(LINE_BREAK_MARK),
             '\t' => Some(' '),
-            // Bidi controls: ALM, LRM, RLM, embeddings/overrides, isolates.
-            '\u{061C}'
-            | '\u{200E}'
-            | '\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2066}'..='\u{2069}' => Some(REPLACEMENT),
+            c if is_bidi_control(c) => Some(REPLACEMENT),
             // Blank-rendering fillers: Hangul, half-width, braille blank.
             '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}' | '\u{2800}' => Some(REPLACEMENT),
             // Emoji/text presentation selectors.

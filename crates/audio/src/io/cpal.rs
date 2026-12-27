@@ -18,10 +18,7 @@ use super::{Realtime, realtime_wanted};
 use crate::AudioError;
 use crate::convert::{downmix, upmix};
 use crate::frame::SAMPLE_RATE;
-use crate::pipeline::{
-    CaptureSide, FrameProcessor, IoCounters, Pipeline, PlaybackSide, capture_ring_len,
-    playback_ring_len,
-};
+use crate::pipeline::{CaptureSide, FrameProcessor, IoCounters, Pipeline, PlaybackSide, ring_len};
 
 macro_rules! by_format {
     ($format:expr, $build:ident($($arg:expr),*)) => {
@@ -216,7 +213,7 @@ impl Devices {
             return Ok((side, info));
         }
         let (format, config) = configure(&device, true)?;
-        let (producer, consumer) = rtrb::RingBuffer::new(capture_ring_len(config.sample_rate));
+        let (producer, consumer) = rtrb::RingBuffer::new(ring_len(config.sample_rate));
         let stream = by_format!(
             format,
             build_input(
@@ -247,7 +244,7 @@ impl Devices {
             return Ok((side, info, reference));
         }
         let (format, config) = configure(&device, false)?;
-        let (producer, consumer) = rtrb::RingBuffer::new(playback_ring_len(config.sample_rate));
+        let (producer, consumer) = rtrb::RingBuffer::new(ring_len(config.sample_rate));
         let stream = by_format!(
             format,
             build_output(
@@ -344,7 +341,7 @@ impl Devices {
         let input = kind == Own::Capture;
         let (ours, side) = match kind {
             Own::Capture | Own::Loopback => {
-                let (producer, consumer) = rtrb::RingBuffer::new(capture_ring_len(SAMPLE_RATE));
+                let (producer, consumer) = rtrb::RingBuffer::new(ring_len(SAMPLE_RATE));
                 let side = match kind {
                     Own::Capture => crate::wasapi::Side::Capture {
                         ring: producer,
@@ -355,7 +352,7 @@ impl Devices {
                 (side, OwnSide::Capture(consumer))
             }
             Own::Render => {
-                let (producer, consumer) = rtrb::RingBuffer::new(playback_ring_len(SAMPLE_RATE));
+                let (producer, consumer) = rtrb::RingBuffer::new(ring_len(SAMPLE_RATE));
                 let side = crate::wasapi::Side::Render {
                     ring: consumer,
                     counters: self.counters.clone(),
@@ -715,7 +712,7 @@ fn open_loopback(
     let format = mix.sample_format();
     let mut config = mix.config();
     config.buffer_size = ten_ms_buffer(mix.buffer_size(), config.sample_rate);
-    let (producer, consumer) = rtrb::RingBuffer::new(capture_ring_len(config.sample_rate));
+    let (producer, consumer) = rtrb::RingBuffer::new(ring_len(config.sample_rate));
     let stream = by_format!(
         format,
         build_loopback(device, config, producer, events.clone(), reroute.clone())

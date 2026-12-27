@@ -9,12 +9,9 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::os::fd::OwnedFd;
 use std::rc::Rc;
-use std::sync::mpsc;
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use pipewire as pw;
-use pw::context::ContextRc;
 use pw::core::{CoreRc, PW_ID_CORE};
 use pw::main_loop::MainLoopRc;
 use pw::node::{Node, NodeListener};
@@ -29,6 +26,7 @@ use pw::types::ObjectType;
 
 use super::pw_video::{self, Offer, StreamOptions, Target, VideoStream};
 use super::{CaptureError, FrameSink};
+use crate::pw_session::{LoopThread, Running, Session};
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -291,32 +289,6 @@ pub fn choose_mode(
     modes.iter().max_by_key(|m| (area(m), m.fps)).and_then(pick)
 }
 
-struct Session {
-    mainloop: MainLoopRc,
-    _context: ContextRc,
-    core: CoreRc,
-}
-
-impl Session {
-    fn connect(remote: Option<OwnedFd>) -> Result<Self, CaptureError> {
-        pw::init();
-        let mainloop =
-            MainLoopRc::new(None).map_err(|_| CaptureError::Failed("no PipeWire main loop"))?;
-        let context = ContextRc::new(&mainloop, None)
-            .map_err(|_| CaptureError::Failed("no PipeWire context"))?;
-        let core = match remote {
-            Some(fd) => context.connect_fd_rc(fd, None),
-            None => context.connect_rc(None),
-        }
-        .map_err(|_| CaptureError::Unavailable("no PipeWire daemon"))?;
-        Ok(Self {
-            mainloop,
-            _context: context,
-            core,
-        })
-    }
-}
-
 /// Waits for the server to answer everything asked so far: the loop quits when
 /// every `sync` came back.
 struct Roundtrips {
@@ -521,22 +493,12 @@ fn cameras_from(mut found: Vec<Found>) -> Vec<CameraInfo> {
 
 /// Says when cameras come or go. Dropping it stops its thread.
 pub struct CameraWatcher {
-    stop: pw::channel::Sender<()>,
-    thread: Option<JoinHandle<()>>,
+    _thread: LoopThread,
 }
 
 impl std::fmt::Debug for CameraWatcher {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CameraWatcher").finish_non_exhaustive()
-    }
-}
-
-impl Drop for CameraWatcher {
-    fn drop(&mut self) {
-        let _ = self.stop.send(());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
     }
 }
 
@@ -547,46 +509,23 @@ impl CameraWatcher {
         remote: Option<OwnedFd>,
         on_change: Box<dyn Fn() + Send>,
     ) -> Result<Self, CaptureError> {
-        let (stop, stopped) = pw::channel::channel::<()>();
-        let (ready_tx, ready) = mpsc::sync_channel(1);
-        let thread = std::thread::Builder::new()
-            .name("twicecat-cameras".into())
-            .spawn(move || watch(remote, on_change, stopped, &ready_tx))
-            .map_err(|_| CaptureError::Failed("no thread for the camera watcher"))?;
-        match ready.recv() {
-            Ok(Ok(())) => Ok(Self {
-                stop,
-                thread: Some(thread),
-            }),
-            Ok(Err(e)) => {
-                let _ = thread.join();
-                Err(e)
-            }
-            Err(_) => {
-                let _ = thread.join();
-                Err(CaptureError::Failed("the camera watcher stopped"))
-            }
-        }
+        let thread = LoopThread::start("twicecat-cameras", move |running| {
+            watch(remote, on_change, running)
+        })?;
+        Ok(Self { _thread: thread })
     }
 }
 
 fn watch(
     remote: Option<OwnedFd>,
     on_change: Box<dyn Fn() + Send>,
-    stopped: pw::channel::Receiver<()>,
-    ready: &mpsc::SyncSender<Result<(), CaptureError>>,
-) {
-    let session = match Session::connect(remote) {
-        Ok(session) => session,
-        Err(e) => {
-            let _ = ready.send(Err(e));
-            return;
-        }
-    };
-    let Ok(registry) = session.core.get_registry_rc() else {
-        let _ = ready.send(Err(CaptureError::Failed("no PipeWire registry")));
-        return;
-    };
+    running: Running,
+) -> Result<(), CaptureError> {
+    let session = Session::connect(remote)?;
+    let registry = session
+        .core
+        .get_registry_rc()
+        .map_err(|_| CaptureError::Failed("no PipeWire registry"))?;
     // Bound to hear when a camera's formats can be read: a new node's come a
     // moment after the node itself, and listed before then it has no mode.
     let nodes: Rc<RefCell<BTreeMap<u32, (Node, NodeListener)>>> = Rc::default();
@@ -660,14 +599,11 @@ fn watch(
         .register();
     roundtrips.sync(&session.core);
     if !run_until_done(&session.mainloop) {
-        let _ = ready.send(Err(CaptureError::Failed("PipeWire did not answer")));
-        return;
+        return Err(CaptureError::Failed("PipeWire did not answer"));
     }
     *started.borrow_mut() = true;
-    let _ = ready.send(Ok(()));
-    let quit = session.mainloop.clone();
-    let _stop = stopped.attach(session.mainloop.loop_(), move |()| quit.quit());
-    session.mainloop.run();
+    running.until_stopped(&session.mainloop);
+    Ok(())
 }
 
 /// Dropping it stops the camera.
@@ -707,6 +643,7 @@ impl Camera {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
     use std::time::Duration;
 
     use pw::spa::pod::Property;

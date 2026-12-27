@@ -243,13 +243,19 @@ fn screen_section<'a>(app: &'a App, settings: &'a VideoSettings) -> Element<'a, 
 /// setting allows.
 fn encoder_in_use<'a>(app: &'a App, settings: &VideoSettings) -> Option<&'a VideoEncoderInfo> {
     let encoders = app.calls.video.encoders.as_ref()?;
-    let wanted = encoders.in_use.or(match settings.encoder {
-        EncoderChoice::Prefer(backend) => Some(backend),
+    let chosen = encoders
+        .in_use
+        .map_or(settings.encoder, EncoderChoice::Prefer);
+    encoder_for(&encoders.encoders, chosen)
+}
+
+/// The first is the default, also for one this computer does not have.
+fn encoder_for(encoders: &[VideoEncoderInfo], choice: EncoderChoice) -> Option<&VideoEncoderInfo> {
+    match choice {
+        EncoderChoice::Prefer(backend) => encoders.iter().find(|e| e.backend == backend),
         EncoderChoice::Auto => None,
-    });
-    wanted
-        .and_then(|b| encoders.encoders.iter().find(|e| e.backend == b))
-        .or_else(|| encoders.encoders.first())
+    }
+    .or_else(|| encoders.first())
 }
 
 fn encoding_section<'a>(app: &'a App, settings: &'a VideoSettings) -> Element<'a, Message> {
@@ -357,14 +363,7 @@ fn codec_note(app: &App, settings: &VideoSettings, kind: VideoKind) -> Option<St
     let codec = tuning.codec?;
     let encoders = app.calls.video.encoders.as_ref()?;
     let choice = tuning.encoder.unwrap_or(settings.encoder);
-    let info = match choice {
-        EncoderChoice::Prefer(backend) => encoders
-            .encoders
-            .iter()
-            .find(|e| e.backend == backend)
-            .or_else(|| encoders.encoders.first()),
-        EncoderChoice::Auto => encoders.encoders.first(),
-    }?;
+    let info = encoder_for(&encoders.encoders, choice)?;
     let name = CodecOption(Some(codec)).to_string();
     let Some(limits) = info.codecs.iter().find(|l| l.codec == codec) else {
         return Some(format!(

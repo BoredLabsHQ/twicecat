@@ -632,9 +632,7 @@ impl App {
     ) -> impl Fn() -> (App, Task<Message>) {
         let startup = Mutex::new(Some(startup));
         move || {
-            let startup = startup
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+            let startup = crate::locks::unpoisoned(startup.lock())
                 .take()
                 .expect("iced boots the application exactly once");
             let (mut app, task) = App::new(startup);
@@ -3984,8 +3982,8 @@ mod tests {
         use crate::keys::Shortcut;
         use crate::sidebar::SidebarState;
         use crate::sidebar_menu::{
-            Entry, FolderPick, NAME_ERROR, NameDialog, Purpose, SidebarMenu,
-            SidebarMenuMessage as M, Target,
+            Entry, NAME_ERROR, NameDialog, Pick, Purpose, SidebarMenu, SidebarMenuMessage as M,
+            Target,
         };
         use crate::sidebar_store::{Call, MemorySidebar, SidebarLoad};
         use crate::spaces::RailKey;
@@ -4184,7 +4182,7 @@ mod tests {
         fn new_folder_opens_the_dialog_and_enter_saves_the_trimmed_name() {
             let (mut app, store) = menu_app(&["!a:x", "!b:x", "!c:x"], Vec::new());
             open_on(&mut app, RailKey::Space(rid("!b:x")));
-            send(&mut app, M::Folder(FolderPick::New));
+            send(&mut app, M::Folder(Pick::New));
             assert_eq!(dialog(&app).purpose, Purpose::NewFolder(rid("!b:x")));
             assert_eq!(dialog(&app).text, "");
             send(&mut app, M::NameInput("  Work  ".to_owned()));
@@ -4207,14 +4205,14 @@ mod tests {
                 vec![sp("!a:x"), folder(1, false, &["!b:x", "!c:x"])],
             );
             open_on(&mut app, RailKey::Space(rid("!a:x")));
-            send(&mut app, M::Folder(FolderPick::New));
+            send(&mut app, M::Folder(Pick::New));
             send(&mut app, M::NameInput("   ".to_owned()));
             send(&mut app, M::NameSubmit);
             assert_eq!(shape(&app), ["[0: !a:x]", "[1: !b:x !c:x]"]);
             // Into the existing folder.
             open_on(&mut app, RailKey::Space(rid("!a:x")));
             let _ = &store;
-            send(&mut app, M::Folder(FolderPick::Existing(1)));
+            send(&mut app, M::Folder(Pick::Existing(1)));
             assert_eq!(shape(&app), ["[1: !b:x !c:x !a:x]"]);
             assert!(app.sidebar_menu.is_none());
         }
@@ -4224,7 +4222,7 @@ mod tests {
             for bad in ["w".repeat(33), "\u{202E}x".to_owned()] {
                 let (mut app, store) = menu_app(&["!a:x", "!b:x"], Vec::new());
                 open_on(&mut app, RailKey::Space(rid("!b:x")));
-                send(&mut app, M::Folder(FolderPick::New));
+                send(&mut app, M::Folder(Pick::New));
                 send(&mut app, M::NameInput(bad));
                 send(&mut app, M::NameSubmit);
                 assert_eq!(dialog(&app).error, Some(NAME_ERROR));
@@ -4247,7 +4245,7 @@ mod tests {
         fn the_field_keeps_at_most_128_characters() {
             let (mut app, _store) = menu_app(&["!a:x", "!b:x"], Vec::new());
             open_on(&mut app, RailKey::Space(rid("!b:x")));
-            send(&mut app, M::Folder(FolderPick::New));
+            send(&mut app, M::Folder(Pick::New));
             send(&mut app, M::NameInput("n".repeat(5000)));
             assert_eq!(
                 dialog(&app).text.chars().count(),
@@ -4308,7 +4306,7 @@ mod tests {
             rail.push(sp(refs[MAX_FOLDERS]));
             let (mut app, store) = menu_app(&refs, rail);
             open_on(&mut app, RailKey::Space(rid(refs[MAX_FOLDERS])));
-            send(&mut app, M::Folder(FolderPick::New));
+            send(&mut app, M::Folder(Pick::New));
             send(&mut app, M::NameSubmit);
             // The dialog stays, with the line.
             assert_eq!(
@@ -4338,7 +4336,7 @@ mod tests {
                 "the thread panel is not closed"
             );
             open_on(&mut app, RailKey::Space(rid("!a:x")));
-            send(&mut app, M::Folder(FolderPick::New));
+            send(&mut app, M::Folder(Pick::New));
             esc(&mut app);
             assert!(app.sidebar_menu.is_none());
             assert!(app.threads.panel.is_some());
@@ -4547,7 +4545,7 @@ mod tests {
 
             let (mut app, _store) = menu_app(&["!a:x", "!b:x"], Vec::new());
             open_on(&mut app, RailKey::Space(rid("!a:x")));
-            send(&mut app, M::Folder(FolderPick::New));
+            send(&mut app, M::Folder(Pick::New));
             let _ = app.update(core(CoreEvent::Spaces(vec![top_space("!b:x")])));
             assert!(app.sidebar_menu.is_none(), "the space is gone");
 

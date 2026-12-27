@@ -386,9 +386,9 @@ mod tests {
 
     #[test]
     fn a_capture_stream_that_delivers_nothing_does_not_stop_playback() {
-        use crate::pipeline::{CaptureSide, capture_ring_len};
+        use crate::pipeline::{CaptureSide, ring_len};
         use std::sync::atomic::AtomicUsize;
-        let (mut mic, ring) = rtrb::RingBuffer::new(capture_ring_len(SAMPLE_RATE));
+        let (mut mic, ring) = rtrb::RingBuffer::new(ring_len(SAMPLE_RATE));
         let side = CaptureSide::new(ring, SAMPLE_RATE).unwrap();
         let (silent, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let stop = Arc::new(AtomicBool::new(false));

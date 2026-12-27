@@ -8,12 +8,12 @@ use zeroize::Zeroizing;
 use super::rooms::hide;
 use super::{MediaContent, RoomNotificationModeView, Shield, ThreadSummaryView, UtdReason};
 
-/// A `String` newtype with transparent serde (the bare string).
-macro_rules! string_newtype {
+/// A `String` newtype with transparent serde (the bare string) and no `Debug`.
+macro_rules! bare_string_newtype {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
         #[derive(
-            Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::serde::Serialize, ::serde::Deserialize,
+            Clone, PartialEq, Eq, Hash, PartialOrd, Ord, ::serde::Serialize, ::serde::Deserialize,
         )]
         #[serde(transparent)]
         pub struct $name(String);
@@ -35,6 +35,15 @@ macro_rules! string_newtype {
                 Self(value.to_owned())
             }
         }
+    };
+}
+
+pub(super) use bare_string_newtype;
+
+/// One that can be printed.
+macro_rules! string_newtype {
+    ($(#[$meta:meta])* $name:ident) => {
+        $crate::api::types::bare_string_newtype!($(#[$meta])* #[derive(Debug)] $name);
 
         impl ::std::fmt::Display for $name {
             fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
@@ -429,11 +438,9 @@ impl Inline {
 impl fmt::Debug for Inline {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Text { text, .. } => write!(f, "Text(<redacted, {} bytes>)", text.len()),
-            Self::Link { text, .. } => write!(f, "Link(<redacted, {} bytes>)", text.len()),
-            Self::Mention { label, .. } => {
-                write!(f, "Mention(<redacted, {} bytes>)", label.len())
-            }
+            Self::Text { text, .. } => write!(f, "Text({:?})", hide(text)),
+            Self::Link { text, .. } => write!(f, "Link({:?})", hide(text)),
+            Self::Mention { label, .. } => write!(f, "Mention({:?})", hide(label)),
             Self::LineBreak => f.write_str("LineBreak"),
             Self::Spoiler(inner) => write!(f, "Spoiler(<{} inlines>)", inner.len()),
         }
@@ -733,10 +740,6 @@ pub enum StateChange {
 pub enum PlaceholderKind {
     Redacted,
     UnableToDecrypt,
-    Image,
-    Video,
-    Audio,
-    File,
     Sticker,
     Poll,
     Location,

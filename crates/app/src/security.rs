@@ -4,8 +4,8 @@ use std::time::Duration;
 use iced::widget::operation;
 use iced::{Task, clipboard};
 use twicecat_core::api::{
-    ActionKind, AuthUrl, Command, CoreError, CoreEvent, DeviceVerification, Password, ReauthAction,
-    RecoveryKey, RecoveryProgress, RecoveryStatus, SecurityStatus,
+    ActionKind, AuthUrl, BACKUP_EXISTS, Command, CoreError, CoreEvent, DeviceVerification,
+    Password, ReauthAction, RecoveryKey, RecoveryProgress, RecoveryStatus, SecurityStatus,
 };
 
 use crate::browser_url;
@@ -18,9 +18,6 @@ pub const REAUTH_INPUT_ID: &str = "security-reauth-input";
 /// Shown after a reset that failed or was cancelled: any attempt deletes the key backup.
 pub const BACKUP_GONE: &str =
     "Your key backup was deleted by the reset attempt. Set up recovery again once you are in.";
-
-/// Part of the core's error text for `EnableRecovery` on an account that has a backup.
-const BACKUP_EXISTS_PART: &str = "key backup already exists";
 
 pub const CLIPBOARD_CLEAR_AFTER: Duration = Duration::from_secs(60);
 
@@ -363,7 +360,7 @@ pub enum SecurityMessage {
 }
 
 pub fn is_backup_exists(error: &CoreError) -> bool {
-    matches!(error, CoreError::Internal(text) if text.contains(BACKUP_EXISTS_PART))
+    matches!(error, CoreError::Internal(text) if text == BACKUP_EXISTS)
 }
 
 pub(crate) fn failure_line(error: &CoreError) -> String {

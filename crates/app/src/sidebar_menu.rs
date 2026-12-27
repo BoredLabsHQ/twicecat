@@ -13,6 +13,7 @@ use twicecat_core::api::{
     SectionKey, SidebarLabel, SidebarLabelError,
 };
 
+use crate::choice::Choice;
 use crate::keys::Shortcut;
 use crate::room_list::Sorting;
 use crate::screens::main_view::AccountAction;
@@ -28,6 +29,9 @@ pub const NAME_ID: &str = "sidebar-menu-name";
 /// More than [`SidebarLabel::MAX_CHARS`], so a name that is too long is seen
 /// and refused, not cut silently.
 pub const MAX_NAME_INPUT: usize = 128;
+
+/// The name errors spell this out.
+const _: () = assert!(SidebarLabel::MAX_CHARS == 32);
 
 pub const NAME_ERROR: &str =
     "Use 1 to 32 characters, with no control or hidden characters, or leave it blank.";
@@ -201,67 +205,14 @@ impl Entry {
     }
 }
 
+/// A folder or a section to move something to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FolderPick {
+pub enum Pick {
     Existing(u16),
     New,
 }
 
-/// `Debug` hides the label: a folder's name is the user's own text.
-#[derive(Clone)]
-pub struct FolderChoice {
-    pub pick: FolderPick,
-    pub label: String,
-}
-
-impl PartialEq for FolderChoice {
-    fn eq(&self, other: &Self) -> bool {
-        self.pick == other.pick
-    }
-}
-
-impl fmt::Display for FolderChoice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.label)
-    }
-}
-
-impl fmt::Debug for FolderChoice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("FolderChoice").field(&self.pick).finish()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SectionPick {
-    Existing(u16),
-    New,
-}
-
-/// `Debug` hides the label: a section's name is the user's own text.
-#[derive(Clone)]
-pub struct SectionChoice {
-    pub pick: SectionPick,
-    pub label: String,
-}
-
-impl PartialEq for SectionChoice {
-    fn eq(&self, other: &Self) -> bool {
-        self.pick == other.pick
-    }
-}
-
-impl fmt::Display for SectionChoice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.label)
-    }
-}
-
-impl fmt::Debug for SectionChoice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("SectionChoice").field(&self.pick).finish()
-    }
-}
+pub type PickChoice = Choice<Pick>;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum SidebarMenuMessage {
@@ -280,8 +231,8 @@ pub enum SidebarMenuMessage {
     Close,
     Escape,
     Entry(Entry),
-    Folder(FolderPick),
-    Section(SectionPick),
+    Folder(Pick),
+    Section(Pick),
     NameInput(String),
     NameSubmit,
 }
@@ -479,29 +430,29 @@ pub fn room_op(space: &RoomId, room: &RoomId, entry: Entry, spot: &Spot) -> Opti
 }
 
 /// `None` opens the dialog.
-pub fn op_for_section_pick(space: &RoomId, room: &RoomId, pick: SectionPick) -> Option<SidebarOp> {
+pub fn op_for_section_pick(space: &RoomId, room: &RoomId, pick: Pick) -> Option<SidebarOp> {
     match pick {
-        SectionPick::Existing(section) => Some(SidebarOp::MoveRoomToSection {
+        Pick::Existing(section) => Some(SidebarOp::MoveRoomToSection {
             space: space.clone(),
             room: room.clone(),
             section,
         }),
-        SectionPick::New => None,
+        Pick::New => None,
     }
 }
 
 /// The user's sections except the one the room is in, then "New section".
-pub fn section_choices(custom: &[CustomSection], current: Option<u16>) -> Vec<SectionChoice> {
-    let mut out: Vec<SectionChoice> = custom
+pub fn section_choices(custom: &[CustomSection], current: Option<u16>) -> Vec<PickChoice> {
+    let mut out: Vec<PickChoice> = custom
         .iter()
         .filter(|section| Some(section.id) != current)
-        .map(|section| SectionChoice {
-            pick: SectionPick::Existing(section.id),
+        .map(|section| PickChoice {
+            id: Pick::Existing(section.id),
             label: name_or_placeholder(section.name.as_str(), MAX_NAME_CHARS),
         })
         .collect();
-    out.push(SectionChoice {
-        pick: SectionPick::New,
+    out.push(PickChoice {
+        id: Pick::New,
         label: "New section\u{2026}".to_owned(),
     });
     out
@@ -516,13 +467,13 @@ pub fn parse_section_name(text: &str) -> Result<SidebarLabel, SidebarLabelError>
 }
 
 /// `None` opens the dialog.
-pub fn op_for_pick(space: &RoomId, pick: FolderPick) -> Option<SidebarOp> {
+pub fn op_for_pick(space: &RoomId, pick: Pick) -> Option<SidebarOp> {
     match pick {
-        FolderPick::Existing(folder) => Some(SidebarOp::MoveToFolder {
+        Pick::Existing(folder) => Some(SidebarOp::MoveToFolder {
             id: space.clone(),
             folder: FolderTarget::Existing(folder),
         }),
-        FolderPick::New => None,
+        Pick::New => None,
     }
 }
 
@@ -597,7 +548,7 @@ pub fn place_of(items: &[RailItem<'_>], target: &Target) -> Option<Place> {
 }
 
 /// The folders except the one the space is in, then "New folder".
-pub fn folder_choices(items: &[RailItem<'_>], space: &RoomId) -> Vec<FolderChoice> {
+pub fn folder_choices(items: &[RailItem<'_>], space: &RoomId) -> Vec<PickChoice> {
     let mut out = Vec::new();
     let mut number = 0;
     for item in items {
@@ -612,13 +563,13 @@ pub fn folder_choices(items: &[RailItem<'_>], space: &RoomId) -> Vec<FolderChoic
             Some(name) => name_or_placeholder(name, MAX_NAME_CHARS),
             None => format!("Folder {number}"),
         };
-        out.push(FolderChoice {
-            pick: FolderPick::Existing(folder.id),
+        out.push(PickChoice {
+            id: Pick::Existing(folder.id),
             label,
         });
     }
-    out.push(FolderChoice {
-        pick: FolderPick::New,
+    out.push(PickChoice {
+        id: Pick::New,
         label: "New folder\u{2026}".to_owned(),
     });
     out
@@ -906,7 +857,7 @@ impl App {
         Task::batch([done, self.after_list_change()])
     }
 
-    pub(crate) fn pick_section(&mut self, pick: SectionPick) -> Task<Message> {
+    pub(crate) fn pick_section(&mut self, pick: Pick) -> Task<Message> {
         let Some(SidebarMenu::Card {
             target: Target::Room { space, room },
             ..
@@ -985,7 +936,7 @@ impl App {
         }
     }
 
-    pub(crate) fn pick_folder(&mut self, pick: FolderPick) -> Task<Message> {
+    pub(crate) fn pick_folder(&mut self, pick: Pick) -> Task<Message> {
         let Some(SidebarMenu::Card {
             target: Target::Space(space),
             ..
@@ -1180,8 +1131,8 @@ mod tests {
             format!("{:?}", SidebarMenuMessage::NameInput("Payroll".to_owned())),
             format!(
                 "{:?}",
-                FolderChoice {
-                    pick: FolderPick::Existing(1),
+                PickChoice {
+                    id: Pick::Existing(1),
                     label: "Payroll".to_owned()
                 }
             ),
@@ -1211,7 +1162,7 @@ mod tests {
         }
         // The operations the buttons reach, with the pick list's.
         let mut ops: Vec<SidebarOp> = seen.into_iter().filter_map(|(_, op)| op).collect();
-        ops.push(op_for_pick(&rid("!a:x"), FolderPick::Existing(2)).expect("an op"));
+        ops.push(op_for_pick(&rid("!a:x"), Pick::Existing(2)).expect("an op"));
         ops.push(op_for_name(&Purpose::NewFolder(rid("!a:x")), None).expect("an op"));
         ops.push(op_for_name(&Purpose::RenameFolder(4), None).expect("an op"));
         let kinds: std::collections::BTreeSet<String> = ops
@@ -1236,7 +1187,7 @@ mod tests {
             assert!(kinds.contains(kind), "no card reaches {kind}: {kinds:?}");
         }
         // New folder and Rename open the dialog, and the pick for them has no op.
-        assert_eq!(op_for_pick(&rid("!a:x"), FolderPick::New), None);
+        assert_eq!(op_for_pick(&rid("!a:x"), Pick::New), None);
     }
 
     #[test]
@@ -1348,12 +1299,9 @@ mod tests {
             }
         }
         // The pick list and the dialog.
-        let pick = op_for_section_pick(&space, &rid("!b:x"), SectionPick::Existing(4));
+        let pick = op_for_section_pick(&space, &rid("!b:x"), Pick::Existing(4));
         kinds.insert(kind(&pick.expect("an op")));
-        assert_eq!(
-            op_for_section_pick(&space, &rid("!b:x"), SectionPick::New),
-            None
-        );
+        assert_eq!(op_for_section_pick(&space, &rid("!b:x"), Pick::New), None);
         let label = SidebarLabel::try_from("Ops").expect("a name");
         for purpose in [
             Purpose::NewSection {
@@ -1424,21 +1372,17 @@ mod tests {
                 rooms: Vec::new(),
             },
         ];
-        let picks = |current| -> Vec<SectionPick> {
+        let picks = |current| -> Vec<Pick> {
             section_choices(&custom, current)
                 .into_iter()
-                .map(|c| c.pick)
+                .map(|c| c.id)
                 .collect()
         };
         assert_eq!(
             picks(None),
-            [
-                SectionPick::Existing(1),
-                SectionPick::Existing(2),
-                SectionPick::New
-            ]
+            [Pick::Existing(1), Pick::Existing(2), Pick::New]
         );
-        assert_eq!(picks(Some(1)), [SectionPick::Existing(2), SectionPick::New]);
+        assert_eq!(picks(Some(1)), [Pick::Existing(2), Pick::New]);
         assert_eq!(picks(Some(1)).len(), 2);
         let shown: Vec<String> = section_choices(&custom, None)
             .iter()
@@ -1500,8 +1444,8 @@ mod tests {
             ),
             format!(
                 "{:?}",
-                SectionChoice {
-                    pick: SectionPick::Existing(1),
+                PickChoice {
+                    id: Pick::Existing(1),
                     label: "Payroll".to_owned()
                 }
             ),
