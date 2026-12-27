@@ -40,6 +40,18 @@ scripts/run-perf-tests.sh --check     # every file with a perf_ test is listed i
 ```
 The values go to `target/perf/<timestamp>.jsonl`. A new `perf_` test in a file the script does not list fails `--check`, which the `lint` job runs, in the same way `integration-groups.sh --check` places a new homeserver test in a group.
 
+## Linux in a container
+The PipeWire, X11 and evdev code compiles on Linux only. `scripts/linux-container.sh` lints, builds and tests it on any machine with Docker, in an Ubuntu 26.04 image as CI's (`dev/linux-test`):
+
+```bash
+scripts/linux-container.sh lint                  # as the lint job
+scripts/linux-container.sh test                  # unit and doc tests, as the test job
+scripts/linux-container.sh capture               # needs PipeWire or X11: no CI job runs these
+scripts/linux-container.sh integration timeline  # one homeserver group
+scripts/linux-container.sh clean                 # removes the image and its volumes
+```
+It works on a copy of the working tree, uncommitted files included. The `capture` tests run with their own PipeWire, WirePlumber and X server: virtual devices only, nothing of the machine's own. Real screens, cameras, portals and GPUs stay human checks.
+
 ## Where the numbers go
 The `perf` workflow runs on pushes to `main`, on demand and on a pull request with the `perf` label. It uploads `perf.jsonl` and writes the table into the job summary, with the change against the last successful `main` run. It is not a required check. The table renders on the run's **Summary** page (the first entry on the left of the run, above the jobs); the step's log shows the same table as plain text.
 
