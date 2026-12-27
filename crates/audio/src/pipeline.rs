@@ -257,6 +257,8 @@ impl<P: FrameProcessor> Pipeline<P> {
             }
         }
         self.capture = capture;
+        // A stamp left by the old stream would count the outage as a late wake.
+        self.counters.captured_at_ns.store(0, Ordering::Relaxed);
     }
 
     pub(crate) fn replace_playback(&mut self, playback: Option<PlaybackSide>) {

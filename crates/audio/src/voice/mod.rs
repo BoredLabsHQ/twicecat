@@ -339,7 +339,8 @@ impl FrameProcessor for VoiceEngine {
             retire(&mut self.retired, enhancer);
         }
         let transmit = result.transmit && !self.muted;
-        if !transmit {
+        // A closed gate is silent by itself, after a short fade.
+        if self.muted {
             self.mic = SILENCE;
         }
         self.last_mic = self.mic;

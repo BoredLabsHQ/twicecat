@@ -329,8 +329,8 @@ fn process_with<P: FrameProcessor>(
     events: &mpsc::Sender<IoEvent>,
     mut maintain: impl FnMut(&mut Pipeline<P>),
 ) {
-    let tick = Duration::from_millis(10);
-    let mut next_tick = Instant::now() + tick;
+    let _guard = PanicReport(events);
+    let mut next_tick = Instant::now() + TICK;
     let mut captured_at = Instant::now();
     let mut timed = !pipeline.has_capture();
     while !stop.load(Ordering::Acquire) {
@@ -345,10 +345,10 @@ fn process_with<P: FrameProcessor>(
         // The timer starts from now when the microphone goes, not from the
         // ticks missed while it ran.
         if timed && !was_timed {
-            next_tick = now + tick;
+            next_tick = now + TICK;
         }
         if timed && matches!(ran, Ok(0)) && now >= next_tick {
-            next_tick += tick;
+            next_tick = tick_after(next_tick, now);
             ran = pipeline.tick().map(|()| 1);
         }
         match ran {
@@ -367,6 +367,31 @@ fn process_with<P: FrameProcessor>(
     }
 }
 
+const TICK: Duration = Duration::from_millis(10);
+
+/// Far behind (the computer slept: Windows counts that time), the missed ticks are
+/// left out instead of being run back to back.
+fn tick_after(due: Instant, now: Instant) -> Instant {
+    let next = due + TICK;
+    if now.saturating_duration_since(next) > CAPTURE_SILENT {
+        now + TICK
+    } else {
+        next
+    }
+}
+
+/// Tells the owner when the processing thread dies of a panic: a closed channel
+/// alone looks like a healthy, silent session.
+struct PanicReport<'a>(&'a mpsc::Sender<IoEvent>);
+
+impl Drop for PanicReport<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = self.0.send(IoEvent::Stopped(AudioError::Internal));
+        }
+    }
+}
+
 /// The longest the processing thread sleeps without being woken.
 const CAPTURE_WAIT: Duration = Duration::from_millis(50);
 
@@ -377,6 +402,34 @@ const CAPTURE_SILENT: Duration = Duration::from_millis(200);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ticks_missed_during_sleep_are_left_out() {
+        let due = Instant::now();
+        assert_eq!(tick_after(due, due), due + TICK);
+        let late = due + Duration::from_millis(50);
+        assert_eq!(
+            tick_after(due, late),
+            due + TICK,
+            "a short delay is made up"
+        );
+        let woke = due + Duration::from_secs(3600);
+        assert_eq!(tick_after(due, woke), woke + TICK);
+    }
+
+    #[test]
+    fn a_panic_on_the_processing_thread_is_reported() {
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let _guard = PanicReport(&tx);
+            panic!("test panic");
+        });
+        assert!(thread.join().is_err());
+        assert!(matches!(
+            rx.recv(),
+            Ok(IoEvent::Stopped(AudioError::Internal))
+        ));
+    }
 
     #[test]
     fn nothing_to_open_is_an_error() {
