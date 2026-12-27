@@ -306,7 +306,6 @@ fn header_over_header(
         match sidebar::simulate(&mut sim, op.clone(), &[]) {
             Ok(true) => {}
             Ok(false) => break,
-            // The order cannot hold this many sections.
             Err(_) => return Verdict::Refused,
         }
         let to = if dir == Dir::Up { i - 1 } else { i + 1 };

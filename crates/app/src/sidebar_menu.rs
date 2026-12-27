@@ -257,7 +257,6 @@ impl fmt::Debug for SidebarMenuMessage {
             Self::Entry(entry) => f.debug_tuple("Entry").field(entry).finish(),
             Self::Folder(pick) => f.debug_tuple("Folder").field(pick).finish(),
             Self::Section(pick) => f.debug_tuple("Section").field(pick).finish(),
-            // The user's own text: only its length.
             Self::NameInput(text) => write!(f, "NameInput(<{} chars>)", text.chars().count()),
             Self::NameSubmit => f.write_str("NameSubmit"),
         }

@@ -334,7 +334,6 @@ fn grid(area: Size, count: usize) -> Vec<Rectangle> {
     (0..count)
         .map(|i| {
             let (row, col) = (i / columns, i % columns);
-            // A short last row is centred.
             let in_row = if row + 1 == rows {
                 count - row * columns
             } else {
@@ -479,7 +478,6 @@ impl VideoModel {
             CoreEvent::VideoDevices(devices) => self.devices = Some(devices),
             CoreEvent::ScreenSources(sources) => self.on_sources(sources),
             CoreEvent::VideoSettings(settings) => {
-                // What was said about the last change is about that change.
                 self.adjusted.clear();
                 self.settings = Some(settings);
             }
@@ -500,9 +498,7 @@ impl VideoModel {
             CoreEvent::LocalVideo(local) => {
                 self.camera_busy = false;
                 self.share_busy = false;
-                // Starting the camera in a call stops its preview.
                 self.drop_ended_preview();
-                // What was said about a track that is off is over.
                 if local.camera.is_none() {
                     self.sending.remove(&VideoKind::Camera);
                 }
@@ -575,7 +571,6 @@ impl VideoModel {
     pub fn on_error(&mut self, _error: &CoreError) {
         self.camera_busy = false;
         self.share_busy = false;
-        // A preview that could not start is not running.
         if self.preview.is_none() {
             self.ui.preview = false;
         }
@@ -644,7 +639,8 @@ impl CurrentCall {
 
 impl App {
     /// The tracks shown right now, so the others are asked to stop: those of the stage while it is
-    /// on screen, and the one in the full-screen view.
+    /// on screen, and the one in the full-screen view. A tile is wanted before its feed, which
+    /// follows the track list by a moment.
     fn shown_tracks(&self) -> HashSet<VideoTrackId> {
         let mut shown = HashSet::new();
         let Some(call) = self.calls.call.as_ref() else {
@@ -653,7 +649,6 @@ impl App {
         let video = &self.calls.video;
         if self.stage_visible() {
             for tile in tiles(video, call) {
-                // Its feed follows the track list by a moment: the track is already wanted.
                 if let Some(track) = tile.track
                     && !tile.camera_off
                 {
@@ -698,7 +693,6 @@ impl App {
             let before = video.asked.get(&track).copied();
             let now = match (wanted, before) {
                 (Some(w), _) => Some(w),
-                // Hidden: said once, with the last size.
                 (None, Some(b)) if b.visible => Some(Asked {
                     visible: false,
                     ..b
@@ -855,12 +849,12 @@ impl App {
         self.send(Command::ListScreenSources)
     }
 
+    /// Where the system picks the source, it asks after this.
     fn start_share(&mut self) -> Task<Message> {
         let video = &mut self.calls.video;
         let Some(picker) = video.picker.as_ref() else {
             return Task::none();
         };
-        // Where the system picks, it asks after this.
         let ready = picker.system_picker || picker.selected.is_some();
         if !ready || video.share_busy || self.calls.call.is_none() {
             return Task::none();
@@ -877,13 +871,13 @@ impl App {
         })
     }
 
+    /// Shown at once; the core's echo replaces it.
     fn set_screen_quality(&mut self, quality: VideoQuality) -> Task<Message> {
         let mut settings = self.calls.video.settings_or_default();
         if settings.screen_quality == quality {
             return Task::none();
         }
         settings.screen_quality = quality;
-        // Shown at once; the core's echo replaces it.
         self.calls.video.settings = Some(settings.clone());
         self.send(Command::UpdateVideoSettings(settings))
     }

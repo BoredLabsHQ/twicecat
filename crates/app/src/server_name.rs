@@ -53,9 +53,10 @@ enum Authority {
     Unsupported,
 }
 
-/// The SDK's URL parser percent-decodes and IDNA-maps the host, reads `0x7f.1`
-/// as an address and takes look-alike characters as separators, so only
-/// [`Authority::Plain`] is contacted.
+/// The SDK's URL parser percent-decodes and IDNA-maps the host, reads `0x7f.1` as an address and
+/// takes look-alike characters as separators, so only [`Authority::Plain`] is contacted. A last
+/// label that starts with a digit is read as an IPv4 address (`127.1`, `0x7f.1`, `2130706433`):
+/// only a plain quad is kept.
 fn read_authority(authority: &str) -> Authority {
     if authority.contains(['@', '\\', '%']) {
         return Authority::Hides;
@@ -100,8 +101,6 @@ fn read_authority(authority: &str) -> Authority {
     {
         return Authority::Unsupported;
     }
-    // The parser reads a last label that starts with a digit as an IPv4 address
-    // (`127.1`, `0x7f.1`, `2130706433`): only a plain quad is kept.
     let numeric_last = host
         .rsplit('.')
         .next()
@@ -160,7 +159,6 @@ fn locate_authority(
     let scheme = ["https", "http"]
         .into_iter()
         .find(|name| lower.strip_prefix(name).is_some_and(|r| r.starts_with(':')));
-    // The core takes no other scheme.
     if scheme.is_none()
         && lower
             .split(['/', '?', '#'])

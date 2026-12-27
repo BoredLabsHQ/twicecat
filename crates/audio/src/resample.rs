@@ -14,8 +14,8 @@ use crate::frame::{FRAME_LEN, Frame, SAMPLE_RATE};
 /// Room to adjust the ratio for clock drift, which nothing does yet.
 const MAX_RATIO_RELATIVE: f64 = 1.1;
 
+/// 128 taps are transparent for voice, with about 1.3 ms of delay at 48 kHz.
 fn sinc(ratio: f64, fixed: FixedAsync) -> Result<Async<f32>, AudioError> {
-    // 128 taps: transparent for voice, about 1.3 ms of delay at 48 kHz.
     let mut params = SincInterpolationParameters::new(128, WindowFunction::BlackmanHarris2);
     params.interpolation = SincInterpolationType::Cubic;
     Async::new_sinc(ratio, MAX_RATIO_RELATIVE, &params, FRAME_LEN, 1, fixed)

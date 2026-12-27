@@ -91,7 +91,6 @@ pub(crate) fn attachment_config(
         }),
         MediaKind::File => AttachmentInfo::File(BaseFileInfo { size }),
     };
-    // Only pictures carry the caller's preview.
     let thumbnail = match (&a.thumbnail, a.kind) {
         (Some(t), MediaKind::Image) => Some(thumbnail(t)?),
         _ => None,

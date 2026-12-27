@@ -174,10 +174,9 @@ pub(crate) fn generate_session_id() -> String {
     std::mem::take(&mut *hex(&bytes))
 }
 
-/// 32 random bytes, hex encoded.
+/// 32 random bytes, hex encoded. From a CSPRNG seeded from the OS.
 pub(crate) fn generate_store_passphrase() -> Zeroizing<String> {
     let mut bytes = Zeroizing::new([0u8; 32]);
-    // A CSPRNG seeded from the OS.
     rand::fill(&mut bytes[..]);
     hex(&*bytes)
 }

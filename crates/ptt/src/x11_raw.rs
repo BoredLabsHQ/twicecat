@@ -43,10 +43,10 @@ impl RawListener {
 }
 
 impl Drop for RawListener {
+    /// An error means the connection is gone, and the thread with it.
     fn drop(&mut self) {
         let wake =
             xproto::ClientMessageEvent::new(32, self.window, xproto::AtomEnum::NONE, [0_u32; 5]);
-        // An error means the connection is gone, and the thread with it.
         let _ = self
             .conn
             .send_event(false, self.window, xproto::EventMask::NO_EVENT, wake);

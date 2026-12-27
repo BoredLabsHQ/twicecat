@@ -22,6 +22,8 @@ fn erb_to_freq(erb: f32) -> f32 {
 }
 
 /// FFT bins in each ERB band, lowest first; they add up to `fft_size / 2 + 1`.
+/// Low bands are narrower than a bin: they get `min_bins` and take the extra
+/// from the next bands.
 pub(crate) fn erb_widths(
     rate: usize,
     fft_size: usize,
@@ -37,8 +39,6 @@ pub(crate) fn erb_widths(
     for (i, width) in widths.iter_mut().enumerate() {
         let edge = (erb_to_freq((i + 1) as f32 * step) / bin_hz).round() as i64;
         let mut bins = edge - previous - borrowed;
-        // Low bands are narrower than a bin: give them `min_bins` and take
-        // the extra from the next bands.
         if bins < min_bins as i64 {
             borrowed = min_bins as i64 - bins;
             bins = min_bins as i64;
@@ -137,7 +137,6 @@ impl Stft {
             *t = x * w;
         }
         self.analysis_mem.copy_from_slice(input);
-        // Cannot fail: the buffers have the planned lengths.
         let _ = self
             .forward
             .process_with_scratch(&mut self.time, out, &mut self.scratch_fwd);
@@ -146,11 +145,10 @@ impl Stft {
         }
     }
 
-    /// Overlap-add.
+    /// Overlap-add. A real signal's DC and Nyquist bins have no imaginary part.
     pub(crate) fn synthesis(&mut self, spec: &[Complex32], out: &mut [f32]) {
         debug_assert_eq!(out.len(), self.hop);
         self.spec.copy_from_slice(spec);
-        // A real signal's DC and Nyquist bins have no imaginary part.
         if let Some(first) = self.spec.first_mut() {
             first.im = 0.0;
         }

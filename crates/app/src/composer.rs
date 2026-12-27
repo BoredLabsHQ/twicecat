@@ -640,12 +640,10 @@ impl Composer {
                 (typed, items[selected].glyph.to_owned(), None)
             }
             _ => {
-                // The cursor left the token: the list is stale.
                 self.suggestions = Suggestions::Closed;
                 return None;
             }
         };
-        // The token is the sigil and the query, ending at the cursor.
         self.replace(line, end - (query.len() + 1), end, text);
         if let Some(mention) = mention
             && self.mentions.len() < MAX_MENTIONS
@@ -700,7 +698,6 @@ impl Composer {
                 true
             }
             Mode::Edit(_) => {
-                // The buffer holds the old message, not a draft.
                 self.restore_draft();
                 true
             }
@@ -919,7 +916,6 @@ pub fn outgoing(composer: &Composer, room_id: &RoomId) -> Outgoing {
     match build(composer, room_id, kind, format, body) {
         Some(message) => Outgoing::Send(message),
         None if command => {
-            // The name runs from the slash to the first whitespace.
             let name = text
                 .trim_end()
                 .trim_start_matches('/')

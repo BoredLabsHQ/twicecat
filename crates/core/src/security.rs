@@ -181,7 +181,6 @@ fn map_recovery_error(error: &RecoveryError, what: &'static str) -> CoreError {
     match error {
         RecoveryError::BackupExistsOnServer => CoreError::Internal(BACKUP_EXISTS.into()),
         RecoveryError::Sdk(e) => map_sdk_error(e, what),
-        // The key does not decode, or fails the secret store's MAC check.
         RecoveryError::SecretStorage(SecretStorageError::SecretStorageKey(_)) => {
             CoreError::Internal(WRONG_KEY.into())
         }
@@ -291,9 +290,9 @@ fn reset_uploaded(
     }
 }
 
-/// The master key (base64) the homeserver holds for `me`: `None` when the
-/// request failed, `Some(None)` when the account has no identity there.
-/// Bypasses the Olm machine, so it cannot change the local store.
+/// The master key (base64) the homeserver holds for `me`: `None` when the request failed,
+/// `Some(None)` when the account has no identity there. Bypasses the Olm machine, so it cannot
+/// change the local store. An unreadable key still counts as present; it matches no local key.
 async fn server_master_key(client: &Client, me: &UserId) -> Option<Option<String>> {
     let mut request = get_keys::v3::Request::new();
     request.device_keys.insert(me.to_owned(), Vec::new());
@@ -301,7 +300,6 @@ async fn server_master_key(client: &Client, me: &UserId) -> Option<Option<String
     let Some(raw) = response.master_keys.get(me) else {
         return Some(None);
     };
-    // Unreadable still counts as present; it matches no local key.
     Some(Some(
         raw.deserialize()
             .ok()
@@ -328,20 +326,18 @@ async fn local_master_key(client: &Client, me: &UserId) -> Option<String> {
         .map(|key| key.to_base64())
 }
 
+/// An identity the server has stays there, so the server is asked only until it is confirmed.
 async fn read_status(client: &Client, op: &IdentityOp) -> SecurityStatus {
     let encryption = client.encryption();
     let Some(me) = client.user_id() else {
         return SecurityStatus::default();
     };
-    // Also asks the server for the own identity when it is not known yet.
     let devices = encryption.has_devices_to_verify_against().await;
     let local = encryption
         .get_user_identity(me)
         .await
         .ok()
         .map(|identity| identity.is_some());
-    // An identity the server has stays there, so the request is made only until
-    // it is confirmed.
     let server = if local == Some(true) {
         if op.server_identity_seen.load(Ordering::Acquire) {
             Some(true)
@@ -407,15 +403,15 @@ async fn forward_status(
     }
 }
 
-/// One round of the status forwarder. Returns `false` when the receiver is
-/// gone.
+/// One round of the status forwarder. Returns `false` when the receiver is gone.
 ///
-/// The `paused` lock is held from before the read until the status is sent: no
-/// status goes out while an identity operation has the sync paused (a front end
-/// reacting to it would run against a stopped sync and send queue), and no
-/// operation can start in between and have its half-done state read.
-/// `op.rounds` is bumped before the lock is released, which is what
-/// [`announce_end`] waits for.
+/// The `paused` lock is held from before the read until the status is sent, so
+/// no status goes out while an identity operation has the sync paused, and none
+/// can start in between and have its half-done state read. `op.rounds` is bumped
+/// before the lock is released: [`announce_end`] waits for it.
+///
+/// After an announced end the status goes out even when it equals the last one: the front end waits
+/// for it, and a second reset in a row ends like the first.
 async fn forward_round(
     op: &IdentityOp,
     last: &mut Option<SecurityStatus>,
@@ -427,9 +423,6 @@ async fn forward_round(
         let _gate = op.lock_keys(&paused).await;
         read.await
     };
-    // After an announced end the status goes out even when it equals the last
-    // one sent: the front end waits for it, and a second reset in a row ends in
-    // the same status as the first.
     if op.announce.swap(false, Ordering::AcqRel) {
         *last = None;
     }
@@ -459,23 +452,17 @@ impl From<CoreError> for Stop {
 /// ask the server.
 const FORWARDER_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Ends the hold on the paused sync of `bootstrap` or `reset` and wakes the
-/// status forwarder.
+/// Ends the hold on the paused sync of `bootstrap` or `reset`, and waits for the
+/// status forwarder's next round (at most [`FORWARDER_WAIT`]).
 ///
-/// - After a success it announces the end and waits for the forwarder's round,
-///   so that the status goes out before the operation's answer and a front end
-///   never has to guess the end from a status.
-/// - An attempt that stopped for the password changed nothing, so it announces
-///   nothing. It still waits: a status sent after the front end gave the
-///   password could look like the end of the second attempt.
-/// - Any other failure is reported at once; the front end ends its wait on the
-///   failure itself.
+/// After a success the status thus goes out before the operation's answer. An
+/// attempt that stopped for the password announces no end, but waits too: a
+/// status sent later could look like the end of the next attempt. Any other
+/// failure is reported at once.
 ///
-/// The order does not rest on the fairness of the lock. `op.rounds` is
-/// subscribed while `paused` is still held, and the forwarder bumps it only
-/// while holding `paused` after it sent, so a bump seen after the guard is
-/// dropped belongs to a round that read after this operation's work. If the
-/// forwarder is gone, the wait ends after [`FORWARDER_WAIT`].
+/// `op.rounds` is subscribed while `paused` is still held, and the forwarder
+/// bumps it only while it holds `paused`, so a bump seen here belongs to a round
+/// that read after this operation's work.
 async fn announce_end(
     op: &IdentityOp,
     refresh: &Notify,
@@ -490,7 +477,6 @@ async fn announce_end(
     drop(paused);
     refresh.notify_one();
     if result.is_ok() || !announce {
-        // An error only means that the counter is gone.
         let _ = tokio::time::timeout(FORWARDER_WAIT, rounds.changed()).await;
     }
 }
@@ -549,7 +535,6 @@ impl IdentityOp {
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .ok()
             .map(|_| {
-                // A cancel that came while nothing ran does not apply.
                 self.cancelled.store(false, Ordering::Release);
                 IdentityPermit(self.clone())
             })
@@ -613,9 +598,10 @@ impl SecurityTasks {
         self.tasks.shutdown().await;
     }
 
-    /// Runs one identity operation in the background, or answers `Busy` while
-    /// another runs. The spawned task holds the permit until the work ends, so
-    /// the work cannot drop it early by not mentioning it.
+    /// Runs one identity operation in the background, or answers `Busy` while another runs. The
+    /// spawned task holds the permit until the work ends, so the work cannot drop it early by not
+    /// mentioning it. The slot is freed before the answer, so a front end that reacts to it can
+    /// start the next operation.
     fn spawn_identity<F, Fut>(
         &mut self,
         events: &mpsc::Sender<CoreEvent>,
@@ -633,8 +619,6 @@ impl SecurityTasks {
             let result = match fut {
                 Some((permit, fut)) => {
                     let result = fut.await;
-                    // Free the slot before the answer, so a front end that
-                    // reacts to it can start the next operation.
                     drop(permit);
                     result
                 }
@@ -724,7 +708,8 @@ impl SecurityTasks {
         });
     }
 
-    /// Restores the secrets with a recovery key or passphrase.
+    /// Restores the secrets with a recovery key or passphrase. Importing the private keys signs
+    /// this device; a keys query must not run in between, so the import holds the keys gate.
     pub(crate) fn recover(
         &mut self,
         client: &Client,
@@ -736,8 +721,6 @@ impl SecurityTasks {
         let op = self.identity.clone();
         self.spawn_identity(events, ActionKind::Recovery, move || async move {
             let result = {
-                // Importing the private keys signs this device; a keys query
-                // must not run in between.
                 let _gate = op.keys_gate.lock().await;
                 recover_task(&client, &key).await
             };
@@ -1080,7 +1063,6 @@ async fn bootstrap_flow<A: BootstrapApi>(
 ) -> Result<(), Stop> {
     let first = match bootstrap_plan(api.server_has_identity().await, api.local_identity().await) {
         BootstrapPlan::AlreadySetUp => {
-            // Brings an identity this client had not seen into the store.
             api.sync_identity().await;
             return Ok(());
         }
@@ -1320,7 +1302,8 @@ async fn read_user_trust(client: &Client, user: &UserId) -> Option<UserTrust> {
     Some(map_user_trust(identity))
 }
 
-/// Sends `UserTrust` for `user` now and whenever it changes.
+/// Sends `UserTrust` for `user` now and whenever it changes. Asks the server first: the stored
+/// identity can predate a reset.
 async fn watch_user_trust(client: Client, user: OwnedUserId, events: mpsc::Sender<CoreEvent>) {
     let mut updates = match client.encryption().user_identities_stream().await {
         Ok(stream) => stream.boxed(),
@@ -1334,7 +1317,6 @@ async fn watch_user_trust(client: Client, user: OwnedUserId, events: mpsc::Sende
             return;
         }
     };
-    // The stored identity can predate a reset.
     let _ = client.encryption().request_user_identity(&user).await;
     let mut last: Option<UserTrust> = None;
     loop {
@@ -1570,11 +1552,10 @@ async fn send_devices(client: &Client, events: &mpsc::Sender<CoreEvent>, failure
     let _ = events.send(event).await;
 }
 
-/// Sends `Devices` now, and again whenever the crypto store's devices change
-/// and the list differs from the last one. Only a failure of the first read is
-/// reported; later ones keep the list.
+/// Sends `Devices` now, and again whenever the crypto store's devices change and the list differs
+/// from the last one. Only a failure of the first read is reported; later ones keep the list.
+/// Subscribes before the first read, so no change in between is lost.
 async fn watch_devices(client: Client, events: mpsc::Sender<CoreEvent>) {
-    // Subscribe before the first read, so no change in between is lost.
     let mut updates = client
         .encryption()
         .devices_stream()

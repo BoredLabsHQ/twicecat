@@ -4981,6 +4981,14 @@ A review of all source code (not tests, scripts or configuration): bugs, comment
 What the review left: comments, duplicates and long functions. No bug fixes.
 
 - [x] 12. Duplicates merged, unused code removed, functions that mixed jobs split. Ten-line blocks that occur more than once: 121 before, 19 after. Functions over 100 lines: 28 before, 18 after. Most of the rest are a `match` with one short arm per message, which stay whole. Three small differences: the command line masks U+061C in names too, a reply quote skips a first line made only of a few more invisible characters, and two PipeWire thread errors have a more general text. (review.12)
+- [x] 13. Comments moved from inside functions to above them, or dropped; the long blocks shortened. Only comment lines change. Comments inside functions: 972 before, 488 after. (review.13)
+
+**Checked** on the whole branch:
+- Windows: format, clippy, 3,198 unit tests, the doc tests, `check-core-api.sh`, `check-app-deps.sh`, `integration-groups.sh --check`, `run-perf-tests.sh --check`, `check-font-assets.sh`. The GPU converter tests (`hw_vulkan`) on an NVIDIA and an Intel GPU.
+- Linux (container): clippy with all features, 3,281 unit and doc tests, the PipeWire, screen and camera capture tests, and the homeserver groups timeline, calls and e2ee.
+- The UI gallery drawn before and after the clean-up at the same moment: all 1,092 screens are the same.
+
+**Not run:** macOS, a real Linux desktop, calls with real devices, the homeserver groups matrix and noise-reduction.
 
 ## Clean-up human checkpoint
 - [ ] Human (Linux desktop with a GPU): share a screen on Wayland: the picture is right, also after resizing the window that is shared (the DMA-BUF path has no test here).

@@ -266,7 +266,6 @@ impl OwnMembership {
     async fn restart_delayed_leave(&self) -> Result<(), Failure> {
         let mut guard = self.delay_id.lock().await;
         let Some(id) = guard.clone() else {
-            // The homeserver has no delayed events.
             return Ok(());
         };
         match update_delayed_leave(&self.client, id, UpdateAction::Restart).await {

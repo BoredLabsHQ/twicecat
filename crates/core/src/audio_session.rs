@@ -352,8 +352,8 @@ impl Drop for AudioSession {
     }
 }
 
-/// Reports levels, stats and device problems, drains the unused outgoing stream
-/// (mic test), and closes the devices at the end.
+/// Reports levels, stats and device problems, drains the unused outgoing stream (mic test), and
+/// closes the devices at the end. On a blocking thread: closing joins the audio thread.
 async fn report(
     mode: Mode,
     io: AudioIo,
@@ -434,7 +434,6 @@ async fn report(
             last_running = running;
         }
     }
-    // Closing joins the audio thread.
     let _ = tokio::task::spawn_blocking(move || drop(io)).await;
 }
 

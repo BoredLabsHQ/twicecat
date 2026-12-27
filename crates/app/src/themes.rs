@@ -211,13 +211,12 @@ fn read_colour(entry: &Value) -> Option<Color> {
 }
 
 /// A missing token takes the built-in value silently; one that is not understood takes it and is
-/// counted.
+/// counted. Deep nesting is an error, by serde_json's recursion limit (128).
 pub fn parse(bytes: &[u8]) -> Result<(Tokens, ParseNotes), FileProblem> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(FileProblem::TooLarge);
     }
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
-    // serde_json's recursion limit (128) makes deep nesting an error.
     let value: Value = serde_json::from_slice(bytes).map_err(|_| FileProblem::NotJson)?;
     let Some(group) = value.get("color").and_then(Value::as_object) else {
         return Err(FileProblem::NoColours);
@@ -321,7 +320,6 @@ async fn load_off_thread_with(load: impl FnOnce() -> Loaded + Send + 'static) ->
             let _ = sender.send(load());
         })
         .ok()?;
-    // A panic drops the sender without a value.
     receiver.await.ok()
 }
 
@@ -416,7 +414,8 @@ fn list_theme_files(entries: fs::ReadDir) -> FoundFiles {
     }
 }
 
-/// Adds the file's theme, or a line that says why not, to `loaded`.
+/// Adds the file's theme, or a line that says why not, to `loaded`. Names that differ only in ASCII
+/// capitals are one theme; the first spelling is kept.
 fn load_file(path: &Path, name: &str, suffix: Suffix, loaded: &mut Loaded) {
     let label = match suffix {
         Suffix::Light => format!("{name} (light)"),
@@ -452,7 +451,6 @@ fn load_file(path: &Path, name: &str, suffix: Suffix, loaded: &mut Loaded) {
         say(Note::Problem(problem));
         return;
     }
-    // Names that differ only in ASCII capitals are one theme; the first spelling is kept.
     let name = loaded
         .themes
         .iter()

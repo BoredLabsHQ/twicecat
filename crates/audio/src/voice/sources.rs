@@ -77,7 +77,6 @@ impl Source {
     /// Fills `chunk` from the ring, with silence for what is missing; returns
     /// how many samples were.
     fn take_frame(&mut self) -> usize {
-        // Trim a source that runs ahead of our clock.
         let queued = self.ring.slots();
         if queued > SOURCE_MAX_QUEUED {
             let excess = queued - SOURCE_MAX_QUEUED;
@@ -201,7 +200,6 @@ impl VoiceEngine {
                 .fetch_add(missing as u64, Ordering::Relaxed);
         }
 
-        // Every frame, quiet or not.
         let batched = self.clean_batch();
         self.select_cleaners();
 
@@ -220,7 +218,6 @@ impl VoiceEngine {
                     if cleaner.enhance(&mut source.chunk).is_ok() {
                         SourceCleaning::Running
                     } else {
-                        // The voice plays as it came.
                         if let Some(cleaner) = source.cleaner.take() {
                             retire(&mut self.retired, cleaner);
                         }
@@ -228,7 +225,6 @@ impl VoiceEngine {
                     }
                 }
                 Some(_) if quiet => {
-                    // What the cleaner would leave of a quiet voice.
                     for s in &mut source.chunk {
                         *s *= self.cleaner_floor;
                     }

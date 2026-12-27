@@ -137,7 +137,6 @@ pub(crate) fn open(
             target: target.clone(),
         });
         if config.echo_reference {
-            // The device the call plays on.
             info.echo_reference = Some(stream_info(target.as_deref(), &devices.outputs));
             let (producer, consumer) = rtrb::RingBuffer::new(ring_len(SAMPLE_RATE));
             reference = Some(CaptureSide::new(consumer, SAMPLE_RATE)?);
@@ -267,7 +266,8 @@ fn capture(stream: &pw::stream::Stream, data: &mut StreamData) {
     }
 }
 
-/// Runs in the real-time data loop. Silence when the ring runs dry.
+/// Runs in the real-time data loop. Silence when the ring runs dry. `requested` is 0 when the graph
+/// does not say; one quantum then.
 fn playback(stream: &pw::stream::Stream, data: &mut StreamData) {
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return;
@@ -282,7 +282,6 @@ fn playback(stream: &pw::stream::Stream, data: &mut StreamData) {
     let written = match chunk.data() {
         Some(bytes) => {
             let room = bytes.len() / SAMPLE_BYTES;
-            // `requested` is 0 when the graph does not say; one quantum then.
             let frames = if requested == 0 {
                 room.min(crate::frame::FRAME_LEN)
             } else {
@@ -314,7 +313,6 @@ fn state_changed(data: &mut StreamData, new: StreamState) {
             return;
         }
         StreamState::Error(message) => message,
-        // Lost after it ran: the device went away and nothing took over.
         StreamState::Unconnected if data.streaming => "the stream was disconnected".into(),
         _ => return,
     };

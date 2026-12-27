@@ -1,34 +1,11 @@
 //! The built-in colour theme "Twicecat", and the checks every theme passes ([`resolve`]).
 //!
 //! A theme is 15 colour [`Tokens`]. [`map_tokens`] turns them into iced's [`Palette`] and the app's
-//! [`Semantic`] colours, so a screen never names a token:
+//! [`Semantic`] colours, so a screen never names a token.
 //!
-//! | App field | Token |
-//! |---|---|
-//! | `Palette.background`, `Semantic.sidebar` | `void` |
-//! | `Semantic.surface` | `surface` |
-//! | `Semantic.surface_raised` | `surface-raised` |
-//! | `Semantic.message_hover` | `surface-overlay` |
-//! | `Semantic.selection`, `Semantic.message_highlight` | `accent-wash` |
-//! | `Palette.text` | `ink` |
-//! | `Semantic.muted` | `ink-muted` |
-//! | `Palette.primary`, `Semantic.highlight` | `accent-bright` |
-//! | `Semantic.badge`, `Semantic.speaking` | `accent` |
-//! | `Semantic.badge_text`, `Semantic.highlight_text` | `on-accent` |
-//! | `Semantic.border` | `line-strong` |
-//! | `Semantic.focus` | `focus` |
-//! | `Palette.danger` | `live` |
-//! | `Palette.success` | `ok` |
-//! | `Palette.warning` | `warn` |
-//! | `Semantic.shield_red` | `live` (glyph: `on-accent`, kept only if it reaches 4.5:1) |
-//! | `Semantic.shield_grey` | `ink-muted` (glyph: `on-accent`, kept only if it reaches 4.5:1) |
-//! | `Semantic.danger_soft` | derived: `surface-raised` mixed 15 % toward `live` |
-//!
-//! The design has no sidebar token, so `sidebar == background` is intended.
-//!
-//! Two departures from the design's components: primary buttons fill with `accent-bright`, because
-//! the app uses `primary` as text too, where the design allows only that; and the mention badge is
-//! `accent-bright`, because the app tells mentions from unread counts by colour.
+//! The sidebar has the background's colour: the design gives it none of its own. Two things differ
+//! from the design: primary buttons fill with `accent-bright`, because the app uses `primary` as
+//! text too, and so does the mention badge, as the app tells mentions from unread counts by colour.
 
 use iced::theme::{Mode, Palette};
 use iced::{Color, Theme, color};
@@ -620,7 +597,6 @@ fn status_alike(t: &Tokens) -> bool {
     // The accents are the focus ring's siblings by design (17 apart in the built-in theme), so no
     // bound there.
     let ring_against = [t.live, t.ok, t.warn, t.ink, t.ink_muted, t.line_strong];
-    // The unread pill and the speaking ring against the error and the grey shield.
     ring_against.iter().any(|&c| close(t.focus, c))
         || close(t.accent, t.live)
         || close(t.accent, t.ink_muted)
@@ -700,12 +676,11 @@ fn verify(t: &Tokens) -> Result<(), Refusal> {
 /// Checks `tokens` and makes them safe to show:
 ///
 /// - **V1** a colour that is not finite, in range and opaque takes the built-in value;
-/// - **V2** the five backgrounds and the error tint must be all dark or all light, else the theme
-///   is refused (which makes V3 always solvable);
-/// - **V3** a colour below its least contrast on a surface is mixed toward white or black just far
+/// - **V2** the backgrounds and the error tint must be all dark or all light, else the theme is
+///   refused (which makes V3 always solvable);
+/// - **V3** a colour with too little contrast on a surface is mixed toward white or black just far
 ///   enough: 4.5:1 for text, 3:1 for other marks;
-/// - **V4** colours that must not be mistaken for each other are refused when closer than 20
-///   (CIE76);
+/// - **V4** colours that must not be mistaken for each other are refused when closer than 20 (CIE76);
 /// - **V5** the selected and hovered rows must show, else refused.
 ///
 /// The final colours are checked again. The caller sets the result's name and `both_modes`.

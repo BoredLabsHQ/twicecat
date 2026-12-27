@@ -111,17 +111,18 @@ impl Drop for PwThread {
 
 type Body = Box<dyn FnOnce() + Send>;
 
+/// A panic must not unwind into C.
 unsafe extern "C" fn start(arg: *mut c_void) -> *mut c_void {
     // SAFETY: `arg` is the boxed body `spawn` leaked for this thread, taken
     // back exactly once, here.
     let body = unsafe { Box::from_raw(arg.cast::<Body>()) };
-    // A panic must not unwind into C.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
     std::ptr::null_mut()
 }
 
-/// Without `utils`, PipeWire's defaults make the thread. `body` runs once the
-/// utilities know it, so it may ask for real-time priority at once.
+/// Without `utils`, PipeWire's defaults make the thread. `body` runs once the utilities know it
+/// (the real-time module lists a thread only after it started), so it may ask for real-time
+/// priority at once.
 pub(crate) fn spawn(
     utils: Option<ThreadUtils>,
     name: &str,
@@ -131,7 +132,6 @@ pub(crate) fn spawn(
     props.insert("thread.name", name);
     let (known, wait) = mpsc::sync_channel::<()>(1);
     let body: Body = Box::new(move || {
-        // The real-time module lists a new thread only after it started.
         if wait.recv().is_ok() {
             body();
         }
@@ -201,11 +201,10 @@ pub(crate) fn make_current_realtime(utils: Option<ThreadUtils>) -> Realtime {
     }
 }
 
-/// 0: not real-time.
+/// 0: not real-time. The fields after the command name, which may hold spaces and parentheses,
+/// start at field 3: `rt_priority` (field 40) is at index 37.
 fn current_rt_priority() -> Option<u32> {
     let stat = std::fs::read_to_string("/proc/thread-self/stat").ok()?;
-    // The fields after the command name, which may hold spaces and parentheses,
-    // start at field 3: `rt_priority` (field 40) is at index 37.
     let rest = &stat[stat.rfind(')')? + 1..];
     rest.split_whitespace().nth(37)?.parse().ok()
 }

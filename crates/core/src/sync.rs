@@ -38,9 +38,9 @@ const JITTER: f64 = 0.2;
 
 /// Delay before reconnect attempt number `attempt` (1-based): 1 s, 2 s, 4 s,
 /// ... capped at 60 s, with the jitter applied after the cap. `jitter_unit` is
-/// a uniform sample in `[0, 1]`; 0.5 means no jitter.
+/// a uniform sample in `[0, 1]`; 0.5 means no jitter. 2^6 s already exceeds the
+/// cap, so the bounded exponent cannot overflow.
 pub(crate) fn backoff_delay(attempt: u32, jitter_unit: f64) -> Duration {
-    // 2^6 s already exceeds the cap, so the bounded exponent cannot overflow.
     let exponent = attempt.saturating_sub(1).min(6);
     let base = (BACKOFF_BASE * 2u32.pow(exponent)).min(BACKOFF_CAP);
     let unit = if jitter_unit.is_nan() {
@@ -52,15 +52,12 @@ pub(crate) fn backoff_delay(attempt: u32, jitter_unit: f64) -> Duration {
 }
 
 /// Stops the sync service while an identity operation creates new private
-/// cross-signing keys. The sync sends the SDK's `/keys/query` requests, and a
-/// response with the old identity processed after the new private keys exist
-/// makes the SDK drop them for good.
+/// cross-signing keys: a `/keys/query` response with the old identity processed
+/// after that makes the SDK drop the new keys for good.
 ///
-/// `SyncService::stop` returns only when both sync tasks have ended, but one
-/// query can still be in flight: the SDK also sends requests in a task that a
-/// stop does not wait for, and has no public way to wait for it. A reset that
-/// loses that race reports an error (`security::reset_complete`) and can be
-/// repeated.
+/// One query can still be in flight: the SDK also sends them in a task that a stop
+/// does not wait for. A reset that loses that race reports an error
+/// (`security::reset_complete`) and can be repeated.
 pub(crate) struct SyncPause<P = SdkTarget> {
     target: Arc<P>,
     /// Held while paused; the supervisor's `restart` waits for it, so a failure
@@ -107,8 +104,8 @@ impl SdkTarget {
 }
 
 impl PauseTarget for SdkTarget {
+    /// Whether `SyncService::stop` has something to stop.
     fn is_running(&self) -> bool {
-        // The states `SyncService::stop` acts on.
         matches!(self.service.state().get(), State::Running | State::Offline)
     }
 
@@ -169,6 +166,9 @@ impl<P: PauseTarget> SyncPause<P> {
     ///
     /// The stop runs in its own task: an abort of the caller must not interrupt
     /// `SyncService::stop`, which can leave SDK tasks running.
+    ///
+    /// A panic in the target leaves the state unknown: both then count as on,
+    /// so that they are switched on again.
     pub(crate) async fn pause(&self) -> Paused<P> {
         let guard = self.gate.clone().lock_owned().await;
         let target = self.target.clone();
@@ -179,8 +179,6 @@ impl<P: PauseTarget> SyncPause<P> {
             target.stop().await;
             (was_running, queue_was_enabled)
         });
-        // A panic in the target leaves the state unknown: assume both were on,
-        // so that they are switched on again.
         let (was_running, queue_was_enabled) = stopped.await.unwrap_or((true, true));
         Paused {
             held: Some(Held {
@@ -240,6 +238,8 @@ impl<P: PauseTarget> Paused<P> {
 }
 
 impl<P: PauseTarget> Drop for Paused<P> {
+    /// Without a runtime (it is shutting down) there is nothing left to keep
+    /// alive.
     fn drop(&mut self) {
         let Some(held) = self.held.take() else {
             return;
@@ -247,8 +247,6 @@ impl<P: PauseTarget> Drop for Paused<P> {
         if held.ending.load(Ordering::SeqCst) {
             return;
         }
-        // Without a runtime (it is shutting down) there is nothing left to keep
-        // alive.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(held.restore());
         }
@@ -430,27 +428,18 @@ pub(crate) async fn run_supervised<C, S, F>(
 const OFFLINE_CYCLE_LIMIT: u32 = 3;
 
 /// Publishes sync state changes and restarts the service after a failure, with
-/// a growing delay.
+/// a growing delay. Returns when the stream ends, the sink has no listener, or
+/// on `cancel`, which is checked between steps only.
 ///
-/// The SDK sets `Running` as soon as `start` returns, before any request has
-/// succeeded. So a `Running` is *stable* only once it has lasted
-/// [`STABLE_RESET`]; only then do the attempt and unstable-cycle counts reset
-/// (checked when the next failure arrives).
+/// The SDK sets `Running` before any request has succeeded, so a `Running`
+/// counts as stable, and clears the counts, only after [`STABLE_RESET`]. The
+/// state stream coalesces: the same state twice in a row means a missed one, and
+/// so an unstable cycle.
 ///
-/// The state stream coalesces, so a repeated state proves a missed transition,
-/// and with it an unstable cycle: an `Offline` with no `Running` since the last
-/// failure missed a `Running`, and a `Running` right after a `Running` missed
-/// an `Offline`.
-///
-/// - `Error` or an unexpected `Terminated`: back off, then restart.
-/// - `Offline` is left to the SDK's offline mode. But the SDK returns to
-///   `Running` at once whenever `/versions` answers, so a server that answers
-///   it while sync keeps failing would loop with no delay. After
-///   [`OFFLINE_CYCLE_LIMIT`] unstable cycles in a row the supervisor stops the
-///   service, backs off and restarts it.
-///
-/// `cancel` is checked between steps, never inside `stop` or `restart`. Returns
-/// when the stream ends, the sink has no listener, or on cancellation.
+/// `Offline` is left to the SDK, which goes back to `Running` whenever
+/// `/versions` answers. A server that answers it while sync keeps failing would
+/// loop with no delay, so after [`OFFLINE_CYCLE_LIMIT`] unstable cycles the
+/// service is stopped and restarted like after an error.
 pub(crate) async fn supervise<C, S, K>(
     control: &C,
     initial: State,

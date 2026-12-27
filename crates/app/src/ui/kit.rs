@@ -374,16 +374,15 @@ pub fn toggle_labelled_button<'a, M: Clone + 'a>(
     tip(button, words)
 }
 
-/// [`toggle_icon_button`] whose action reads differently from its icon
-/// ("Unmute" on a muted microphone).
+/// [`toggle_icon_button`] whose action reads differently from its icon ("Unmute" on a muted
+/// microphone). The tick is always there, and clear while off, so the widget tree and the button's
+/// width do not change with the state.
 pub fn toggle_icon_button_labelled<'a, M: Clone + 'a>(
     icon: Icon,
     active: bool,
     words: impl IntoFragment<'a>,
     on_press: M,
 ) -> Element<'a, M> {
-    // Always there, and clear while off, so the widget tree and the button's
-    // width do not change with the state.
     let mark = container(icons::icon(Icon::Check)).style(move |_: &Theme| container::Style {
         text_color: (!active).then_some(Color::TRANSPARENT),
         ..container::Style::default()
@@ -450,14 +449,13 @@ pub fn menu_style(theme: &Theme, status: pick_list::Status) -> pick_list::Style 
 
 const OUTLINE: f32 = 1.5;
 
-/// iced's own unchecked outline is about 1.3:1, and its disabled checked box
-/// looks unchecked. Here the outline is 3:1 or more on the cards, and a
-/// disabled checked box keeps a fill and a mark.
+/// iced's own unchecked outline is about 1.3:1, and its disabled checked box looks unchecked. Here
+/// the outline is 3:1 or more on the cards, and a disabled checked box keeps a fill and a mark. A
+/// hovered fill moves away from the background, so it keeps its distance from the card on a light
+/// theme and on a dark one.
 pub fn checkbox_style(theme: &Theme, status: checkbox::Status) -> checkbox::Style {
     let palette = theme.palette();
     let sem = theme::semantic(theme);
-    // Away from the background, so a hovered fill keeps its distance from the
-    // card on a light theme and on a dark one.
     let away = if theme.extended_palette().is_dark {
         Color::WHITE
     } else {

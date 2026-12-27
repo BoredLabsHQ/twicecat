@@ -91,8 +91,9 @@ impl OpenThread {
     }
 }
 
-/// Builds the thread-focused timeline of `root` and starts forwarding it as
-/// `ThreadDiff`s.
+/// Builds the thread-focused timeline of `root` and starts forwarding it as `ThreadDiff`s. The SDK
+/// has no status for a thread's pagination: it starts at Idle and `paginate_task` reports the
+/// changes.
 pub(crate) async fn open(
     room: &Room,
     room_id: &RoomId,
@@ -113,8 +114,6 @@ pub(crate) async fn open(
         .map_err(|_| CoreError::Internal("could not open the thread".into()))?;
     let (items, stream) = timeline.subscribe().await;
     let (room_id, event_id) = (room_id.clone(), EventId::from(root.as_str()));
-    // The SDK has no status for a thread's pagination: this starts at Idle and
-    // `paginate_task` reports the changes.
     let idle = CoreEvent::ThreadPagination {
         room_id: room_id.clone(),
         root: event_id.clone(),

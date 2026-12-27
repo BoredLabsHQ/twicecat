@@ -284,6 +284,7 @@ mod x11 {
         }
     }
 
+    /// X11 keycodes are the kernel's (evdev) codes plus 8.
     fn run(raw: &RawEvents, key: KeyBinding, shared: &Shared) {
         let mut keys = KeyWatch::new(key);
         while let Some(event) = raw.next() {
@@ -299,7 +300,6 @@ mod x11 {
                     break;
                 }
             };
-            // X11 keycodes are the kernel's (evdev) codes plus 8.
             if let Some(name) = keycode.checked_sub(8).and_then(super::key_name)
                 && let Some(on) = keys.key(&name, down)
             {

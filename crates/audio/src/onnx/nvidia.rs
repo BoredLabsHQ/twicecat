@@ -105,14 +105,12 @@ fn dlls_in(dir: &Path) -> Vec<PathBuf> {
     dlls
 }
 
-/// Loads every DLL in `dir` and keeps it loaded. One that fails is skipped: the
-/// provider that needs it then fails to start and the next one, or the CPU,
-/// runs.
+/// Loads every DLL in `dir` and keeps it loaded. One that fails is skipped: the provider that needs
+/// it then fails to start and the next one, or the CPU, runs. `LOAD_WITH_ALTERED_SEARCH_PATH` is
+/// only defined for an absolute path; the directory can come from a variable as given.
 #[cfg(target_os = "windows")]
 fn preload_dir(dir: &Path) {
     use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library};
-    // `LOAD_WITH_ALTERED_SEARCH_PATH` is only defined for an absolute path;
-    // the directory can come from a variable as given.
     let Ok(dir) = std::path::absolute(dir) else {
         tracing::warn!("could not resolve {}", dir.display());
         return;

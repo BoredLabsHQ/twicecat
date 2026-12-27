@@ -182,6 +182,7 @@ impl MjpegPool {
 }
 
 impl Drop for MjpegPool {
+    /// Closing the queue ends the workers once their frame is done.
     fn drop(&mut self) {
         if self.dropped > 0 {
             tracing::debug!(
@@ -189,7 +190,6 @@ impl Drop for MjpegPool {
                 "camera frames dropped while both MJPEG decoders were busy"
             );
         }
-        // Closing the queue ends the workers once their frame is done.
         self.jobs.take();
         for worker in self.workers.drain(..) {
             let _ = worker.join();

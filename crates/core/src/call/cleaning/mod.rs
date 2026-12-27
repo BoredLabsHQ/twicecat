@@ -1,12 +1,10 @@
 //! Cleaning other people's voices: which remote voices get a DeepFilterNet3
-//! filter of their own on this device, and each voice's status for the
-//! participant list. One per call, shared by its SFU connections (they feed one
-//! voice engine).
+//! filter of their own, and each voice's status. One per call, shared by its SFU
+//! connections.
 //!
-//! The model is compiled once per call; models and filters are made off the
-//! audio thread. With the GPU setting the call loads one bank (a batched graph,
-//! one row per voice) instead, and the CPU filters take over for the rest of
-//! the call when no GPU starts or the bank gives up.
+//! Models and filters are made off the audio thread. With the GPU setting the call
+//! loads one bank (a batched graph, one row per voice) instead; the CPU filters
+//! take over for the rest of the call when no GPU starts or the bank gives up.
 
 mod policy;
 #[cfg(test)]
@@ -140,7 +138,6 @@ fn on_gpu(entry: &mut Entry, gpu: &mut Gpu, voice: &Voice) -> State {
             _ => State::AwaitingModel,
         };
     };
-    // `decide` keeps the voices under the number of rows.
     let Some(row) = rows.iter().position(|taken| !taken) else {
         return State::Failed;
     };
@@ -381,7 +378,6 @@ impl Cleaning {
                     let _ = voice_control(&voice).set_source_cleaner(entry.source, None);
                     State::Plain
                 }
-                // A filter on its way is dropped when it arrives.
                 (false, State::AwaitingModel | State::Creating) => State::Plain,
                 (_, state) => state,
             };
@@ -635,7 +631,6 @@ fn publish(inner: &Inner, decisions: &HashMap<String, Decision>) {
                     State::Cleaned | State::Row(_) => match entry.flag.get() {
                         SourceCleaning::Running | SourceCleaning::Quiet => CleaningStatus::Cleaned,
                         SourceCleaning::OverLimit => CleaningStatus::Skipped(SkipReason::Limit),
-                        // Handed over, not plugged in yet.
                         SourceCleaning::None => CleaningStatus::Starting,
                     },
                     State::Failed => CleaningStatus::Skipped(SkipReason::Unavailable),

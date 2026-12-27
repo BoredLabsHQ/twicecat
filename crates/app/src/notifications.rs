@@ -373,11 +373,11 @@ const MAX_WAITING: usize = 16;
 static WAITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl Notifier for SystemNotifier {
+    /// If the thread cannot start, `tx` drops with the closure and the stream ends.
     fn show(&self, request: Request) -> Task<Message> {
         let (tx, rx) = mpsc::unbounded_channel();
         #[cfg(all(unix, not(target_os = "macos")))]
         let closers = self.closers.clone();
-        // If the thread cannot start, `tx` drops with the closure and the stream below ends.
         let _ = std::thread::Builder::new()
             .name("notification".into())
             .spawn(move || {
@@ -395,13 +395,13 @@ impl Notifier for SystemNotifier {
         )
     }
 
+    /// On a thread of its own: WinRT is never waited on from the UI thread.
     fn dismiss(&self, ids: &[u32]) {
         #[cfg(all(unix, not(target_os = "macos")))]
         crate::locks::unpoisoned(self.closers.lock()).close(ids);
         #[cfg(windows)]
         if !ids.is_empty() {
             let ids = ids.to_vec();
-            // WinRT is never waited on from the UI thread.
             let _ = std::thread::Builder::new()
                 .name("notification".into())
                 .spawn(move || remove_toasts(&ids));

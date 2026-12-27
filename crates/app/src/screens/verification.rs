@@ -117,8 +117,8 @@ pub fn step_caption(phase: &Phase) -> String {
     }
 }
 
-/// The caption below says the same in words, so colour is never the only sign.
-/// Always three tags and two arrows.
+/// The caption below says the same in words, so colour is never the only sign. Always three tags
+/// and two arrows. Never in the call colours: red in a security flow means danger.
 fn steps(phase: &Phase) -> Element<'static, Message> {
     let at = step(phase);
     let mut line = Row::new().spacing(tokens::S).align_y(Center);
@@ -130,7 +130,6 @@ fn steps(phase: &Phase) -> Element<'static, Message> {
                     .style(kit::muted),
             );
         }
-        // Never the call colours: red in a security flow means danger.
         let chip: Element<'static, Message> = match at {
             Some(current) if n < current || (n == 2 && current == 2) => {
                 icon_tag(Icon::Check, name.to_owned(), false)
@@ -150,8 +149,9 @@ fn steps(phase: &Phase) -> Element<'static, Message> {
     .into()
 }
 
-/// Another person's whole user ID is shown, since the server name at its end is
-/// what tells two people apart.
+/// Another person's whole user ID is shown, since the server name at its end is what tells two
+/// people apart. The monospace face keeps look-alike letters apart. Another account's name is its
+/// ID already, so the second line is there only when the name was cut.
 fn peer_block(model: &VerificationModel) -> Element<'_, Message> {
     let who: Element<'_, Message> = if model.own_account {
         tag("Your other session")
@@ -162,7 +162,6 @@ fn peer_block(model: &VerificationModel) -> Element<'_, Message> {
         row![who].spacing(tokens::S),
         words(model.name.as_str())
             .size(tokens::TITLE)
-            // The monospace face keeps look-alike letters apart.
             .font(if model.own_account {
                 fonts::BODY_SEMIBOLD
             } else {
@@ -171,8 +170,6 @@ fn peer_block(model: &VerificationModel) -> Element<'_, Message> {
             .width(Fill),
     ]
     .spacing(tokens::XS);
-    // Another account's name is its ID already: the second line is there only
-    // when the name was cut.
     if !model.own_account && model.user_id != model.name {
         lines = lines.push(
             words(model.user_id.as_str())

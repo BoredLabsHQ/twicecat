@@ -126,6 +126,7 @@ fn choices<T: Copy>(
     }
 }
 
+/// For a range, its ends and its default stand for it.
 fn list_of<T: Copy + pw::spa::pod::CanonicalFixedSizedPod>(choice: &Choice<T>) -> Vec<T> {
     match &choice.1 {
         ChoiceEnum::None(v) => vec![*v],
@@ -135,7 +136,6 @@ fn list_of<T: Copy + pw::spa::pod::CanonicalFixedSizedPod>(choice: &Choice<T>) -
         } => std::iter::once(*default)
             .chain(alternatives.iter().copied())
             .collect(),
-        // A range: its ends (and its default) stand for it.
         ChoiceEnum::Range { default, min, max }
         | ChoiceEnum::Step {
             default, min, max, ..

@@ -2,13 +2,9 @@
 //! ship: a rising chime when this device joins, the same notes falling when the
 //! user leaves, a softer blip when someone else joins.
 //!
-//! The engine plays the join cue only after a successful join (not a repeat
-//! join or a reconnect) and the leave cue only for `Command::LeaveCall`.
-//!
 //! Cues are mixed into the call's playback, so they are part of the echo
-//! canceller's reference. The microphone can still pick one up from speakers
-//! when echo cancellation is off, or faintly before it has converged; the cues
-//! are short and quiet (about -24 dBFS at the default 60 %) to keep that small.
+//! canceller's reference. They are short and quiet, as a microphone can still pick
+//! one up when echo cancellation is off or has not converged.
 
 use std::f32::consts::TAU;
 use std::sync::OnceLock;

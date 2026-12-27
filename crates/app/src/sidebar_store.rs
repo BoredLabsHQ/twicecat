@@ -56,7 +56,6 @@ impl fmt::Debug for SidebarAnswer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SidebarAnswer")
             .field("account", &"<redacted>")
-            // A layout's own `Debug` shows counts only.
             .field("load", &self.load)
             .finish()
     }
@@ -184,7 +183,8 @@ impl DiskSidebar {
     }
 
     /// Call it with the `writing` lock held. `None` when another job already
-    /// covered this request.
+    /// covered this request. Holds only the write lock, so a request from the
+    /// UI never waits for the disk.
     fn run_pending(
         paths: &DataPaths,
         accounts: &Mutex<HashMap<UserId, Account>>,
@@ -193,8 +193,6 @@ impl DiskSidebar {
         let pending = unpoisoned(accounts.lock())
             .get_mut(account)
             .and_then(|a| a.pending.take())?;
-        // Only the write lock is held here, so a request from the UI never
-        // waits for the disk.
         let applied = match pending {
             Pending::Write(layout) => Applied {
                 removed: false,
@@ -234,12 +232,12 @@ impl DiskSidebar {
         }
     }
 
+    /// A layout of another account is never written to this account's file.
     pub(crate) fn save_job(
         &self,
         account: &UserId,
         layout: SidebarLayout,
     ) -> impl Future<Output = bool> + Send + 'static {
-        // A layout of another account is never written to this account's file.
         let ours = layout.account == *account;
         if ours {
             self.request(account, Pending::Write(layout));
@@ -291,7 +289,6 @@ impl DiskSidebar {
                     (true, true) => ResetOutcome::Removed,
                     (true, false) => ResetOutcome::Failed,
                     (false, true) => ResetOutcome::Overtaken,
-                    // The later write failed too: the old layout is still there.
                     (false, false) => ResetOutcome::Failed,
                 };
                 match Self::run_pending(&paths, &accounts, &account) {

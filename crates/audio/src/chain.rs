@@ -177,6 +177,7 @@ impl Limiter {
     /// Per-frame gain recovery towards 1 (50 ms to recover fully).
     const RELEASE: f32 = 0.2;
 
+    /// A lower gain applies at once; recovery is interpolated across the frame.
     fn process(&mut self, frame: &mut Frame) {
         let peak = frame.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
         let needed = if peak > Self::CEILING {
@@ -190,8 +191,6 @@ impl Limiter {
         } else {
             (self.gain + Self::RELEASE).min(needed)
         };
-        // A lower gain applies at once; recovery is interpolated across the
-        // frame.
         let attack = end < start;
         for (i, s) in frame.iter_mut().enumerate() {
             let g = if attack {
@@ -270,10 +269,9 @@ impl CaptureChain {
         self.retired.take()
     }
 
+    /// Drops one not yet collected, which happens only when two are replaced within one frame.
     fn retire(&mut self, enhancer: Option<Box<dyn Enhancer>>) {
         if enhancer.is_some() {
-            // Drops one not yet collected: only when two are replaced within
-            // one frame.
             self.retired = enhancer;
         }
     }
@@ -310,7 +308,6 @@ impl CaptureChain {
         if !self.settings.echo_cancellation {
             return;
         }
-        // sonora needs somewhere to write the unused render output.
         let _ = self
             .front
             .process_render_f32(&[&played[..]], &mut [&mut self.scratch[..]]);

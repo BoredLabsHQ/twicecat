@@ -87,10 +87,10 @@ impl ViewStore for DiskView {
         })
     }
 
+    /// Best effort: a view that cannot be kept is only not remembered.
     fn save(&self, account: &UserId, space: Option<RoomId>) -> Task<()> {
         let (paths, account) = (self.paths.clone(), account.clone());
         Task::future(async move {
-            // Best effort: a view that cannot be kept is only not remembered.
             let _ = blocking::run(move || paths.write_view_space(&account, space.as_ref())).await;
         })
     }

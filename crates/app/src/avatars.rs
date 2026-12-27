@@ -92,7 +92,8 @@ impl Avatars {
         fresh
     }
 
-    /// Ignores an ID that was never requested.
+    /// Ignores an ID that was never requested. A dropped picture stays in `requested`: asking again
+    /// would storm the core.
     pub fn answer(&mut self, id: &AvatarId, image: Option<AvatarImage>) {
         if !self.requested.contains(id) {
             return;
@@ -108,7 +109,6 @@ impl Avatars {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            // Stays in `requested`: asking again would storm the core.
             self.states.remove(&oldest);
         }
     }

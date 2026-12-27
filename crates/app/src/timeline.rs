@@ -103,9 +103,9 @@ fn clean_width(width: f32) -> f32 {
     }
 }
 
+/// Whole characters only, so it truncates.
 fn chars_per_line(width: f32, indent_chars: usize) -> usize {
     let usable = (clean_width(width) - INDENT_PX - SIDE_PAD_PX).max(0.0);
-    // Truncation is the point: whole characters only.
     let chars = (usable / CHAR_W) as usize;
     chars.saturating_sub(indent_chars).max(MIN_CHARS_PER_LINE)
 }
@@ -885,7 +885,6 @@ impl TimelineView {
     pub fn pagination_changed(&mut self, state: PaginationState) -> Effects {
         self.pagination = state;
         if state != PaginationState::Loading {
-            // A new period: a request may be sent again.
             self.requested_at = None;
             if let Some(jump) = &mut self.jump {
                 jump.asked = false;

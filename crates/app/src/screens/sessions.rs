@@ -72,7 +72,6 @@ fn page(app: &App, window_height: f32) -> Element<'_, Message> {
     ]
     .spacing(tokens::M)
     .align_y(iced::Center);
-    // Always there, so the list below keeps its place.
     let mut bars = Column::new().spacing(tokens::S);
     if let Some(notice) = &model.notice {
         bars = bars.push(banner_with(
@@ -103,7 +102,6 @@ fn page(app: &App, window_height: f32) -> Element<'_, Message> {
             for device in devices {
                 rows = rows.push(device_row(model, device, now));
             }
-            // The scrollbar takes room of its own, so it never covers a button.
             scrollable(rows)
                 .spacing(tokens::S)
                 .width(Fill)
@@ -309,11 +307,11 @@ fn reauth_card(model: &SessionsModel) -> Element<'_, Message> {
     modal(body, PROMPT_WIDTH)
 }
 
+/// The way out of the danger comes first, away from the sign-out.
 fn logout_card<'a>() -> Element<'a, Message> {
     let body = column![
         words("Sign out?").size(tokens::HEADLINE),
         banner(Severity::Warning, LOGOUT_WARNING),
-        // The way out of the danger comes first, away from the sign-out.
         primary_button(
             "Set up recovery",
             Some(msg(SessionsMessage::LogoutSetupRecovery))

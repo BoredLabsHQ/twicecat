@@ -1,14 +1,11 @@
 //! Ringing (MSC4075 call notifications, MSC4310 declines) in matrix-js-sdk
 //! v43's format, as Element Call 0.26.1 sends them. The first member to join
-//! sends the notification, referencing its membership event; a callee's decline
-//! references the notification.
+//! sends the notification, which a callee's decline references.
 //!
-//! Receiving follows js-sdk's `parseCallNotificationContent`, with one
-//! difference: js-sdk also requires an open `org.matrix.msc4143.rtc.slot` state
-//! event, which Element Call never creates for `m.call.member` calls, so a
-//! missing slot event counts as open here (a closed one still stops the ring).
-//! Sticky events (MSC4354) are not used: notifications go out as regular
-//! events, js-sdk's fallback.
+//! Unlike js-sdk's `parseCallNotificationContent`, a missing
+//! `org.matrix.msc4143.rtc.slot` state event counts as open: Element Call never
+//! creates one for `m.call.member` calls. Notifications go out as regular events,
+//! not sticky ones (MSC4354).
 
 use serde_json::{Value, json};
 
@@ -99,7 +96,6 @@ pub(crate) fn parse_notification(
     if sender == rx.own_user {
         return None;
     }
-    // A withdrawn sticky notification is empty but for its key.
     let object = content.as_object()?;
     if object.keys().all(|k| k == "msc4354_sticky_key") {
         return None;

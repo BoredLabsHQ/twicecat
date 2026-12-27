@@ -199,7 +199,6 @@ impl App {
                     return Task::none();
                 }
                 match Chord::from_press(&key, modifiers) {
-                    // A modifier alone: keep waiting for the key.
                     None => Task::none(),
                     Some(Err(refusal)) => {
                         self.shortcuts_ui.note = Some(refusal_note(refusal));

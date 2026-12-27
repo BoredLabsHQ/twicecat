@@ -65,7 +65,6 @@ fn title_of(app: &App, items: &[RailItem<'_>], target: &Target) -> String {
                 || "Folder".to_owned(),
                 |name| name_or_placeholder(name, MAX_NAME_CHARS),
             ),
-        // These have their own title: see `section_card` and `room_card`.
         Target::Section { .. } | Target::Room { .. } | Target::FlatRoom(_) | Target::List(_) => {
             String::new()
         }

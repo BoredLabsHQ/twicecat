@@ -134,6 +134,7 @@ pub struct VerificationModel {
 }
 
 impl VerificationModel {
+    /// A device name is cut from the end, a user ID only in the middle: its server name is last.
     pub fn new(id: VerificationId, peer: &VerificationPeer) -> Self {
         let raw = if peer.own_account {
             peer.device_name
@@ -142,7 +143,6 @@ impl VerificationModel {
         } else {
             None
         };
-        // A device name is cut from the end, a user ID only in the middle: its server name is last.
         let name = match raw {
             Some(raw) => name_or_placeholder(raw, MAX_PEER_NAME_CHARS),
             None => elide_middle(peer.user_id.as_str(), MAX_PEER_NAME_CHARS),
@@ -205,7 +205,6 @@ impl VerificationModel {
             VerificationPhase::Done => Phase::Done,
             VerificationPhase::Cancelled { reason } => Phase::Cancelled(reason),
         };
-        // The code is a one-time secret: dropped as soon as no QR phase shows.
         if !self.phase.needs_qr() {
             self.qr = None;
         }
@@ -262,7 +261,6 @@ impl App {
             Some(shown) => shown.queued = Some(Box::new(model)),
             None => self.verification = Some(model),
         }
-        // The request is on screen or queued: the identity screen may ask again later.
         self.security.asked_other_device = false;
         Task::none()
     }
@@ -334,7 +332,6 @@ impl App {
         }
         if message == M::Close {
             if model.is_over() {
-                // Arming again: a click meant for Close must not land on the queued card's Accept.
                 self.verification = model.queued.take().filter(|q| !q.is_over()).map(|q| *q);
                 if let Some(next) = self.verification.as_ref().map(|m| m.id.clone()) {
                     return self.start_arming(&next);

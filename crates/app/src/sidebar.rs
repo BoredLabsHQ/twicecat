@@ -45,10 +45,10 @@ pub enum FolderTarget {
 }
 
 impl fmt::Debug for FolderTarget {
+    /// Without the name, which is the user's own text.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Existing(id) => f.debug_tuple("Existing").field(id).finish(),
-            // The name is the user's own text.
             Self::New(name) => f
                 .debug_struct("New")
                 .field("named", &name.is_some())
@@ -241,7 +241,6 @@ impl fmt::Debug for SidebarModel {
         f.debug_struct("SidebarModel")
             .field("state", &self.state)
             .field("account", &self.account.as_ref().map(|_| "<redacted>"))
-            // The layout's own `Debug` shows counts only.
             .field("layout", &self.layout)
             .finish()
     }
@@ -276,8 +275,6 @@ impl SidebarModel {
                 self.layout = Some(layout);
                 self.state = SidebarState::Loaded;
             }
-            // Another account's layout must not get here: treat it as no
-            // answer.
             SidebarLoad::Layout(_) | SidebarLoad::Unavailable => {}
             SidebarLoad::Default => {
                 self.layout = Some(SidebarLayout::new(account.clone()));
@@ -510,6 +507,8 @@ fn new_section(
     Ok(Change::Done)
 }
 
+/// A full order is refused before `fits` is checked, so the state does not become `Full` and other
+/// changes stay possible.
 fn move_section(
     layout: &mut SidebarLayout,
     space: RoomId,
@@ -528,8 +527,6 @@ fn move_section(
     let mut swapped = drawn;
     swapped.swap(at, to);
     let order = merge_order(swapped, &record.order);
-    // Refused here, before `fits` is checked, so the state does not
-    // become `Full` and other changes stay possible.
     if order.len() > MAX_SECTION_KEYS {
         return Err(Refused::Full);
     }
@@ -817,7 +814,6 @@ fn move_to_folder(
                 return Ok(Change::Nothing);
             }
             take_out(layout, &id).ok_or(Refused::Unknown)?;
-            // The folder may have moved if the space's own folder dissolved.
             let folder = folder_mut(layout, folder).ok_or(Refused::Unknown)?;
             folder.spaces.push(id);
         }
@@ -829,7 +825,6 @@ fn move_to_folder(
                 RailEntry::Folder(FolderLayout {
                     id: new_id,
                     name,
-                    // Closed, so the rail shows its preview.
                     open: false,
                     spaces: vec![id],
                 }),

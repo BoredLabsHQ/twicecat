@@ -254,7 +254,8 @@ pub(super) enum CaptureEvent {
 /// The capture, and the token that restores the choice next time.
 type OpenedShare = Result<Result<(Captured, Option<String>), CaptureError>, tokio::task::JoinError>;
 
-/// Never resolves while there is nothing to wait for. Cancellation safe.
+/// Never resolves while there is nothing to wait for. Cancellation safe. A device often adds or
+/// removes several nodes at once: one listing answers for all.
 pub(super) async fn next_capture_event(captures: &mut Captures) -> CaptureEvent {
     let pending = async {
         match captures.pending.as_mut() {
@@ -266,8 +267,6 @@ pub(super) async fn next_capture_event(captures: &mut Captures) -> CaptureEvent 
         Some(ended) = captures.ended.recv() => CaptureEvent::Ended(ended),
         opened = pending => CaptureEvent::Opened(opened),
         Some(()) = captures.cameras_changed.recv() => {
-            // A device often adds or removes several nodes at once: one listing
-            // for all.
             while captures.cameras_changed.try_recv().is_ok() {}
             CaptureEvent::CamerasChanged
         }
@@ -644,7 +643,6 @@ impl Engine {
         let Some(call) = self.call.as_mut() else {
             return;
         };
-        // An older capture of a share since replaced is no news.
         if call.capture_serial(kind) != Some(serial) {
             return;
         }
@@ -668,7 +666,6 @@ impl Engine {
                     .await;
                 return;
             }
-            // Aborted by `StopScreenShare`, which answered already.
             Err(e) if e.is_cancelled() => return,
             Err(_) => {
                 let error = CoreError::Internal("the screen picker task failed".into());
@@ -736,7 +733,6 @@ impl Engine {
                     Err(_) => None,
                 };
                 if started.is_none() {
-                    // The list stands; only hot-plug is missing.
                     tracing::info!("cameras coming and going will not be noticed");
                 }
                 self.captures.watcher = started;
@@ -993,8 +989,8 @@ impl Engine {
         self.video_encoders.as_ref().expect("found above")
     }
 
-    /// Loaded from disk on first use. A file that cannot be used is reported
-    /// once and replaced by the defaults in memory.
+    /// Loaded from disk on first use. A file that cannot be used is reported once and replaced by
+    /// the defaults in memory. A file edited by hand may hold values out of bounds.
     async fn video_settings(&mut self) -> &VideoSettings {
         if self.video_settings.is_none() {
             let paths = self.config.data.clone();
@@ -1007,7 +1003,6 @@ impl Engine {
             if let Some(problem) = loaded.problem {
                 self.emit(CoreEvent::Error(problem)).await;
             }
-            // A file edited by hand may hold values out of bounds.
             let (settings, changes) = loaded.settings.validated();
             if !changes.is_empty() {
                 self.emit(CoreEvent::VideoSettingsAdjusted(changes)).await;
@@ -1026,8 +1021,6 @@ impl Engine {
         let to_save = settings.clone();
         let saved = blocking(move || {
             if !to_save.remember_screen_choice {
-                // A token that stays is harmless: it is never read while
-                // "remember" is off.
                 let _ = paths.remove_screen_restore_token();
             }
             video_settings::save(&paths, &to_save)

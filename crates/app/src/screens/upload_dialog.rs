@@ -90,9 +90,9 @@ fn drop_hint<'a>() -> Element<'a, Message> {
         .into()
 }
 
+/// The real preview size only for a lone picture; a list, or a file with no picture, gets the small
+/// box.
 fn preview_box<'a>(entry: &Entry, alone: bool) -> Element<'a, Message> {
-    // The real preview size only for a lone picture; a list, or a file with no
-    // picture, gets the small box.
     let has_picture = matches!(&entry.state, EntryState::Ready(p) if p.preview.is_some());
     let scale = if alone && has_picture { 1.0 } else { 2.5 };
     let (w, h) = (PREVIEW_MAX.0 as f32 / scale, PREVIEW_MAX.1 as f32 / scale);
@@ -123,6 +123,7 @@ fn preview_box<'a>(entry: &Entry, alone: bool) -> Element<'a, Message> {
         .into()
 }
 
+/// The name breaks inside a word, so its end (the extension) is always drawn.
 fn entry_row<'a>(entry: &Entry, alone: bool) -> Element<'a, Message> {
     let detail: Element<'a, Message> = match &entry.state {
         EntryState::Loading => words("Reading\u{2026}")
@@ -138,8 +139,6 @@ fn entry_row<'a>(entry: &Entry, alone: bool) -> Element<'a, Message> {
             .style(iced::widget::text::danger)
             .into(),
     };
-    // Breaks inside a word, so the end of a long file name (its extension) is
-    // always drawn.
     let label = column![words(file_title(&entry.name)), detail]
         .spacing(tokens::XS)
         .width(Fill);

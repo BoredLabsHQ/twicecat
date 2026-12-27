@@ -1,19 +1,14 @@
 //! Selectable message text: drag, word and line click, Ctrl+C and a context
-//! menu.
+//! menu. iced 0.14 has none, so [`selectable_rich`] puts a selection on top of a
+//! `rich_text`, which keeps its own layout, drawing and link clicks.
 //!
-//! iced 0.14 has no selectable text, so [`selectable_rich`] wraps a `rich_text`
-//! element, which keeps its own layout, drawing and link clicks, and puts a
-//! selection on top.
+//! Hit testing uses "shadow" paragraphs, one per hard line, built at the first
+//! press: `Paragraph::hit_test` drops the line number
+//! (`iced_graphics-0.14.0/src/text/paragraph.rs:262`). [`Model`] maps their
+//! offsets to the block's.
 //!
-//! Hit testing and the selection rectangles use "shadow" paragraphs, one per
-//! hard (`\n`-separated) line, built at the first press: `Paragraph::hit_test`
-//! returns an offset inside one hard line and drops the line number
-//! (`iced_graphics-0.14.0/src/text/paragraph.rs:262`). [`Model`] maps those to
-//! block offsets.
-//!
-//! Only one selection exists in the window: a press outside a widget clears its
-//! own. Only displayed text is copied (a hidden spoiler is the word "Spoiler"),
-//! and nothing here logs it.
+//! One selection exists in the window: a press outside a widget clears its own.
+//! Only displayed text is copied (a hidden spoiler is the word "Spoiler").
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -424,14 +419,14 @@ impl State {
             .filter(|range| !range.is_empty())
     }
 
+    /// The next press rebuilds the model and the paragraphs; keeping them would grow the state of
+    /// every block ever pressed.
     fn clear(&mut self) -> bool {
         let had = self.selection.is_some() || !self.quads.is_empty();
         self.selection = None;
         self.dragging = false;
         self.quads.clear();
         if self.menu.is_none() {
-            // The next press rebuilds both; keeping them would grow the state
-            // of every block ever pressed.
             self.model = None;
             self.shadow = None;
         }
@@ -929,7 +924,6 @@ impl<Link: Clone + 'static, M> MenuOverlay<'_, '_, Link, M> {
     fn close(&mut self) {
         self.state.menu = None;
         if self.state.selection.is_none() {
-            // As in `State::clear`.
             self.state.model = None;
             self.state.shadow = None;
         }
@@ -1049,7 +1043,6 @@ impl<Link: Clone + 'static, M: Clone> overlay::Overlay<M, Theme, iced::Renderer>
                     shell.capture_event();
                 } else {
                     self.close();
-                    // The click that dismisses the menu does nothing else.
                     if *button == mouse::Button::Left {
                         shell.capture_event();
                     }

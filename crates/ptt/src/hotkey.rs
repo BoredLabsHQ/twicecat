@@ -27,6 +27,7 @@ pub(crate) struct Hotkeys {
 }
 
 impl Hotkeys {
+    /// The event channel is global, so what an earlier service left is dropped first.
     pub(crate) fn start(key: KeyBinding, shared: Arc<Shared>) -> Option<Self> {
         let hotkey = key.hotkey();
         let registered = GlobalHotKeyManager::new().and_then(|manager| {
@@ -43,7 +44,6 @@ impl Hotkeys {
                 return None;
             }
         };
-        // The event channel is global: drop what an earlier service left.
         while GlobalHotKeyEvent::receiver().try_recv().is_ok() {}
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();

@@ -34,7 +34,6 @@ fn mask_chars(chars: &[char]) -> Vec<char> {
             blank_range(&mut out, i, end);
             i = end;
         } else if c == '/' && next == Some('*') {
-            // Block comments nest.
             let (mut depth, mut j) = (1, i + 2);
             while j < chars.len() && depth > 0 {
                 if chars[j] == '/' && chars.get(j + 1) == Some(&'*') {
@@ -71,7 +70,6 @@ fn mask_chars(chars: &[char]) -> Vec<char> {
             blank_range(&mut out, i + 1, j);
             i = j + 1;
         } else if c == '\'' {
-            // A character literal ('x', '\n'), not a lifetime ('a).
             if next == Some('\\') {
                 let end = chars[i + 2..]
                     .iter()
@@ -147,7 +145,6 @@ pub fn production_part(source: &str) -> String {
             .or_else(|| text.strip_prefix("pub(crate) "))
             .unwrap_or(&text)
             .starts_with("mod ");
-        // An inline module has its brace on the item line; `mod x;` has none.
         if is_module && text.contains('{') {
             let line_end = line_starts.get(k + 1).copied().unwrap_or(masked.len());
             let open = masked[line_starts[k]..line_end]
@@ -159,7 +156,6 @@ pub fn production_part(source: &str) -> String {
             for c in &mut out[line_starts[n]..end] {
                 *c = blank(*c);
             }
-            // Resume at the line after the module's closing brace.
             n = line_starts.partition_point(|&s| s < end);
         } else {
             n = k;

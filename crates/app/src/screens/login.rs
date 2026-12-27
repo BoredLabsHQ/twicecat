@@ -228,7 +228,6 @@ fn credential_fields(form: &LoginForm, busy: bool, enter: Option<Message>) -> El
         ),
         kit::field(
             "Password",
-            // Never shown and never copied.
             text_input("Password", form.password.expose())
                 .style(kit::text_input_style)
                 .id(PASSWORD_ID)
@@ -244,6 +243,8 @@ fn credential_fields(form: &LoginForm, busy: bool, enter: Option<Message>) -> El
     .into()
 }
 
+/// The field scrolls and would hide the end of the address, so where the sign-in goes is written
+/// out under it.
 fn server_section(server: &str, busy: bool, enter: Option<Message>) -> Element<'_, Message> {
     column![
         kit::field(
@@ -255,8 +256,6 @@ fn server_section(server: &str, busy: bool, enter: Option<Message>) -> Element<'
                 .on_submit_maybe(enter)
                 .padding(tokens::S)
         ),
-        // The field scrolls and would hide the end of the address, so
-        // where the sign-in goes is written out here.
         if let Some(refusal) = server_refusal(server) {
             kit::banner(Severity::Danger, refusal)
         } else {

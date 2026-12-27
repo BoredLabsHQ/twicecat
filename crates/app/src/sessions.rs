@@ -498,6 +498,7 @@ impl App {
         true
     }
 
+    /// The core sends no success event: the sign-out worked once its devices are gone.
     pub(crate) fn on_devices_event(&mut self, list: Vec<DeviceSummary>) {
         let model = &mut self.sessions;
         let list = arrange(list);
@@ -509,7 +510,6 @@ impl App {
         if matches!(&model.confirm, Some(SignOutAsk::One(id)) if gone(id)) {
             model.confirm = None;
         }
-        // The core sends no success event: the sign-out worked once its devices are gone.
         if model
             .pending
             .as_ref()

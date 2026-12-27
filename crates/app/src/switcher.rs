@@ -260,9 +260,9 @@ impl App {
         )
     }
 
+    /// A room only the opening list knew joins the list for the selection; the restored list
+    /// replaces it.
     fn switcher_choose(&mut self, id: RoomId) -> Task<Message> {
-        // A room only the opening list knew joins the list for the selection;
-        // the restored list replaces it.
         if !crate::room_list::contains(&self.rooms, &id)
             && let Some(room) = self.switcher.seed.iter().find(|room| room.id == id)
         {

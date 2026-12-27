@@ -1,13 +1,10 @@
-//! The client's media fetcher: it reads a body in chunks and stops at a cap,
-//! where the SDK's default fetcher buffers whatever the server sends.
+//! The client's media fetcher: it reads a body in chunks and stops at the cap the
+//! caller sets with [`with_cap`], where the SDK's default fetcher buffers whatever
+//! the server sends. A message's declared size is only the sender's word.
 //!
-//! A message's declared size is only the sender's word, so the download itself
-//! must be bounded: the caller sets the limit with [`with_cap`]. An encrypted
-//! file is decrypted into a second buffer, so memory can reach twice the cap.
-//! The request and the endpoint choice follow the SDK's `DefaultMediaFetcher`;
-//! the SDK media cache still sits in front of this.
-//!
-//! Nothing here logs, and the errors carry no server text.
+//! An encrypted file is decrypted into a second buffer, so memory can reach twice
+//! the cap. The request and the endpoint choice follow the SDK's
+//! `DefaultMediaFetcher`. Nothing here logs, and the errors carry no server text.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -73,6 +70,7 @@ impl From<Fail> for Error {
     }
 }
 
+/// A lying Content-Length must not reserve memory, so the first reservation is bounded.
 async fn read_capped(mut response: reqwest::Response, cap: u64) -> Result<Vec<u8>, Fail> {
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
@@ -84,7 +82,6 @@ async fn read_capped(mut response: reqwest::Response, cap: u64) -> Result<Vec<u8
     if response.content_length().is_some_and(|len| len > cap) {
         return Err(Fail::TooBig);
     }
-    // A lying Content-Length must not reserve memory.
     let mut body = Vec::with_capacity(usize::try_from(cap.min(256 * 1024)).unwrap_or(0));
     while let Some(chunk) = response.chunk().await.map_err(|_| Fail::Network)? {
         let total = u64::try_from(body.len()).unwrap_or(u64::MAX);
@@ -230,7 +227,6 @@ async fn download(
         return Ok(body);
     };
     let info = MediaEncryptionInfo::from(file.as_ref().clone());
-    // Up to the cap in size: CPU work for a blocking thread.
     tokio::task::spawn_blocking(move || {
         let mut cursor = Cursor::new(body);
         let mut reader = AttachmentDecryptor::new(&mut cursor, info).map_err(|_| Fail::Decrypt)?;

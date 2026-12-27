@@ -98,7 +98,6 @@ fn toggle<'a>(
     match press {
         Some(press) => kit::toggle_icon_button_labelled(icon, on, words, press),
         None => {
-            // A pressed-and-waiting button.
             let mark = if on { Icon::Check.glyph() } else { "" };
             tip(
                 button(row![crate::ui::icons::icon(icon), text(mark)].spacing(tokens::XS))
@@ -256,6 +255,8 @@ fn tile_label(tile: &Tile) -> String {
     label
 }
 
+/// A click pins or unpins the picture (also where it is too small for buttons), a double click
+/// opens it full screen.
 fn tile_view<'a>(app: &'a App, tile: &Tile, rect: Rectangle, big: bool) -> Element<'a, Message> {
     let video = &app.calls.video;
     let has_video = tile.draws_video(video);
@@ -272,8 +273,6 @@ fn tile_view<'a>(app: &'a App, tile: &Tile, rect: Rectangle, big: bool) -> Eleme
         .clip(true)
         .style(tile_style(tile.speaking, has_video));
     match (&tile.track, has_video) {
-        // A click pins or unpins the picture (also where it is too small for
-        // buttons), a double click opens it full screen.
         (Some(track), true) => mouse_area(tile_box)
             .on_press(msg(VideoMessage::Pin(track.clone())))
             .on_double_click(msg(VideoMessage::Fullscreen(track.clone())))

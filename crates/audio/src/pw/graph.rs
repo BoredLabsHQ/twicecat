@@ -68,7 +68,6 @@ impl Graph {
         let slot = match key {
             Some(DEFAULT_SINK_KEY) => &mut self.default_sink,
             Some(DEFAULT_SOURCE_KEY) => &mut self.default_source,
-            // A `None` key clears every property.
             None => {
                 self.default_sink = None;
                 self.default_source = None;

@@ -323,8 +323,8 @@ fn linkify(text: &str) -> Vec<Piece<'_>> {
     out
 }
 
-/// For one whitespace-free token: the length of what precedes the URL, its
-/// text, and its normalized form.
+/// For one whitespace-free token: the length of what precedes the URL, its text, and its normalized
+/// form. Brackets are counted once and updated while stripping, so the loop stays linear.
 fn url_in_token(token: &str) -> Option<(usize, &str, String)> {
     if token.len() > MAX_LINK_URL_BYTES + MAX_TOKEN_MARGIN {
         return None;
@@ -339,7 +339,6 @@ fn url_in_token(token: &str) -> Option<(usize, &str, String)> {
         return None;
     }
     let mut end = rest.len();
-    // Counted once and updated while stripping, so the loop stays linear.
     let opens = rest.matches('(').count();
     let mut closes = rest.matches(')').count();
     while let Some(c) = rest[..end].chars().next_back() {
@@ -591,6 +590,7 @@ impl Builder {
         self.text_keep(s, style);
     }
 
+    /// A pasted permalink (Element's "Copy room link") is a pill, as in Element, not a web link.
     fn text_keep(&mut self, s: &str, style: TextStyle) {
         if s.is_empty() || self.done {
             return;
@@ -602,8 +602,6 @@ impl Builder {
         for piece in linkify(s) {
             match piece {
                 Piece::Text(text) => self.plain(text, style),
-                // A pasted permalink (Element's "Copy room link") is a pill, as
-                // in Element, not a web link.
                 Piece::Url { text, url } => match mention_target(text) {
                     Some(target) => {
                         let label = id_label(&target);
@@ -796,7 +794,6 @@ impl Builder {
             let label = || collapse_ws(&collect_text(node, false)).trim().to_owned();
             if let Some(target) = mention_target(&href) {
                 let mut label = label();
-                // The bare permalink says less than the ID.
                 if label.is_empty() || label == href {
                     label = id_label(&target);
                 }

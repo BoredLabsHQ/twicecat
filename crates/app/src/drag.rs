@@ -82,7 +82,6 @@ pub enum Drag<I> {
 /// assert_eq!(at, Point::new(80.0, 40.0));
 /// ```
 pub fn ghost_position(pointer: Point, grab: Point, tile: Size, window: Size) -> Point {
-    // `max` returns the other operand for NaN, so the bound is never NaN.
     let place = |at: f32, size: f32, limit: f32| {
         let top = (limit - size).max(0.0);
         if at.is_nan() { 0.0 } else { at.clamp(0.0, top) }
@@ -93,11 +92,11 @@ pub fn ghost_position(pointer: Point, grab: Point, tile: Size, window: Size) -> 
     )
 }
 
-/// The place seen in the row, kept on the tile (a header's tile is narrower
-/// than its row). Never seen: near the left edge, at mid height.
+/// The place seen in the row, kept on the tile (a header's tile is narrower than its row). Never
+/// seen: near the left edge, at mid height. A NaN grab becomes 0 (`max` first), not a panic in
+/// `clamp`.
 pub fn ghost_grab(seen: Option<Point>, tile: Size) -> Point {
     let held = seen.unwrap_or(Point::new(16.0, tile.height / 2.0));
-    // `max` first: a NaN grab becomes 0, not a panic in `clamp`.
     Point::new(
         held.x.max(0.0).min(tile.width),
         held.y.max(0.0).min(tile.height),

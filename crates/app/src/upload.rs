@@ -390,12 +390,11 @@ fn finish(
     }
 }
 
-/// The size and the type come from the open handle, not from the path.
-/// Blocking: run it with [`crate::blocking::run`].
+/// The size and the type come from the open handle, not from the path. Blocking: run it with
+/// [`crate::blocking::run`]. A folder is refused before opening: Windows would say access denied,
+/// which looks unreadable instead of "not a file".
 pub fn prepare_path(path: PathBuf, limit: Option<u64>) -> Outcome {
     let Ok(mut file) = std::fs::File::open(&path) else {
-        // Windows cannot open a directory as a file (access denied), so a
-        // dropped folder would look unreadable instead of "not a file".
         if std::fs::metadata(&path).is_ok_and(|meta| !meta.is_file()) {
             return Outcome::Refused(Refusal::NotAFile);
         }
@@ -821,7 +820,6 @@ impl App {
         let Some(dialog) = self.uploads.dialog.take() else {
             return Task::none();
         };
-        // The reply target is an event; a local echo has none yet.
         let replying = match &self.composer.mode {
             composer::Mode::Reply(item) => Some(item.clone()),
             composer::Mode::Normal | composer::Mode::Edit(_) => None,

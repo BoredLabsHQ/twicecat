@@ -1,13 +1,9 @@
-//! Which encoder sends our video, and how: LiveKit's own encoders, with their
-//! simulcast.
+//! Which encoder sends our video, and how. We always name the encoder: LiveKit's
+//! `Auto` and `Hardware` would pick its VA-API one on Intel and AMD, which crashes.
 //!
-//! We always name the encoder: LiveKit's `Auto` and `Hardware` would pick
-//! VA-API on an Intel or AMD machine, and LiveKit's VA-API encoder crashes.
-//!
-//! NVENC is told H.264 level 3.1 by LiveKit's factory, which it refuses at
-//! 4K60, so the hardware modes stop at 4K30 and 1440p60.
-//! `TWICECAT_VIDEO_UNCAPPED=1` lifts that cap, to try a LiveKit build that
-//! takes 4K60.
+//! LiveKit asks NVENC for H.264 level 3.1, which it refuses at 4K60, so the
+//! hardware modes stop at 4K30 and 1440p60. `TWICECAT_VIDEO_UNCAPPED=1` lifts that
+//! cap, to try a LiveKit build that takes 4K60.
 
 use livekit::options::VideoEncoderBackend;
 use twicecat_video::ladder::{self, Codec, Content, Layer, Source};
@@ -213,7 +209,6 @@ fn ladder_codec(codec: VideoCodec) -> Codec {
         VideoCodec::Av1 => Codec::Av1,
         VideoCodec::Vp9 => Codec::Vp9,
         VideoCodec::Vp8 => Codec::Vp8,
-        // H.265 is never sent; it never gets here.
         VideoCodec::H264 | VideoCodec::H265 => Codec::H264,
     }
 }
@@ -397,8 +392,9 @@ fn tuned_mode(
     used
 }
 
-/// `top` and the smaller copies under it, as the ladder makes them unless the
-/// tuning says otherwise. No layer is bigger or faster than the one above it.
+/// `top` and the smaller copies under it, as the ladder makes them unless the tuning says
+/// otherwise. No layer is bigger or faster than the one above it. When there are more layers than
+/// the ladder makes, each is half the one above.
 fn simulcast_layers(
     content: Content,
     codec: VideoCodec,
@@ -417,7 +413,6 @@ fn simulcast_layers(
         .layers
         .map_or(lower.len(), usize::from)
         .clamp(1, ladder::MAX_LAYERS);
-    // More layers than the ladder makes: each is half the one above.
     while lower.len() < count {
         let above = lower[lower.len() - 1];
         let (w, h) = (

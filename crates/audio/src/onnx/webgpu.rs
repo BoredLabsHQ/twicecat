@@ -2,14 +2,12 @@
 //! keeping its GPU device to one thread at a time.
 //!
 //! The plugin is registered only while a WebGPU session lives (a [`Lease`]
-//! each), and for a moment when the runtime loads. ONNX Runtime keeps the GPU
-//! device until the plugin is unregistered, and a device still alive at exit
+//! each), and for a moment when the runtime loads: a device still alive at exit
 //! crashed the process inside NVIDIA's Vulkan driver.
 //!
-//! WebGPU sessions share one device, and using it from two threads at once
-//! crashed the process (plugin 0.4.0). A thread opening, warming up or closing
-//! a session holds [`Exclusive`] (re-entrant: its own runs go through); runs on
-//! other threads go through [`run`], which skips the run instead of waiting.
+//! Using the shared device from two threads at once crashed the process too. A
+//! thread that opens, warms up or closes a session holds [`Exclusive`]; other
+//! threads run through [`run`], which skips the run instead of waiting.
 
 use std::cell::Cell;
 use std::ffi::CString;
@@ -86,7 +84,8 @@ pub(super) fn register() -> bool {
     }
 }
 
-/// Releases the plugin's GPU device. No WebGPU session may be alive.
+/// Releases the plugin's GPU device. No WebGPU session may be alive. ort 2.0.0-rc.15 has no call
+/// for this.
 pub(super) fn unregister() {
     let mut plugin = PLUGIN.lock().unwrap_or_else(|e| e.into_inner());
     if !std::mem::take(&mut *plugin) {
@@ -95,7 +94,6 @@ pub(super) fn unregister() {
     let Ok(env) = super::environment() else {
         return;
     };
-    // ort 2.0.0-rc.15 has no call for this.
     let name = CString::new(REGISTRATION).expect("no NUL in the name");
     // SAFETY: a live environment (kept for the process) and the name the
     // library was registered under; no WebGPU session is alive (callers'
@@ -118,6 +116,8 @@ pub(super) fn device_listed() -> bool {
 }
 
 /// The plugin takes one device and picks the adapter itself.
+/// `TWICECAT_WEBGPU_EP_OPTIONS="maxNumPendingDispatches=512;..."` adds options, for measuring on
+/// other GPUs.
 pub(super) fn add_to_session(
     builder: SessionBuilder,
     graph_capture: bool,
@@ -129,8 +129,6 @@ pub(super) fn add_to_session(
         .ok_or("no WebGPU device")?;
     let capture = if graph_capture { "1" } else { "0" };
     let mut options = vec![(format!("{EP_NAME}.enableGraphCapture"), capture.to_owned())];
-    // For measuring on other GPUs:
-    // `TWICECAT_WEBGPU_EP_OPTIONS="maxNumPendingDispatches=512;..."`.
     for (key, value) in std::env::var("TWICECAT_WEBGPU_EP_OPTIONS")
         .unwrap_or_default()
         .split(';')
@@ -210,13 +208,12 @@ impl Drop for Lease {
     }
 }
 
-/// Runs `work`, unless another thread holds [`Exclusive`] (`None`).
+/// Runs `work`, unless another thread holds [`Exclusive`] (`None`). It announces, then checks, and
+/// the holder the other way round: one of the two always sees the other.
 pub(crate) fn run<T>(work: impl FnOnce() -> T) -> Option<T> {
     if HELD.get() > 0 {
         return Some(work());
     }
-    // Announce, then check (and the holder the other way round): one of the
-    // two always sees the other.
     RUNNING.fetch_add(1, SeqCst);
     let result = (OPENING.load(SeqCst) == 0).then(work);
     RUNNING.fetch_sub(1, SeqCst);

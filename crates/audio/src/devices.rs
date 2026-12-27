@@ -173,7 +173,6 @@ impl DeviceWatcher {
                     if flag.load(Ordering::Acquire) {
                         break;
                     }
-                    // A failed poll keeps the last list (transient errors).
                     if let Ok(now) = enumerate()
                         && last.as_ref() != Some(&now)
                     {

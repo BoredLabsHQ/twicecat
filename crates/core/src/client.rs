@@ -77,12 +77,10 @@ fn is_loopback_http(url: &url::Url) -> bool {
 /// returned user ID. Without this a malicious homeserver could return
 /// `@alice:matrix.org` and make us overwrite the record of that account.
 ///
-/// Accepted when:
-/// 1. `typed_server`, the bare name the user typed and the client was
-///    discovered from, equals it;
-/// 2. a loopback http homeserver serves [`LOCAL_SERVER_NAME`] (local tests);
-/// 3. `discover` leads from it to the same origin as `homeserver`. Failed
-///    discovery refuses.
+/// Accepted when it equals `typed_server`, the bare name the client was discovered
+/// from; when a loopback http homeserver serves [`LOCAL_SERVER_NAME`] (tests); or
+/// when `discover` leads from it to the origin of `homeserver`. Failed discovery
+/// refuses.
 pub(crate) async fn server_name_bound<F, Fut>(
     typed_server: Option<&str>,
     homeserver: &url::Url,
@@ -159,6 +157,9 @@ pub(crate) enum ServerSpec<'a> {
 /// explicit URL before any request, and again on the homeserver the SDK
 /// resolved (`.well-known` may point to plain http), so no credential is sent
 /// over cleartext.
+///
+/// A login response must not move the client to another, possibly cleartext, homeserver after the
+/// policy check, so its well-known part is ignored.
 pub(crate) async fn build_client(
     store_dir: &Path,
     passphrase: &str,
@@ -182,8 +183,6 @@ pub(crate) async fn build_client(
         .sqlite_store(store_dir, Some(passphrase))
         .handle_refresh_tokens()
         .media_fetcher(std::sync::Arc::new(crate::media_fetch::CappedMediaFetcher))
-        // A login response must not move the client to another, possibly
-        // cleartext, homeserver after the policy check.
         .respect_login_well_known(false)
         .build()
         .await

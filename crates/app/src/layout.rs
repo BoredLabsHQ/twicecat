@@ -43,7 +43,8 @@ pub struct PaneLayout {
     pub panel_fills: bool,
 }
 
-/// `newest` is the panel opened last: the one shown when there is no room for both.
+/// `newest` is the panel opened last: the one shown when there is no room for
+/// both. A width that is not a number counts as narrow (`>=` is false for NaN).
 pub fn layout_for(
     width: f32,
     choice: RoomListChoice,
@@ -51,7 +52,6 @@ pub fn layout_for(
     call_panel_open: bool,
     newest: SidePanel,
 ) -> PaneLayout {
-    // `>=` is false for NaN, so a width that is not a number counts as narrow.
     let wide = width >= WIDE_MIN;
     let medium = width >= MEDIUM_MIN;
     let (room_panel, call) = if wide || !(room_panel_open && call_panel_open) {
@@ -73,9 +73,10 @@ pub fn layout_for(
     }
 }
 
-/// Whether the spaces rail shows names beside the icons: only when the user chose
-/// it, the window is wide and the room pane keeps
-/// [`ROOM_PANE_MIN_BESIDE_WIDE_RAIL`]. `list` is the room list as shown.
+/// Whether the spaces rail shows names beside the icons: only when the user
+/// chose it, the window is wide and the room pane keeps
+/// [`ROOM_PANE_MIN_BESIDE_WIDE_RAIL`]. `list` is the room list as shown. A
+/// width that is not a number counts as narrow (`>=` is false for NaN).
 pub fn rail_expanded_shown(
     window_width: f32,
     choice: SpacesRailChoice,
@@ -83,12 +84,10 @@ pub fn rail_expanded_shown(
     room_panel_open: bool,
     call_panel_open: bool,
 ) -> bool {
-    // `>=` is false for NaN, so a width that is not a number counts as narrow.
     let wide = window_width >= WIDE_MIN;
     if choice != SpacesRailChoice::Expanded || !wide {
         return false;
     }
-    // The same widths as `room_pane_width`, plus a 1 px rule each.
     let mut room_pane = window_width - (RAIL_EXPANDED_WIDTH + 1.0);
     room_pane -= room_list_pane::pane_width(list) + 1.0;
     if room_panel_open {

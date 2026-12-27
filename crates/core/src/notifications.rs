@@ -800,7 +800,6 @@ async fn run_job(settings: &NotificationSettings, job: Job) -> Result<(), CoreEr
             .await
             .map_err(fail),
         Job::DefaultMode { one_to_one, mode } => {
-            // Encrypted and unencrypted rooms alike, as Element X does.
             for encrypted in [IsEncrypted::No, IsEncrypted::Yes] {
                 set_default_mode(
                     settings,
@@ -893,10 +892,10 @@ async fn forward_room_changes(client: Client, changed: Arc<Notify>) {
     }
 }
 
-/// Keeps each joined room's cached notification mode in step with the push
-/// rules. The SDK refreshes that cache after a sync but raises no room info
-/// update for it, so the room list would not show a new mode until something
-/// else happened in the room.
+/// Keeps each joined room's cached notification mode in step with the push rules. The SDK refreshes
+/// that cache after a sync but raises no room info update for it, so the room list would not show a
+/// new mode until something else happened in the room. The default reason is the SDK's catch-all,
+/// which the room list answers with the room's entry.
 async fn refresh_room_modes(client: Client, settings: NotificationSettings) {
     let mut changes = settings.subscribe_to_changes();
     let mut shown: HashMap<OwnedRoomId, Option<RoomNotificationMode>> = client
@@ -923,8 +922,6 @@ async fn refresh_room_modes(client: Client, settings: NotificationSettings) {
                 Some(mode) => room.update_cached_user_defined_notification_mode(mode),
                 None => room.clear_user_defined_notification_mode(),
             }
-            // The default reason is the SDK's catch-all, which the room list
-            // answers with the room's entry.
             room.update_room_info(|info| (info, Default::default()))
                 .await;
         }
