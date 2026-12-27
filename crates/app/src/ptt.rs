@@ -249,11 +249,11 @@ pub struct UpdatesSlot(Arc<Mutex<Option<ui_mpsc::UnboundedReceiver<PttUpdate>>>>
 
 impl UpdatesSlot {
     fn put(&self, receiver: ui_mpsc::UnboundedReceiver<PttUpdate>) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(receiver);
+        *crate::locks::unpoisoned(self.0.lock()) = Some(receiver);
     }
 
     fn take(&self) -> Option<ui_mpsc::UnboundedReceiver<PttUpdate>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+        crate::locks::unpoisoned(self.0.lock()).take()
     }
 }
 

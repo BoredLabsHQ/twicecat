@@ -232,19 +232,26 @@ fn receive_keys(client: &Client, room_id: &RoomId, provider: &KeyProvider) -> Ev
     )
 }
 
-impl CallSession {
-    /// Publishes on `service_override`, or our homeserver's call service. On
-    /// failure nothing stays published.
-    pub(crate) async fn join(
+/// Where we join, and as whom.
+struct Place {
+    room: Room,
+    user_id: String,
+    device_id: String,
+    /// Of our membership event.
+    state_key: String,
+    /// What the SFU and the other members know us by.
+    identity: String,
+    service_url: String,
+    encrypted: bool,
+}
+
+impl Place {
+    async fn find(
         client: &Client,
-        room_id: RoomId,
-        intent: CallIntent,
-        audio: CallAudio,
-        events: mpsc::Sender<CoreEvent>,
-        volumes: UserVolumes,
+        room_id: &RoomId,
         service_override: Option<&str>,
     ) -> Result<Self, CoreError> {
-        let sdk_id = crate::timeline::parse_room_id(&room_id)?;
+        let sdk_id = crate::timeline::parse_room_id(room_id)?;
         let room = client
             .get_room(&sdk_id)
             .filter(|r| r.state() == RoomState::Joined)
@@ -263,8 +270,46 @@ impl CallSession {
         let version = room
             .version()
             .map_or_else(|| "1".to_owned(), |v| v.as_str().to_owned());
-        let state_key = membership::state_key(&user_id, &device_id, &version);
+        Ok(Self {
+            state_key: membership::state_key(&user_id, &device_id, &version),
+            identity: membership::member_id(&user_id, &device_id),
+            room,
+            user_id,
+            device_id,
+            service_url,
+            encrypted,
+        })
+    }
+}
 
+/// What the connection to our own SFU starts with.
+struct OwnConnection {
+    service_url: String,
+    publish: Publish,
+    expected: watch::Receiver<BTreeSet<String>>,
+}
+
+impl CallSession {
+    /// Publishes on `service_override`, or our homeserver's call service. On
+    /// failure nothing stays published.
+    pub(crate) async fn join(
+        client: &Client,
+        room_id: RoomId,
+        intent: CallIntent,
+        audio: CallAudio,
+        events: mpsc::Sender<CoreEvent>,
+        volumes: UserVolumes,
+        service_override: Option<&str>,
+    ) -> Result<Self, CoreError> {
+        let Place {
+            room,
+            user_id,
+            device_id,
+            state_key,
+            identity: own_identity,
+            service_url,
+            encrypted,
+        } = Place::find(client, &room_id, service_override).await?;
         // A delayed leave that timed out here but reached the server only
         // clears a membership that was never sent.
         let delay_id = bounded(
@@ -288,7 +333,6 @@ impl CallSession {
         let cues = CueHandle::new(audio.voice.clone(), sounds_rx);
         let (to_engine, notices) = mpsc::channel(8);
         let (notices_all, from_connections) = mpsc::channel(16);
-        let own_identity = membership::member_id(&user_id, &device_id);
         let remotes: Remotes = Arc::default();
         let videos = Videos::new(&user_id, &device_id, Some(to_engine.clone()));
         let mut session = Self {
@@ -335,26 +379,6 @@ impl CallSession {
         session.key_handler = keys
             .as_ref()
             .map(|(provider, _)| receive_keys(client, &room_id, provider));
-        // The first member rings the others (js-sdk `sendCallNotify`).
-        let first = active_memberships(&room)
-            .await
-            .iter()
-            .all(|m| m.backend_identity == own_identity);
-        let membership_event = match bounded(
-            "sending the call membership",
-            send_membership(&room, &state_key, content),
-        )
-        .await
-        {
-            Ok(id) => id,
-            Err(e) => {
-                session.leave().await;
-                return Err(e);
-            }
-        };
-        if first {
-            session.notification = send_notification(&room, &membership_event, intent).await;
-        }
         let shared = ConnectionShared {
             encryption: keys.as_ref().map(|(provider, _)| E2eeOptions {
                 encryption_type: EncryptionType::Gcm,
@@ -375,18 +399,14 @@ impl CallSession {
             key_index: encrypted.then_some(key_index_rx),
             announce: announce_rx,
         };
-        let own = async {
-            let sfu = jwt::sfu_access(client, &service_url, room_id.as_str()).await?;
-            let service = service_url.clone();
-            SfuConnection::connect(service, &sfu, Some(publish), own_expected_rx, &shared).await
-        }
-        .await;
-        match own {
-            Ok(own) => session.own = Some(own),
-            Err(e) => {
-                session.leave().await;
-                return Err(e);
-            }
+        let ours = OwnConnection {
+            service_url: service_url.clone(),
+            publish,
+            expected: own_expected_rx,
+        };
+        if let Err(e) = session.enter(client, intent, content, ours, &shared).await {
+            session.leave().await;
+            return Err(e);
         }
         let (expected_tx, expected_rx) = watch::channel(Expected::new());
         let (recipients, recipients_rx) = watch::channel(Vec::new());
@@ -435,6 +455,42 @@ impl CallSession {
             to_engine,
         )));
         Ok(session)
+    }
+
+    /// Shows us in the call, rings the others when we are the first, and
+    /// connects to our own SFU. After an error the caller leaves.
+    async fn enter(
+        &mut self,
+        client: &Client,
+        intent: CallIntent,
+        content: serde_json::Value,
+        ours: OwnConnection,
+        shared: &ConnectionShared,
+    ) -> Result<(), CoreError> {
+        // The first member rings the others (js-sdk `sendCallNotify`).
+        let first = active_memberships(&self.room)
+            .await
+            .iter()
+            .all(|m| m.backend_identity == self.own_identity);
+        let membership_event = bounded(
+            "sending the call membership",
+            send_membership(&self.room, &self.state_key, content),
+        )
+        .await?;
+        if first {
+            self.notification = send_notification(&self.room, &membership_event, intent).await;
+        }
+        let sfu = jwt::sfu_access(client, &ours.service_url, self.room_id.as_str()).await?;
+        let own = SfuConnection::connect(
+            ours.service_url,
+            &sfu,
+            Some(ours.publish),
+            ours.expected,
+            shared,
+        )
+        .await?;
+        self.own = Some(own);
+        Ok(())
     }
 
     /// Held while our call membership is gone.

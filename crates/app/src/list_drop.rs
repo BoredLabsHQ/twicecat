@@ -332,7 +332,7 @@ mod tests {
 
     use super::*;
     use crate::sections::{Spot, build, build_defaults};
-    use crate::sidebar_menu::{Entry, SectionPick, room_op, section_op, tag_change};
+    use crate::sidebar_menu::{Entry, Pick, room_op, section_op, tag_change};
 
     fn rid(n: &str) -> RoomId {
         RoomId::from(format!("!{n}:x"))
@@ -1128,7 +1128,7 @@ mod tests {
                 card.extend(crate::sidebar_menu::op_for_section_pick(
                     &sp,
                     &rid(room),
-                    SectionPick::Existing(pick),
+                    Pick::Existing(pick),
                 ));
             }
         }

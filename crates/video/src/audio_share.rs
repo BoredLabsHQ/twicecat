@@ -12,26 +12,23 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Cursor;
 use std::rc::Rc;
-use std::sync::mpsc;
-use std::thread::JoinHandle;
 
 use pipewire as pw;
-use pw::context::ContextRc;
 use pw::core::CoreRc;
 use pw::link::Link;
-use pw::main_loop::MainLoopRc;
 use pw::properties::properties;
+use pw::registry::GlobalObject;
 use pw::spa::param::ParamType;
 use pw::spa::param::audio::{AudioFormat, AudioInfoRaw};
-use pw::spa::pod::serialize::PodSerializer;
-use pw::spa::pod::{Object, Pod, Value};
+use pw::spa::pod::{Object, Pod};
+use pw::spa::utils::dict::DictRef;
 use pw::spa::utils::{Direction, SpaTypes};
 use pw::stream::{StreamFlags, StreamRc, StreamState};
 use pw::types::ObjectType;
 
 use crate::capture::CaptureError;
+use crate::pw_session::{LoopThread, Running, Session, serialize};
 
 pub const SAMPLE_RATE: u32 = 48_000;
 /// Interleaved.
@@ -75,6 +72,48 @@ fn sides(channel: &str) -> &'static [&'static str] {
 }
 
 impl Graph {
+    /// Whether it is one the links depend on.
+    fn add(&mut self, global: &GlobalObject<&DictRef>) -> bool {
+        global
+            .props
+            .is_some_and(|props| self.insert(global.id, &global.type_, props).is_some())
+    }
+
+    fn insert(&mut self, id: u32, kind: &ObjectType, props: &DictRef) -> Option<()> {
+        match kind {
+            ObjectType::Client => {
+                let pid = props.get("pipewire.sec.pid")?.parse().ok()?;
+                self.clients.insert(id, pid);
+            }
+            ObjectType::Node => {
+                let node = NodeInfo {
+                    media_class: props.get("media.class")?.to_owned(),
+                    client: props.get("client.id").and_then(|c| c.parse().ok()),
+                };
+                self.nodes.insert(id, node);
+            }
+            ObjectType::Port => {
+                let port = PortInfo {
+                    node: props.get("node.id")?.parse().ok()?,
+                    output: props.get("port.direction")? == "out",
+                    monitor: props.get("port.monitor") == Some("true"),
+                    channel: props.get("audio.channel").unwrap_or("MONO").to_owned(),
+                };
+                self.ports.insert(id, port);
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    /// Whether it had links.
+    fn remove(&mut self, id: u32) -> bool {
+        self.clients.remove(&id);
+        let node = self.nodes.remove(&id).is_some();
+        let port = self.ports.remove(&id).is_some();
+        node || port
+    }
+
     /// `None` while the node's client is not known.
     fn process_of(&self, node: u32) -> Option<u32> {
         let client = self.nodes.get(&node)?.client?;
@@ -120,8 +159,7 @@ impl Graph {
 
 /// Captures until dropped.
 pub struct ShareAudio {
-    stop: pw::channel::Sender<()>,
-    thread: Option<JoinHandle<()>>,
+    _thread: LoopThread,
 }
 
 impl std::fmt::Debug for ShareAudio {
@@ -130,38 +168,11 @@ impl std::fmt::Debug for ShareAudio {
     }
 }
 
-impl Drop for ShareAudio {
-    fn drop(&mut self) {
-        let _ = self.stop.send(());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
 impl ShareAudio {
     /// [`CaptureError::Unavailable`] without a PipeWire daemon.
     pub fn start(sink: AudioSink) -> Result<Self, CaptureError> {
-        let (stop, stopped) = pw::channel::channel::<()>();
-        let (ready_tx, ready) = mpsc::sync_channel(1);
-        let thread = std::thread::Builder::new()
-            .name("twicecat-share-audio".into())
-            .spawn(move || run(sink, stopped, &ready_tx))
-            .map_err(|_| CaptureError::Failed("no thread for the share's sound"))?;
-        match ready.recv() {
-            Ok(Ok(())) => Ok(Self {
-                stop,
-                thread: Some(thread),
-            }),
-            Ok(Err(e)) => {
-                let _ = thread.join();
-                Err(e)
-            }
-            Err(_) => {
-                let _ = thread.join();
-                Err(CaptureError::Failed("the share's sound thread stopped"))
-            }
-        }
+        let thread = LoopThread::start("twicecat-share-audio", move |running| run(sink, running))?;
+        Ok(Self { _thread: thread })
     }
 }
 
@@ -174,14 +185,11 @@ fn format_param() -> Option<Vec<u8>> {
     position[0] = pw::spa::sys::SPA_AUDIO_CHANNEL_FL;
     position[1] = pw::spa::sys::SPA_AUDIO_CHANNEL_FR;
     audio.set_position(position);
-    let object = Object {
+    serialize(Object {
         type_: SpaTypes::ObjectParamFormat.as_raw(),
         id: ParamType::EnumFormat.as_raw(),
         properties: audio.into(),
-    };
-    PodSerializer::serialize(Cursor::new(Vec::new()), &Value::Object(object))
-        .ok()
-        .map(|(cursor, _)| cursor.into_inner())
+    })
 }
 
 /// Dropping a link's proxy destroys the link.
@@ -193,6 +201,27 @@ struct Linker {
 }
 
 impl Linker {
+    fn added(&mut self, global: &GlobalObject<&DictRef>, core: &CoreRc) {
+        if self.graph.add(global) {
+            self.update(core);
+        }
+    }
+
+    /// Links on a port that is gone; a node's ports are removed one by one.
+    fn removed(&mut self, id: u32) {
+        if self.graph.remove(id) {
+            self.links.retain(|(o, i), _| *o != id && *i != id);
+        }
+    }
+
+    /// The first call counts: nothing is linked before our node is known.
+    fn found_ours(&mut self, node: u32, core: &CoreRc) {
+        if self.ours.is_none() {
+            self.ours = Some(node);
+            self.update(core);
+        }
+    }
+
     fn update(&mut self, core: &CoreRc) {
         let Some(ours) = self.ours else {
             return;
@@ -225,96 +254,58 @@ impl Linker {
     }
 }
 
-fn run(
-    mut sink: AudioSink,
-    stopped: pw::channel::Receiver<()>,
-    ready: &mpsc::SyncSender<Result<(), CaptureError>>,
-) {
-    pw::init();
-    let failed = |what| {
-        let _ = ready.send(Err(CaptureError::Failed(what)));
-    };
-    let Ok(mainloop) = MainLoopRc::new(None) else {
-        return failed("no PipeWire main loop");
-    };
-    let Ok(context) = ContextRc::new(&mainloop, None) else {
-        return failed("no PipeWire context");
-    };
-    let Ok(core) = context.connect_rc(None) else {
-        let _ = ready.send(Err(CaptureError::Unavailable("no PipeWire daemon")));
-        return;
-    };
-    let Ok(registry) = core.get_registry_rc() else {
-        return failed("no PipeWire registry");
-    };
+fn run(mut sink: AudioSink, running: Running) -> Result<(), CaptureError> {
+    let session = Session::connect(None)?;
+    let core = &session.core;
+    let registry = core
+        .get_registry_rc()
+        .map_err(|_| CaptureError::Failed("no PipeWire registry"))?;
     let linker = Rc::new(RefCell::new(Linker::default()));
-
     let _registry = registry
         .add_listener_local()
         .global({
-            let linker = linker.clone();
-            let core = core.clone();
-            move |global| {
-                let Some(props) = global.props else {
-                    return;
-                };
-                let mut l = linker.borrow_mut();
-                match global.type_ {
-                    ObjectType::Client => {
-                        let Some(pid) = props.get("pipewire.sec.pid").and_then(|p| p.parse().ok())
-                        else {
-                            return;
-                        };
-                        l.graph.clients.insert(global.id, pid);
-                    }
-                    ObjectType::Node => {
-                        let Some(media_class) = props.get("media.class") else {
-                            return;
-                        };
-                        l.graph.nodes.insert(
-                            global.id,
-                            NodeInfo {
-                                media_class: media_class.to_owned(),
-                                client: props.get("client.id").and_then(|c| c.parse().ok()),
-                            },
-                        );
-                    }
-                    ObjectType::Port => {
-                        let (Some(node), Some(direction)) = (
-                            props.get("node.id").and_then(|n| n.parse().ok()),
-                            props.get("port.direction"),
-                        ) else {
-                            return;
-                        };
-                        l.graph.ports.insert(
-                            global.id,
-                            PortInfo {
-                                node,
-                                output: direction == "out",
-                                monitor: props.get("port.monitor") == Some("true"),
-                                channel: props.get("audio.channel").unwrap_or("MONO").to_owned(),
-                            },
-                        );
-                    }
-                    _ => return,
-                }
-                l.update(&core);
-            }
+            let (linker, core) = (linker.clone(), core.clone());
+            move |global| linker.borrow_mut().added(global, &core)
         })
         .global_remove({
             let linker = linker.clone();
-            move |id| {
-                let mut l = linker.borrow_mut();
-                l.graph.clients.remove(&id);
-                let node = l.graph.nodes.remove(&id).is_some();
-                let port = l.graph.ports.remove(&id).is_some();
-                if node || port {
-                    l.links.retain(|(o, i), _| *o != id && *i != id);
+            move |id| linker.borrow_mut().removed(id)
+        })
+        .register();
+    let stream = new_stream(core)?;
+    let format =
+        format_param().ok_or(CaptureError::Failed("could not describe the share's sound"))?;
+    let _listener = stream
+        .add_local_listener_with_user_data(())
+        .state_changed({
+            let (linker, core) = (linker.clone(), core.clone());
+            move |stream, _, _, new| {
+                if matches!(new, StreamState::Paused | StreamState::Streaming) {
+                    linker.borrow_mut().found_ours(stream.node_id(), &core);
                 }
             }
         })
-        .register();
+        .process(move |stream, ()| {
+            if let Some(samples) = samples(stream)
+                && !samples.is_empty()
+            {
+                sink(&samples);
+            }
+        })
+        .register()
+        .map_err(|_| CaptureError::Failed("could not listen to the PipeWire stream"))?;
+    let pod = Pod::from_bytes(&format)
+        .ok_or(CaptureError::Failed("could not describe the share's sound"))?;
+    stream
+        .connect(Direction::Input, None, StreamFlags::MAP_BUFFERS, &mut [pod])
+        .map_err(|_| CaptureError::Failed("could not connect the PipeWire stream"))?;
+    running.until_stopped(&session.mainloop);
+    linker.borrow_mut().links.clear();
+    let _ = stream.disconnect();
+    Ok(())
+}
 
+fn new_stream(core: &CoreRc) -> Result<StreamRc, CaptureError> {
     let props = properties! {
         "media.type" => "Audio",
         "media.category" => "Capture",
@@ -324,72 +315,33 @@ fn run(
         "node.autoconnect" => "false",
         "application.name" => "Twicecat",
     };
-    let Ok(stream) = StreamRc::new(core.clone(), "twicecat-share-audio", props) else {
-        return failed("could not make the PipeWire stream");
-    };
-    let Some(format) = format_param() else {
-        return failed("could not describe the share's sound");
-    };
-    let listener = stream
-        .add_local_listener_with_user_data(())
-        .state_changed({
-            let linker = linker.clone();
-            let core = core.clone();
-            move |stream, _, _, new| {
-                if matches!(new, StreamState::Paused | StreamState::Streaming) {
-                    let mut l = linker.borrow_mut();
-                    if l.ours.is_none() {
-                        l.ours = Some(stream.node_id());
-                        l.update(&core);
-                    }
-                }
-            }
-        })
-        .process(move |stream, ()| {
-            let Some(mut buffer) = stream.dequeue_buffer() else {
-                return;
-            };
-            let Some(data) = buffer.datas_mut().first_mut() else {
-                return;
-            };
-            let offset = data.chunk().offset() as usize;
-            let size = data.chunk().size() as usize;
-            let Some(bytes) = data.data() else {
-                return;
-            };
-            let end = offset.saturating_add(size).min(bytes.len());
-            let start = offset.min(end);
-            let samples: Vec<f32> = bytes[start..end]
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                .collect();
-            if !samples.is_empty() {
-                sink(&samples);
-            }
-        })
-        .register();
-    let Ok(_listener) = listener else {
-        return failed("could not listen to the PipeWire stream");
-    };
-    let Some(pod) = Pod::from_bytes(&format) else {
-        return failed("could not describe the share's sound");
-    };
-    if stream
-        .connect(Direction::Input, None, StreamFlags::MAP_BUFFERS, &mut [pod])
-        .is_err()
-    {
-        return failed("could not connect the PipeWire stream");
-    }
-    let _ = ready.send(Ok(()));
-    let quit = mainloop.clone();
-    let _stop = stopped.attach(mainloop.loop_(), move |()| quit.quit());
-    mainloop.run();
-    linker.borrow_mut().links.clear();
-    let _ = stream.disconnect();
+    StreamRc::new(core.clone(), "twicecat-share-audio", props)
+        .map_err(|_| CaptureError::Failed("could not make the PipeWire stream"))
+}
+
+fn samples(stream: &pw::stream::Stream) -> Option<Vec<f32>> {
+    let mut buffer = stream.dequeue_buffer()?;
+    let data = buffer.datas_mut().first_mut()?;
+    let offset = data.chunk().offset() as usize;
+    let size = data.chunk().size() as usize;
+    let bytes = data.data()?;
+    let end = offset.saturating_add(size).min(bytes.len());
+    let start = offset.min(end);
+    let samples = bytes[start..end]
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect();
+    Some(samples)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::thread::JoinHandle;
+
+    use pw::context::ContextRc;
+    use pw::main_loop::MainLoopRc;
+
     use super::*;
 
     /// A node of `client`; client N belongs to process N × 100.

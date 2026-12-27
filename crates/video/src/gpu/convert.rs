@@ -271,74 +271,92 @@ impl Converter {
         sizes: &[(u32, u32)],
         color: ColorSpace,
     ) -> Result<(), GpuError> {
-        if sizes.is_empty() || sizes.len() > MAX_OUTPUTS {
-            return Err(GpuError::Invalid("one to three output sizes"));
-        }
-        if sizes
-            .iter()
-            .any(|&(w, h)| w == 0 || h == 0 || !w.is_multiple_of(2) || !h.is_multiple_of(2))
-        {
-            return Err(GpuError::Invalid("output sizes must be even"));
-        }
+        check_sizes(sizes)?;
         self.ensure_targets(sizes)?;
         let (source, src_color) = match frame {
             Frame::Cpu(f) => self.upload(cmd, f, color)?,
             #[cfg(target_os = "linux")]
-            Frame::DmaBuf(f) => {
-                let image = super::dmabuf::import(&self.shared, f)?;
-                let view = image.views[0];
-                // Acquired from the producer's side; GENERAL keeps the
-                // contents (UNDEFINED would allow the driver to drop them).
-                let src_family = match &self.shared.dma_buf {
-                    Some(d) if d.foreign => vk::QUEUE_FAMILY_FOREIGN_EXT,
-                    _ => vk::QUEUE_FAMILY_EXTERNAL,
-                };
-                barrier_families(
-                    &self.shared,
-                    cmd,
-                    image.image,
-                    vk::ImageAspectFlags::COLOR,
-                    1,
-                    (
-                        vk::ImageLayout::GENERAL,
-                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    ),
-                    (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
-                    (
-                        vk::PipelineStageFlags2::COMPUTE_SHADER,
-                        vk::AccessFlags2::SHADER_SAMPLED_READ,
-                    ),
-                    (src_family, self.shared.compute_family),
-                );
-                self.imported = Some(image);
-                (Source::Rgb(view), color)
-            }
+            Frame::DmaBuf(f) => (Source::Rgb(self.import(cmd, f)?), color),
         };
         self.out_color = src_color;
-        let d = &self.shared.device;
-        let (pipeline, src_size) = match source {
-            Source::Rgb(_) => (self.bgra, (frame.width(), frame.height())),
-            Source::Nv12(..) => (self.nv12, (frame.width(), frame.height())),
+        let size = (frame.width(), frame.height());
+        self.bind_targets(cmd, &source);
+        self.dispatch(cmd, &source, size, src_color);
+        for target in &self.targets {
+            target.barrier(
+                &self.shared,
+                cmd,
+                (
+                    vk::ImageLayout::GENERAL,
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                ),
+                (
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_STORAGE_WRITE,
+                ),
+                (
+                    vk::PipelineStageFlags2::COPY,
+                    vk::AccessFlags2::TRANSFER_READ,
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    /// Acquired from the producer's side; GENERAL keeps the contents (UNDEFINED
+    /// would allow the driver to drop them).
+    #[cfg(target_os = "linux")]
+    fn import(
+        &mut self,
+        cmd: vk::CommandBuffer,
+        frame: &crate::DmaBufFrame,
+    ) -> Result<vk::ImageView, GpuError> {
+        let image = super::dmabuf::import(&self.shared, frame)?;
+        let view = image.views[0];
+        let src_family = match &self.shared.dma_buf {
+            Some(d) if d.foreign => vk::QUEUE_FAMILY_FOREIGN_EXT,
+            _ => vk::QUEUE_FAMILY_EXTERNAL,
         };
-        let (a, b) = match source {
+        barrier_families(
+            &self.shared,
+            cmd,
+            image.image,
+            vk::ImageAspectFlags::COLOR,
+            1,
+            (
+                vk::ImageLayout::GENERAL,
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            ),
+            (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
+            (
+                vk::PipelineStageFlags2::COMPUTE_SHADER,
+                vk::AccessFlags2::SHADER_SAMPLED_READ,
+            ),
+            (src_family, self.shared.compute_family),
+        );
+        self.imported = Some(image);
+        Ok(view)
+    }
+
+    /// Points each target's descriptor set at `source` and at its planes, and
+    /// readies the planes for the shader.
+    fn bind_targets(&self, cmd: vk::CommandBuffer, source: &Source) {
+        let (a, b) = match *source {
             Source::Rgb(v) => (v, v),
             Source::Nv12(y, uv) => (y, uv),
         };
         for (i, target) in self.targets.iter().enumerate() {
             let images = [
+                (a, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL),
+                (b, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL),
+                (target.luma.views[0], vk::ImageLayout::GENERAL),
+                (target.chroma.views[0], vk::ImageLayout::GENERAL),
+            ]
+            .map(|(view, layout)| {
                 [vk::DescriptorImageInfo::default()
-                    .image_view(a)
-                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)],
-                [vk::DescriptorImageInfo::default()
-                    .image_view(b)
-                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)],
-                [vk::DescriptorImageInfo::default()
-                    .image_view(target.luma.views[0])
-                    .image_layout(vk::ImageLayout::GENERAL)],
-                [vk::DescriptorImageInfo::default()
-                    .image_view(target.chroma.views[0])
-                    .image_layout(vk::ImageLayout::GENERAL)],
-            ];
+                    .image_view(view)
+                    .image_layout(layout)]
+            });
             let writes: Vec<_> = images
                 .iter()
                 .enumerate()
@@ -354,27 +372,37 @@ impl Converter {
                         .image_info(info)
                 })
                 .collect();
-            // SAFETY: the set is not in use by the GPU (the caller waited)
-            // and every view is alive.
-            unsafe { d.update_descriptor_sets(&writes, &[]) };
-            for image in [&target.luma, &target.chroma] {
-                barrier(
-                    &self.shared,
-                    cmd,
-                    image.image,
-                    vk::ImageAspectFlags::COLOR,
-                    1,
-                    (vk::ImageLayout::UNDEFINED, vk::ImageLayout::GENERAL),
-                    (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
-                    (
-                        vk::PipelineStageFlags2::COMPUTE_SHADER,
-                        vk::AccessFlags2::SHADER_STORAGE_WRITE,
-                    ),
-                );
-            }
+            // SAFETY: the set is not in use by the GPU (`record`'s caller
+            // waited) and every view is alive.
+            unsafe { self.shared.device.update_descriptor_sets(&writes, &[]) };
+            target.barrier(
+                &self.shared,
+                cmd,
+                (vk::ImageLayout::UNDEFINED, vk::ImageLayout::GENERAL),
+                (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
+                (
+                    vk::PipelineStageFlags2::COMPUTE_SHADER,
+                    vk::AccessFlags2::SHADER_STORAGE_WRITE,
+                ),
+            );
         }
+    }
+
+    /// Runs the shader once per target, after `bind_targets`.
+    fn dispatch(
+        &self,
+        cmd: vk::CommandBuffer,
+        source: &Source,
+        src_size: (u32, u32),
+        src_color: ColorSpace,
+    ) {
+        let d = &self.shared.device;
+        let pipeline = match source {
+            Source::Rgb(_) => self.bgra,
+            Source::Nv12(..) => self.nv12,
+        };
         // SAFETY: `cmd` is recording; pipeline, layout and sets are alive
-        // and every set was written above.
+        // and `bind_targets` wrote every set.
         unsafe { d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline) };
         for (i, target) in self.targets.iter().enumerate() {
             let size = (target.luma.extent.width, target.luma.extent.height);
@@ -404,30 +432,6 @@ impl Converter {
                 );
             }
         }
-        for target in &self.targets {
-            for image in [&target.luma, &target.chroma] {
-                barrier(
-                    &self.shared,
-                    cmd,
-                    image.image,
-                    vk::ImageAspectFlags::COLOR,
-                    1,
-                    (
-                        vk::ImageLayout::GENERAL,
-                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    ),
-                    (
-                        vk::PipelineStageFlags2::COMPUTE_SHADER,
-                        vk::AccessFlags2::SHADER_STORAGE_WRITE,
-                    ),
-                    (
-                        vk::PipelineStageFlags2::COPY,
-                        vk::AccessFlags2::TRANSFER_READ,
-                    ),
-                );
-            }
-        }
-        Ok(())
     }
 
     fn ensure_targets(&mut self, sizes: &[(u32, u32)]) -> Result<(), GpuError> {
@@ -447,6 +451,19 @@ impl Converter {
             self.targets.push(Target { luma, chroma });
         }
         Ok(())
+    }
+
+    /// The staging buffer and images of the last upload, made again for another
+    /// format or size.
+    fn upload_for(&mut self, format: PixelFormat, w: u32, h: u32) -> Result<&mut Upload, GpuError> {
+        let upload = match self.upload.take() {
+            Some(u) if u.format == format && u.width == w && u.height == h => u,
+            old => {
+                drop(old);
+                Upload::new(&self.shared, format, w, h)?
+            }
+        };
+        Ok(self.upload.insert(upload))
     }
 
     /// YUYV and I420 go through the CPU converter first.
@@ -469,120 +486,25 @@ impl Converter {
         if format == PixelFormat::Nv12 && (!w.is_multiple_of(2) || !h.is_multiple_of(2)) {
             return Err(GpuError::Invalid("NV12 sizes must be even"));
         }
-        let reuse = self
-            .upload
-            .as_ref()
-            .is_some_and(|u| u.format == format && u.width == w && u.height == h);
-        if !reuse {
-            self.upload = None;
-            let (size, images) = match format {
-                PixelFormat::Bgra => (
-                    u64::from(w) * u64::from(h) * 4,
-                    vec![plane_image(
-                        &self.shared,
-                        vk::Format::B8G8R8A8_UNORM,
-                        w,
-                        h,
-                        false,
-                    )?],
-                ),
-                _ => (
-                    u64::from(w) * u64::from(h) * 3 / 2,
-                    vec![
-                        plane_image(&self.shared, vk::Format::R8_UNORM, w, h, false)?,
-                        plane_image(&self.shared, vk::Format::R8G8_UNORM, w / 2, h / 2, false)?,
-                    ],
-                ),
-            };
-            let staging = Buffer::new(
-                &self.shared,
-                size,
-                vk::BufferUsageFlags::TRANSFER_SRC,
-                Some(Host::Upload),
-            )?;
-            self.upload = Some(Upload {
-                format,
-                width: w,
-                height: h,
-                staging,
-                images,
-            });
-        }
-        let Some(upload) = self.upload.as_mut() else {
-            return Err(GpuError::Invalid("upload"));
-        };
+        let shared = self.shared.clone();
+        let upload = self.upload_for(format, w, h)?;
         // Planes are packed tightly in staging memory.
         let shapes: Vec<(usize, usize)> = (0..format.plane_count())
             .map(|i| format.plane_shape(i, w, h))
             .collect();
-        {
-            let dst = upload.staging.bytes_mut();
-            let mut at = 0;
-            for (i, &(row, rows)) in shapes.iter().enumerate() {
-                for y in 0..rows {
-                    dst[at..at + row].copy_from_slice(frame.row(i, y));
-                    at += row;
-                }
+        let dst = upload.staging.bytes_mut();
+        let mut at = 0;
+        for (i, &(row, rows)) in shapes.iter().enumerate() {
+            for y in 0..rows {
+                dst[at..at + row].copy_from_slice(frame.row(i, y));
+                at += row;
             }
         }
         upload.staging.flush()?;
         let mut offset = 0u64;
         for (image, &(row, rows)) in upload.images.iter().zip(&shapes) {
-            barrier(
-                &self.shared,
-                cmd,
-                image.image,
-                vk::ImageAspectFlags::COLOR,
-                1,
-                (
-                    vk::ImageLayout::UNDEFINED,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                ),
-                (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
-                (
-                    vk::PipelineStageFlags2::COPY,
-                    vk::AccessFlags2::TRANSFER_WRITE,
-                ),
-            );
-            let region = vk::BufferImageCopy::default()
-                .buffer_offset(offset)
-                .image_subresource(color_layer())
-                .image_extent(vk::Extent3D {
-                    width: image.extent.width,
-                    height: image.extent.height,
-                    depth: 1,
-                });
-            // SAFETY: `cmd` is recording; the staging buffer holds the
-            // packed planes and the image is in TRANSFER_DST_OPTIMAL.
-            unsafe {
-                self.shared.device.cmd_copy_buffer_to_image(
-                    cmd,
-                    upload.staging.buffer,
-                    image.image,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &[region],
-                );
-            }
+            copy_plane(&shared, cmd, upload.staging.buffer, offset, image);
             offset += (row * rows) as u64;
-            barrier(
-                &self.shared,
-                cmd,
-                image.image,
-                vk::ImageAspectFlags::COLOR,
-                1,
-                (
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                ),
-                (
-                    vk::PipelineStageFlags2::COPY,
-                    vk::AccessFlags2::TRANSFER_WRITE,
-                ),
-                (
-                    vk::PipelineStageFlags2::COMPUTE_SHADER,
-                    vk::AccessFlags2::SHADER_SAMPLED_READ,
-                ),
-            );
         }
         Ok(match format {
             PixelFormat::Bgra => (Source::Rgb(upload.images[0].views[0]), color),
@@ -592,6 +514,146 @@ impl Converter {
             ),
         })
     }
+}
+
+fn check_sizes(sizes: &[(u32, u32)]) -> Result<(), GpuError> {
+    if sizes.is_empty() || sizes.len() > MAX_OUTPUTS {
+        return Err(GpuError::Invalid("one to three output sizes"));
+    }
+    if sizes
+        .iter()
+        .any(|&(w, h)| w == 0 || h == 0 || !w.is_multiple_of(2) || !h.is_multiple_of(2))
+    {
+        return Err(GpuError::Invalid("output sizes must be even"));
+    }
+    Ok(())
+}
+
+impl Target {
+    /// The same change for both planes.
+    fn barrier(
+        &self,
+        shared: &Arc<Shared>,
+        cmd: vk::CommandBuffer,
+        layouts: (vk::ImageLayout, vk::ImageLayout),
+        src: (vk::PipelineStageFlags2, vk::AccessFlags2),
+        dst: (vk::PipelineStageFlags2, vk::AccessFlags2),
+    ) {
+        for image in [&self.luma, &self.chroma] {
+            barrier(
+                shared,
+                cmd,
+                image.image,
+                vk::ImageAspectFlags::COLOR,
+                1,
+                layouts,
+                src,
+                dst,
+            );
+        }
+    }
+}
+
+impl Upload {
+    fn new(shared: &Arc<Shared>, format: PixelFormat, w: u32, h: u32) -> Result<Self, GpuError> {
+        let (size, images) = match format {
+            PixelFormat::Bgra => (
+                u64::from(w) * u64::from(h) * 4,
+                vec![plane_image(
+                    shared,
+                    vk::Format::B8G8R8A8_UNORM,
+                    w,
+                    h,
+                    false,
+                )?],
+            ),
+            _ => (
+                u64::from(w) * u64::from(h) * 3 / 2,
+                vec![
+                    plane_image(shared, vk::Format::R8_UNORM, w, h, false)?,
+                    plane_image(shared, vk::Format::R8G8_UNORM, w / 2, h / 2, false)?,
+                ],
+            ),
+        };
+        let staging = Buffer::new(
+            shared,
+            size,
+            vk::BufferUsageFlags::TRANSFER_SRC,
+            Some(Host::Upload),
+        )?;
+        Ok(Self {
+            format,
+            width: w,
+            height: h,
+            staging,
+            images,
+        })
+    }
+}
+
+/// Records the copy of one plane from `offset` in `staging` to `image`, which
+/// the shader reads next.
+fn copy_plane(
+    shared: &Arc<Shared>,
+    cmd: vk::CommandBuffer,
+    staging: vk::Buffer,
+    offset: u64,
+    image: &Image,
+) {
+    barrier(
+        shared,
+        cmd,
+        image.image,
+        vk::ImageAspectFlags::COLOR,
+        1,
+        (
+            vk::ImageLayout::UNDEFINED,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        ),
+        (vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE),
+        (
+            vk::PipelineStageFlags2::COPY,
+            vk::AccessFlags2::TRANSFER_WRITE,
+        ),
+    );
+    let region = vk::BufferImageCopy::default()
+        .buffer_offset(offset)
+        .image_subresource(color_layer())
+        .image_extent(vk::Extent3D {
+            width: image.extent.width,
+            height: image.extent.height,
+            depth: 1,
+        });
+    // SAFETY: `cmd` is recording; the staging buffer holds the packed planes
+    // and the image is in TRANSFER_DST_OPTIMAL.
+    unsafe {
+        shared.device.cmd_copy_buffer_to_image(
+            cmd,
+            staging,
+            image.image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &[region],
+        );
+    }
+    barrier(
+        shared,
+        cmd,
+        image.image,
+        vk::ImageAspectFlags::COLOR,
+        1,
+        (
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        ),
+        (
+            vk::PipelineStageFlags2::COPY,
+            vk::AccessFlags2::TRANSFER_WRITE,
+        ),
+        (
+            vk::PipelineStageFlags2::COMPUTE_SHADER,
+            vk::AccessFlags2::SHADER_SAMPLED_READ,
+        ),
+    );
 }
 
 impl Drop for Converter {

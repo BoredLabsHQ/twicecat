@@ -304,10 +304,6 @@ fn thumbnail(frame: &CpuFrame, max: (u32, u32)) -> Option<CpuFrame> {
     bgra_frame(out.into(), w, h, Duration::ZERO)
 }
 
-pub fn available() -> bool {
-    Display::open().is_ok()
-}
-
 /// The monitors, then the windows. A source that cannot be read has no thumbnail.
 pub fn list_sources(thumbnail_max: (u32, u32)) -> Result<Vec<X11Source>, CaptureError> {
     let display = Display::open()?;

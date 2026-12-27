@@ -86,6 +86,73 @@ impl Drop for InstanceGuard {
     }
 }
 
+/// The device with Vulkan 1.3 whose UUID is `uuid`, or the first one, with its
+/// name and UUID.
+fn find_physical(
+    instance: &ash::Instance,
+    uuid: Option<[u8; 16]>,
+) -> Result<(vk::PhysicalDevice, String, [u8; 16]), GpuError> {
+    // SAFETY: the instance is alive.
+    let physicals = unsafe { instance.enumerate_physical_devices() }.vk("list devices")?;
+    for physical in physicals {
+        let mut id = vk::PhysicalDeviceIDProperties::default();
+        let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
+        // SAFETY: `physical` comes from this instance; the chain lives
+        // until the call returns.
+        unsafe { instance.get_physical_device_properties2(physical, &mut props) };
+        let base = props.properties;
+        if base.api_version < vk::API_VERSION_1_3 {
+            continue;
+        }
+        if uuid.is_none_or(|u| u == id.device_uuid) {
+            let name = base
+                .device_name_as_c_str()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            return Ok((physical, name, id.device_uuid));
+        }
+    }
+    Err(GpuError::NoVulkan("no matching Vulkan 1.3 device"))
+}
+
+/// What a device can do with DMA-BUFs.
+struct DmaBufSupport {
+    /// Import and export them.
+    any: bool,
+    /// Take them over from another kind of device.
+    foreign: bool,
+}
+
+impl DmaBufSupport {
+    const NEEDED: [&CStr; 3] = [
+        vk::KHR_EXTERNAL_MEMORY_FD_NAME,
+        vk::EXT_EXTERNAL_MEMORY_DMA_BUF_NAME,
+        vk::EXT_IMAGE_DRM_FORMAT_MODIFIER_NAME,
+    ];
+
+    fn of(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<Self, GpuError> {
+        // SAFETY: `physical` comes from this instance.
+        let available = unsafe { instance.enumerate_device_extension_properties(physical) }
+            .vk("list device extensions")?;
+        let has = |name: &CStr| {
+            available
+                .iter()
+                .any(|e| e.extension_name_as_c_str() == Ok(name))
+        };
+        let any = Self::NEEDED.iter().all(|n| has(n));
+        Ok(Self {
+            any,
+            foreign: any && has(vk::EXT_QUEUE_FAMILY_FOREIGN_NAME),
+        })
+    }
+
+    fn extensions(&self) -> Vec<*const c_char> {
+        let needed = Self::NEEDED.iter().filter(|_| self.any);
+        let foreign = self.foreign.then_some(vk::EXT_QUEUE_FAMILY_FOREIGN_NAME);
+        needed.copied().chain(foreign).map(CStr::as_ptr).collect()
+    }
+}
+
 impl GpuDevice {
     /// Opens the GPU with the Vulkan device UUID `uuid`, or the first one when
     /// `None`. It needs Vulkan 1.3 and R8/RG8 storage images.
@@ -101,61 +168,12 @@ impl GpuDevice {
         let instance = unsafe { entry.create_instance(&info, None) }.vk("create instance")?;
         let mut guard = InstanceGuard(Some(instance.clone()));
 
-        // SAFETY: the instance is alive.
-        let physicals = unsafe { instance.enumerate_physical_devices() }.vk("list devices")?;
-        let mut found = None;
-        for physical in physicals {
-            let mut id = vk::PhysicalDeviceIDProperties::default();
-            let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
-            // SAFETY: `physical` comes from this instance; the chain lives
-            // until the call returns.
-            unsafe { instance.get_physical_device_properties2(physical, &mut props) };
-            let base = props.properties;
-            if base.api_version < vk::API_VERSION_1_3 {
-                continue;
-            }
-            if uuid.is_none_or(|u| u == id.device_uuid) {
-                let name = base
-                    .device_name_as_c_str()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                found = Some((physical, name, id.device_uuid));
-                break;
-            }
-        }
-        let (physical, name, device_uuid) =
-            found.ok_or(GpuError::NoVulkan("no matching Vulkan 1.3 device"))?;
-
+        let (physical, name, device_uuid) = find_physical(&instance, uuid)?;
         let compute_family =
             compute_family(&instance, physical).ok_or(GpuError::NoVulkan("no compute queue"))?;
 
-        // SAFETY: `physical` comes from this instance.
-        let available = unsafe { instance.enumerate_device_extension_properties(physical) }
-            .vk("list device extensions")?;
-        let has = |name: &CStr| {
-            available
-                .iter()
-                .any(|e| e.extension_name_as_c_str() == Ok(name))
-        };
-        let mut extensions: Vec<*const c_char> = Vec::new();
-        let dma_buf = [
-            vk::KHR_EXTERNAL_MEMORY_FD_NAME,
-            vk::EXT_EXTERNAL_MEMORY_DMA_BUF_NAME,
-            vk::EXT_IMAGE_DRM_FORMAT_MODIFIER_NAME,
-        ]
-        .iter()
-        .all(|n| has(n));
-        let foreign = dma_buf && has(vk::EXT_QUEUE_FAMILY_FOREIGN_NAME);
-        if dma_buf {
-            extensions.extend([
-                vk::KHR_EXTERNAL_MEMORY_FD_NAME.as_ptr(),
-                vk::EXT_EXTERNAL_MEMORY_DMA_BUF_NAME.as_ptr(),
-                vk::EXT_IMAGE_DRM_FORMAT_MODIFIER_NAME.as_ptr(),
-            ]);
-            if foreign {
-                extensions.push(vk::EXT_QUEUE_FAMILY_FOREIGN_NAME.as_ptr());
-            }
-        }
+        let sharing = DmaBufSupport::of(&instance, physical)?;
+        let extensions = sharing.extensions();
 
         // SAFETY: `physical` comes from this instance.
         let supported = unsafe { instance.get_physical_device_features(physical) };
@@ -187,9 +205,9 @@ impl GpuDevice {
         // SAFETY: the device is alive and one queue of the family was
         // requested.
         let compute_queue = unsafe { device.get_device_queue(compute_family, 0) };
-        let dma_buf = dma_buf.then(|| DmaBuf {
+        let dma_buf = sharing.any.then(|| DmaBuf {
             memory_fd: ash::khr::external_memory_fd::Device::new(&instance, &device),
-            foreign,
+            foreign: sharing.foreign,
         });
         // SAFETY: `physical` comes from this instance.
         let memory = unsafe { instance.get_physical_device_memory_properties(physical) };

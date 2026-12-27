@@ -26,7 +26,6 @@ use crate::ui::kit::{
 use crate::ui::tokens;
 use crate::updates::{self, UpdateMessage};
 
-const CARD_WIDTH: f32 = 760.0;
 pub const NAV_WIDTH: f32 = 168.0;
 const KEYS_WIDTH: f32 = 160.0;
 const MAX_THEME_REPORT_LINES: usize = 5;
@@ -126,7 +125,7 @@ fn card(app: &App, window_height: f32) -> Element<'_, Message> {
     .spacing(tokens::L)
     .height(Fill);
     let content = column![column![header, notice].spacing(tokens::S), body].spacing(tokens::L);
-    kit::tall_modal(content, CARD_WIDTH, window_height)
+    kit::tall_modal(content, kit::PAGE_WIDTH, window_height)
 }
 
 fn page_view(app: &App) -> Element<'_, Message> {

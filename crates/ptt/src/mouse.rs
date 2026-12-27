@@ -213,147 +213,52 @@ pub(crate) use x11::Hook;
 #[cfg(target_os = "linux")]
 mod x11 {
     use std::sync::Arc;
-    use std::thread::JoinHandle;
 
-    use x11rb::connection::Connection as _;
     use x11rb::protocol::Event;
-    use x11rb::protocol::xinput::{self, ConnectionExt as _};
-    use x11rb::protocol::xproto::{self, ConnectionExt as _};
-    use x11rb::rust_connection::RustConnection;
+    use x11rb::protocol::xinput::XIEventMask;
 
     use crate::binding::MouseButton;
+    use crate::x11_raw::{RawEvents, RawListener};
     use crate::{PttEvent, Shared, Source};
 
-    /// Dropping it wakes the thread with a message to `window` and joins it.
     pub(crate) struct Hook {
-        conn: Arc<RustConnection>,
-        window: xproto::Window,
-        thread: Option<JoinHandle<()>>,
+        _thread: RawListener,
     }
 
     impl Hook {
         pub(crate) fn start(button: MouseButton, shared: Arc<Shared>) -> Option<Self> {
-            let (conn, window) = match listen() {
-                Ok(listening) => listening,
+            let events = shared.clone();
+            let mask = XIEventMask::RAW_BUTTON_PRESS | XIEventMask::RAW_BUTTON_RELEASE;
+            match RawListener::start("ptt-mouse", mask, move |raw| run(raw, button, &events)) {
+                Ok(thread) => {
+                    shared.notify(PttEvent::Ready {
+                        source: Source::Mouse,
+                        trigger: button.to_string(),
+                    });
+                    Some(Self { _thread: thread })
+                }
                 Err(reason) => {
                     shared.notify(PttEvent::Unavailable {
                         source: Source::Mouse,
                         reason,
                     });
-                    return None;
+                    None
                 }
-            };
-            let conn = Arc::new(conn);
-            let reader = conn.clone();
-            let events = shared.clone();
-            let thread = std::thread::Builder::new()
-                .name("ptt-mouse".into())
-                .spawn(move || run(&reader, window, button, &events))
-                .ok();
-            if thread.is_none() {
-                shared.notify(PttEvent::Unavailable {
-                    source: Source::Mouse,
-                    reason: "no thread".into(),
-                });
-                return None;
-            }
-            shared.notify(PttEvent::Ready {
-                source: Source::Mouse,
-                trigger: button.to_string(),
-            });
-            Some(Self {
-                conn,
-                window,
-                thread,
-            })
-        }
-    }
-
-    impl Drop for Hook {
-        fn drop(&mut self) {
-            let wake = xproto::ClientMessageEvent::new(
-                32,
-                self.window,
-                xproto::AtomEnum::NONE,
-                [0_u32; 5],
-            );
-            // An error means the connection is gone, and the thread with it.
-            let _ = self
-                .conn
-                .send_event(false, self.window, xproto::EventMask::NO_EVENT, wake);
-            let _ = self.conn.flush();
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
             }
         }
     }
 
-    /// Needs XInput 2.1: before it, raw events do not reach every client. The
-    /// window is the one `Drop` wakes the thread through.
-    fn listen() -> Result<(RustConnection, xproto::Window), String> {
-        let text = |e: &dyn std::fmt::Display| e.to_string();
-        let (conn, screen) = x11rb::connect(None).map_err(|e| text(&e))?;
-        let root = conn
-            .setup()
-            .roots
-            .get(screen)
-            .ok_or("the display has no such screen")?
-            .root;
-        let version = conn
-            .xinput_xi_query_version(2, 2)
-            .map_err(|e| text(&e))?
-            .reply()
-            .map_err(|e| text(&e))?;
-        if (version.major_version, version.minor_version) < (2, 1) {
-            return Err(format!(
-                "the X server has XInput {}.{}; 2.1 is needed",
-                version.major_version, version.minor_version
-            ));
-        }
-        let window = conn.generate_id().map_err(|e| text(&e))?;
-        conn.create_window(
-            x11rb::COPY_DEPTH_FROM_PARENT,
-            window,
-            root,
-            0,
-            0,
-            1,
-            1,
-            0,
-            xproto::WindowClass::INPUT_ONLY,
-            x11rb::COPY_FROM_PARENT,
-            &xproto::CreateWindowAux::new(),
-        )
-        .map_err(|e| text(&e))?
-        .check()
-        .map_err(|e| text(&e))?;
-        conn.xinput_xi_select_events(
-            root,
-            &[xinput::EventMask {
-                deviceid: xinput::Device::ALL_MASTER.into(),
-                mask: vec![
-                    xinput::XIEventMask::RAW_BUTTON_PRESS | xinput::XIEventMask::RAW_BUTTON_RELEASE,
-                ],
-            }],
-        )
-        .map_err(|e| text(&e))?
-        .check()
-        .map_err(|e| text(&e))?;
-        Ok((conn, window))
-    }
-
-    fn run(conn: &RustConnection, window: xproto::Window, button: MouseButton, shared: &Shared) {
+    fn run(raw: &RawEvents, button: MouseButton, shared: &Shared) {
         let mut held = false;
-        loop {
-            let (detail, pressed) = match conn.wait_for_event() {
+        while let Some(event) = raw.next() {
+            let (detail, pressed) = match event {
                 Ok(Event::XinputRawButtonPress(e)) => (e.detail, true),
                 Ok(Event::XinputRawButtonRelease(e)) => (e.detail, false),
-                Ok(Event::ClientMessage(e)) if e.window == window => break,
                 Ok(_) => continue,
-                Err(e) => {
+                Err(reason) => {
                     shared.notify(PttEvent::Unavailable {
                         source: Source::Mouse,
-                        reason: e.to_string(),
+                        reason,
                     });
                     break;
                 }

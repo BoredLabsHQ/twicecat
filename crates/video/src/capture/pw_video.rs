@@ -13,24 +13,20 @@
 //! the graph.
 
 use std::cell::Cell;
-use std::io::Cursor;
 use std::os::fd::{BorrowedFd, OwnedFd, RawFd};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, mpsc};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pipewire as pw;
-use pw::context::ContextRc;
-use pw::main_loop::MainLoopRc;
+use pw::core::CoreRc;
 use pw::properties::PropertiesBox;
-use pw::spa::buffer::{ChunkFlags, DataType};
+use pw::spa::buffer::{ChunkFlags, Data, DataType};
 use pw::spa::param::ParamType;
 use pw::spa::param::format::{FormatProperties, MediaSubtype, MediaType};
 use pw::spa::param::format_utils::parse_format;
 use pw::spa::param::video::{VideoFormat, VideoInfoRaw};
 use pw::spa::pod::deserialize::PodDeserializer;
-use pw::spa::pod::serialize::PodSerializer;
 use pw::spa::pod::{ChoiceValue, Object, Pod, Property, PropertyFlags, Value};
 use pw::spa::utils::{
     Choice, ChoiceEnum, ChoiceFlags, Direction, Fraction, Id, Rectangle, SpaTypes,
@@ -41,6 +37,7 @@ use super::camera::{CameraFormat, CameraMode};
 use super::mjpeg::MjpegPool;
 use super::{CaptureEnd, CaptureError, FrameSink, fit_size};
 use crate::gpu::{self, Converter, GpuDevice};
+use crate::pw_session::{LoopThread, Running, Session, serialize};
 use crate::{
     ColorSpace, CpuFrame, DmaBufFrame, DmaBufPlane, Frame, Matrix, PixelFormat, Plane, Range,
     convert,
@@ -104,17 +101,7 @@ pub(crate) struct StreamOptions {
 
 /// Dropping it disconnects the stream and joins its thread.
 pub(crate) struct VideoStream {
-    stop: pw::channel::Sender<()>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Drop for VideoStream {
-    fn drop(&mut self) {
-        let _ = self.stop.send(());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
+    _thread: LoopThread,
 }
 
 /// Returns once the stream is connected; frames follow once the producer agrees a
@@ -123,26 +110,10 @@ pub(crate) fn open(
     options: StreamOptions,
     sink: Box<dyn FrameSink>,
 ) -> Result<VideoStream, CaptureError> {
-    let (stop, stopped) = pw::channel::channel::<()>();
-    let (ready_tx, ready) = mpsc::sync_channel(1);
-    let thread = std::thread::Builder::new()
-        .name(name_of(options.offer).into())
-        .spawn(move || run(options, sink, stopped, &ready_tx))
-        .map_err(|_| CaptureError::Failed("no thread for the capture"))?;
-    match ready.recv() {
-        Ok(Ok(())) => Ok(VideoStream {
-            stop,
-            thread: Some(thread),
-        }),
-        Ok(Err(e)) => {
-            let _ = thread.join();
-            Err(e)
-        }
-        Err(_) => {
-            let _ = thread.join();
-            Err(CaptureError::Failed("the capture thread stopped"))
-        }
-    }
+    let thread = LoopThread::start(name_of(options.offer), move |running| {
+        run(options, sink, running)
+    })?;
+    Ok(VideoStream { _thread: thread })
 }
 
 /// Names the stream and its thread.
@@ -257,17 +228,37 @@ struct State {
 }
 
 impl State {
+    fn new(offer: Offer, max_size: (u32, u32), max_fps: u32, ending: Rc<Ending>) -> Self {
+        let max_fps = max_fps.max(1);
+        let (camera, dma_buf) = match offer {
+            Offer::Screen { dma_buf } => (None, dma_buf),
+            Offer::Camera(mode) => (Some(mode), false),
+        };
+        Self {
+            ending,
+            camera,
+            mjpeg: None,
+            gpu: if dma_buf { Gpu::open() } else { None },
+            shm_only: false,
+            negotiated: None,
+            max_size,
+            max_fps,
+            pace: Pace::new(max_fps),
+            started: Instant::now(),
+        }
+    }
+
     /// Best first.
     fn offers(&self) -> Vec<Vec<u8>> {
         if let Some(mode) = self.camera {
-            return serialize(&camera_format_object(mode)).into_iter().collect();
+            return serialize(camera_format_object(mode)).into_iter().collect();
         }
         let mut pods = Vec::new();
         if !self.shm_only
             && let Some(gpu) = &self.gpu
         {
             for (format, modifiers) in &gpu.offers {
-                pods.extend(serialize(&format_object(
+                pods.extend(serialize(format_object(
                     ParamType::EnumFormat,
                     &[*format],
                     Some(modifiers),
@@ -275,7 +266,7 @@ impl State {
                 )));
             }
         }
-        pods.extend(serialize(&format_object(
+        pods.extend(serialize(format_object(
             ParamType::EnumFormat,
             &SHM_FORMATS,
             None,
@@ -288,66 +279,25 @@ impl State {
 fn run(
     options: StreamOptions,
     sink: Box<dyn FrameSink>,
-    stopped: pw::channel::Receiver<()>,
-    ready: &mpsc::SyncSender<Result<(), CaptureError>>,
-) {
-    pw::init();
-    let failed = |what| {
-        let _ = ready.send(Err(CaptureError::Failed(what)));
-    };
-    let Ok(mainloop) = MainLoopRc::new(None) else {
-        return failed("no PipeWire main loop");
-    };
-    let Ok(context) = ContextRc::new(&mainloop, None) else {
-        return failed("no PipeWire context");
-    };
-    let core = match options.remote {
-        Some(fd) => context.connect_fd_rc(fd, None),
-        None => context.connect_rc(None),
-    };
-    let Ok(core) = core else {
-        let _ = ready.send(Err(CaptureError::Unavailable("no PipeWire daemon")));
-        return;
-    };
+    running: Running,
+) -> Result<(), CaptureError> {
+    let session = Session::connect(options.remote)?;
+    let core = &session.core;
     let node = match &options.target {
         Target::Node(id) => *id,
-        Target::Named(name) => match super::camera::node_named(&mainloop, &core, name) {
-            Some(id) => id,
-            None => {
-                let _ = ready.send(Err(CaptureError::NoSuchSource));
-                return;
-            }
-        },
+        Target::Named(name) => super::camera::node_named(&session.mainloop, core, name)
+            .ok_or(CaptureError::NoSuchSource)?,
     };
-    let name = name_of(options.offer);
-    let mut props = PropertiesBox::new();
-    props.insert("media.type", "Video");
-    props.insert("media.category", "Capture");
-    props.insert(
-        "media.role",
-        match options.offer {
-            Offer::Screen { .. } => "Screen",
-            Offer::Camera(_) => "Camera",
-        },
-    );
-    props.insert("node.name", name);
-    let Ok(stream) = StreamRc::new(core.clone(), name, props) else {
-        return failed("could not make the PipeWire stream");
-    };
-    let fps = options.max_fps.max(1);
-    let (camera, dma_buf) = match options.offer {
-        Offer::Screen { dma_buf } => (None, dma_buf),
-        Offer::Camera(mode) => (Some(mode), false),
-    };
+    let stream = new_stream(core, options.offer)?;
     let ending = Rc::new(Ending {
         out: Arc::new(Mutex::new(Out { sink, ended: false })),
         streaming: Cell::new(false),
     });
     // The session manager may leave the stream paused, without an error, when its
     // source goes away (WirePlumber 0.5 does).
-    let Ok(registry) = core.get_registry_rc() else {
-        return failed("no PipeWire registry");
-    };
+    let registry = core
+        .get_registry_rc()
+        .map_err(|_| CaptureError::Failed("no PipeWire registry"))?;
     let _removed = registry
         .add_listener_local()
         .global_remove({
@@ -359,42 +309,39 @@ fn run(
             }
         })
         .register();
-    let state = State {
-        ending,
-        camera,
-        mjpeg: None,
-        gpu: if dma_buf { Gpu::open() } else { None },
-        shm_only: false,
-        negotiated: None,
-        max_size: options.max_size,
-        max_fps: fps,
-        pace: Pace::new(fps),
-        started: Instant::now(),
-    };
+    let state = State::new(options.offer, options.max_size, options.max_fps, ending);
     let offers = state.offers();
-    let listener = stream
+    let _listener = stream
         .add_local_listener_with_user_data(state)
         .state_changed(|_, state, _, new| state_changed(state, new))
         .param_changed(param_changed)
         .process(process)
-        .register();
-    let Ok(_listener) = listener else {
-        return failed("could not listen to the PipeWire stream");
-    };
+        .register()
+        .map_err(|_| CaptureError::Failed("could not listen to the PipeWire stream"))?;
     let mut pods: Vec<&Pod> = offers.iter().filter_map(|b| Pod::from_bytes(b)).collect();
     // That node or none: a camera unplugged is not swapped for another.
     let flags = StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS | StreamFlags::DONT_RECONNECT;
-    if stream
+    stream
         .connect(Direction::Input, Some(node), flags, &mut pods)
-        .is_err()
-    {
-        return failed("could not connect the PipeWire stream");
-    }
-    let _ = ready.send(Ok(()));
-    let quit = mainloop.clone();
-    let _stop = stopped.attach(mainloop.loop_(), move |()| quit.quit());
-    mainloop.run();
+        .map_err(|_| CaptureError::Failed("could not connect the PipeWire stream"))?;
+    running.until_stopped(&session.mainloop);
     let _ = stream.disconnect();
+    Ok(())
+}
+
+fn new_stream(core: &CoreRc, offer: Offer) -> Result<StreamRc, CaptureError> {
+    let name = name_of(offer);
+    let role = match offer {
+        Offer::Screen { .. } => "Screen",
+        Offer::Camera(_) => "Camera",
+    };
+    let mut props = PropertiesBox::new();
+    props.insert("media.type", "Video");
+    props.insert("media.category", "Capture");
+    props.insert("media.role", role);
+    props.insert("node.name", name);
+    StreamRc::new(core.clone(), name, props)
+        .map_err(|_| CaptureError::Failed("could not make the PipeWire stream"))
 }
 
 fn state_changed(state: &State, new: StreamState) {
@@ -615,12 +562,6 @@ fn buffers_object(dma_buf: bool) -> Object {
     }
 }
 
-pub(super) fn serialize(object: &Object) -> Option<Vec<u8>> {
-    PodSerializer::serialize(Cursor::new(Vec::new()), &Value::Object(object.clone()))
-        .ok()
-        .map(|(cursor, _)| cursor.into_inner())
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ModifierProp {
     /// Shared memory.
@@ -726,8 +667,8 @@ fn raw_format_changed(stream: &pw::stream::Stream, state: &mut State, param: &Po
                 Some(&list[..1]),
                 state.max_fps,
             );
-            let mut bytes: Vec<Vec<u8>> = serialize(&fixed).into_iter().collect();
-            bytes.extend(serialize(&format_object(
+            let mut bytes: Vec<Vec<u8>> = serialize(fixed).into_iter().collect();
+            bytes.extend(serialize(format_object(
                 ParamType::EnumFormat,
                 &SHM_FORMATS,
                 None,
@@ -754,7 +695,7 @@ fn raw_format_changed(stream: &pw::stream::Stream, state: &mut State, param: &Po
 }
 
 fn set_buffers(stream: &pw::stream::Stream, dma_buf: bool) {
-    let Some(buffers) = serialize(&buffers_object(dma_buf)) else {
+    let Some(buffers) = serialize(buffers_object(dma_buf)) else {
         return;
     };
     let Some(pod) = Pod::from_bytes(&buffers) else {
@@ -763,6 +704,16 @@ fn set_buffers(stream: &pw::stream::Stream, dma_buf: bool) {
     if stream.update_params(&mut [pod]).is_err() {
         tracing::warn!("could not set the video stream's buffers");
     }
+}
+
+/// What became of a buffer.
+enum Taken {
+    Frame(CpuFrame),
+    /// Handed to the MJPEG decoders, which send the frame on themselves.
+    Queued,
+    /// The GPU cannot read it.
+    NotImported,
+    Skipped,
 }
 
 fn process(stream: &pw::stream::Stream, state: &mut State) {
@@ -780,99 +731,111 @@ fn process(stream: &pw::stream::Stream, state: &mut State) {
     let Some((data, rest)) = datas.split_first_mut() else {
         return;
     };
-    let chunk = data.chunk();
-    if chunk.flags().contains(ChunkFlags::CORRUPTED) {
+    if data.chunk().flags().contains(ChunkFlags::CORRUPTED) {
         return;
     }
-    let (offset, size, stride) = (chunk.offset(), chunk.size(), chunk.stride());
     let timestamp = now.duration_since(state.started);
-    let frame = match data.type_() {
-        DataType::DmaBuf => {
-            let (Some(modifier), Layout::Raw(format)) = (negotiated.modifier, negotiated.layout)
-            else {
-                return;
-            };
-            let Some(fourcc) = fourcc_of(format) else {
-                return;
-            };
-            let Ok(stride) = u32::try_from(stride) else {
-                return;
-            };
-            let raw: RawFd = data.fd();
-            // The frame owns its copy of the descriptor.
-            let Some(fd) = borrow_fd(raw).and_then(|fd| fd.try_clone_to_owned().ok()) else {
-                return;
-            };
-            wait_written(&fd);
-            let frame = Frame::DmaBuf(DmaBufFrame {
-                fourcc,
-                modifier,
-                width: negotiated.width,
-                height: negotiated.height,
-                planes: vec![DmaBufPlane { fd, offset, stride }],
-                color: SENT,
-                timestamp,
-            });
-            match gpu_convert(state, &frame) {
-                Some(frame) => frame,
-                None => {
-                    drop(buffer);
-                    fall_back_to_shm(stream, state);
-                    return;
-                }
-            }
-        }
+    let taken = match data.type_() {
+        DataType::DmaBuf => take_dma_buf(data, state, negotiated, timestamp),
         DataType::MemFd | DataType::MemPtr => {
-            if size == 0 {
-                // Some producers send empty buffers when nothing changed.
-                return;
-            }
-            let Some(bytes) = data.data() else {
-                return;
-            };
-            let at = Shm {
-                offset: offset as usize,
-                size: size as usize,
-                stride,
-            };
-            let frame = match negotiated.layout {
-                Layout::Mjpeg => {
-                    let Some(jpeg) = bytes.get(at.offset..at.offset.saturating_add(at.size)) else {
-                        return;
-                    };
-                    // Copied out: the buffer goes back once this returns.
-                    if let Some(pool) = &mut state.mjpeg
-                        && pool.submit(jpeg.to_vec(), timestamp)
-                    {
-                        state.pace.taken(now);
-                    }
-                    return;
-                }
-                Layout::Raw(VideoFormat::NV12) => {
-                    // The UV plane: its own block, or after Y in this one.
-                    let (w, h) = (negotiated.width as usize, negotiated.height as usize);
-                    let uv = rest.first_mut().and_then(|d| {
-                        let c = d.chunk();
-                        let (offset, size, stride) = (c.offset() as usize, c.size(), c.stride());
-                        if size == 0 {
-                            return None;
-                        }
-                        rows(d.data()?, offset, stride, w, h / 2)
-                    });
-                    nv12_frame(bytes, at, uv, negotiated, timestamp)
-                }
-                Layout::Raw(VideoFormat::YUY2) => yuyv_frame(bytes, at, negotiated, timestamp),
-                Layout::Raw(_) => shm_frame(bytes, offset, stride, negotiated, timestamp),
-            };
-            match frame {
-                Some(frame) => frame,
-                None => return,
-            }
+            take_shm(data, rest, &mut state.mjpeg, negotiated, timestamp)
         }
-        _ => return,
+        _ => Taken::Skipped,
     };
-    state.pace.taken(now);
-    Out::frame(&state.ending.out, frame);
+    match taken {
+        Taken::Frame(frame) => {
+            state.pace.taken(now);
+            Out::frame(&state.ending.out, frame);
+        }
+        Taken::Queued => state.pace.taken(now),
+        Taken::NotImported => {
+            drop(buffer);
+            fall_back_to_shm(stream, state);
+        }
+        Taken::Skipped => {}
+    }
+}
+
+fn take_dma_buf(
+    data: &Data,
+    state: &mut State,
+    negotiated: Negotiated,
+    timestamp: Duration,
+) -> Taken {
+    let Some(frame) = dma_buf_frame(data, negotiated, timestamp) else {
+        return Taken::Skipped;
+    };
+    gpu_convert(state, &frame).map_or(Taken::NotImported, Taken::Frame)
+}
+
+/// The frame owns its copy of the descriptor.
+fn dma_buf_frame(data: &Data, negotiated: Negotiated, timestamp: Duration) -> Option<Frame> {
+    let Layout::Raw(format) = negotiated.layout else {
+        return None;
+    };
+    let modifier = negotiated.modifier?;
+    let fourcc = fourcc_of(format)?;
+    let offset = data.chunk().offset();
+    let stride = u32::try_from(data.chunk().stride()).ok()?;
+    let fd = borrow_fd(data.fd())?.try_clone_to_owned().ok()?;
+    wait_written(&fd);
+    Some(Frame::DmaBuf(DmaBufFrame {
+        fourcc,
+        modifier,
+        width: negotiated.width,
+        height: negotiated.height,
+        planes: vec![DmaBufPlane { fd, offset, stride }],
+        color: SENT,
+        timestamp,
+    }))
+}
+
+/// `rest` are the buffer's further blocks. Some producers send empty buffers
+/// when nothing changed.
+fn take_shm(
+    data: &mut Data,
+    rest: &mut [Data],
+    mjpeg: &mut Option<MjpegPool>,
+    negotiated: Negotiated,
+    timestamp: Duration,
+) -> Taken {
+    let at = Shm::of(data);
+    let bytes = match data.data() {
+        Some(bytes) if at.size != 0 => bytes,
+        _ => return Taken::Skipped,
+    };
+    let frame = match negotiated.layout {
+        Layout::Mjpeg => {
+            // Copied out: the buffer goes back once `process` returns.
+            let jpeg = bytes.get(at.offset..at.offset.saturating_add(at.size));
+            let queued = jpeg
+                .zip(mjpeg.as_mut())
+                .is_some_and(|(jpeg, pool)| pool.submit(jpeg.to_vec(), timestamp));
+            return if queued {
+                Taken::Queued
+            } else {
+                Taken::Skipped
+            };
+        }
+        Layout::Raw(VideoFormat::NV12) => {
+            let uv = rest.first_mut().and_then(|d| uv_block(d, negotiated));
+            nv12_frame(bytes, at, uv, negotiated, timestamp)
+        }
+        Layout::Raw(VideoFormat::YUY2) => yuyv_frame(bytes, at, negotiated, timestamp),
+        Layout::Raw(_) => shm_frame(bytes, at, negotiated, timestamp),
+    };
+    frame.map_or(Taken::Skipped, Taken::Frame)
+}
+
+/// NV12's UV plane from a block of its own; `None` when it follows Y in the
+/// first one.
+fn uv_block(data: &mut Data, negotiated: Negotiated) -> Option<Vec<u8>> {
+    let at = Shm::of(data);
+    if at.size == 0 {
+        return None;
+    }
+    let (w, h) = (negotiated.width as usize, negotiated.height as usize);
+    rows(data.data()?, at.offset, at.stride, w, h / 2)
 }
 
 /// Where a frame is in a shared-memory block.
@@ -881,6 +844,17 @@ struct Shm {
     offset: usize,
     size: usize,
     stride: i32,
+}
+
+impl Shm {
+    fn of(data: &Data) -> Self {
+        let chunk = data.chunk();
+        Self {
+            offset: chunk.offset() as usize,
+            size: chunk.size() as usize,
+            stride: chunk.stride(),
+        }
+    }
 }
 
 /// `rows` rows of `row` bytes, `stride` apart from `offset`, copied tight; `None`
@@ -1042,8 +1016,7 @@ fn fall_back_to_shm(stream: &pw::stream::Stream, state: &mut State) {
 /// The rows are copied tight out of PipeWire's buffer, then converted on the CPU.
 fn shm_frame(
     bytes: &[u8],
-    offset: u32,
-    stride: i32,
+    at: Shm,
     negotiated: Negotiated,
     timestamp: Duration,
 ) -> Option<CpuFrame> {
@@ -1052,7 +1025,7 @@ fn shm_frame(
         return None;
     }
     let row = width as usize * 4;
-    let tight = rows(bytes, offset as usize, stride, row, height as usize)?;
+    let tight = rows(bytes, at.offset, at.stride, row, height as usize)?;
     let bgra = CpuFrame::new(
         PixelFormat::Bgra,
         width,
@@ -1097,10 +1070,15 @@ fn wait_written(fd: &OwnedFd) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
+    use pw::context::ContextRc;
+    use pw::main_loop::MainLoopRc;
+
     use super::*;
 
     fn roundtrip(object: &Object) -> Object {
-        let bytes = serialize(object).expect("serializes");
+        let bytes = serialize(object.clone()).expect("serializes");
         let Ok((_, Value::Object(back))) = PodDeserializer::deserialize_any_from(&bytes) else {
             panic!("not an object");
         };
@@ -1238,7 +1216,12 @@ mod tests {
             modifier: None,
             color: SENT,
         };
-        let frame = shm_frame(&bytes, 8, stride as i32, negotiated, Duration::ZERO).expect("frame");
+        let at = Shm {
+            offset: 8,
+            size: stride * 2,
+            stride: stride as i32,
+        };
+        let frame = shm_frame(&bytes, at, negotiated, Duration::ZERO).expect("frame");
         assert_eq!(frame.format(), PixelFormat::Nv12);
         assert_eq!((frame.width(), frame.height()), (64, 2));
         // Limited range: white near 235, black near 16.
@@ -1246,18 +1229,10 @@ mod tests {
         assert!(y.data[0] > 230, "{}", y.data[0]);
         assert!(y.data[y.stride] < 20, "{}", y.data[y.stride]);
         // Too short for the size: no frame, no panic.
-        assert!(
-            shm_frame(
-                &bytes[..stride],
-                8,
-                stride as i32,
-                negotiated,
-                Duration::ZERO
-            )
-            .is_none()
-        );
+        assert!(shm_frame(&bytes[..stride], at, negotiated, Duration::ZERO).is_none());
         // A stride narrower than a row is refused.
-        assert!(shm_frame(&bytes, 0, 8, negotiated, Duration::ZERO).is_none());
+        let narrow = Shm { stride: 8, ..at };
+        assert!(shm_frame(&bytes, narrow, negotiated, Duration::ZERO).is_none());
     }
 
     /// A producer stream in this process: red BGRx frames of 320 × 240 at
@@ -1306,7 +1281,7 @@ mod tests {
                     ),
                 ],
             };
-            let format = serialize(&format).expect("format");
+            let format = serialize(format).expect("format");
             let sent_node = std::cell::Cell::new(false);
             let _listener = stream
                 .add_local_listener_with_user_data(())
@@ -1342,7 +1317,7 @@ mod tests {
                             ),
                         ],
                     };
-                    let bytes = serialize(&buffers).expect("buffers");
+                    let bytes = serialize(buffers).expect("buffers");
                     let pod = Pod::from_bytes(&bytes).expect("pod");
                     stream.update_params(&mut [pod]).expect("buffers set");
                 })

@@ -385,22 +385,7 @@ impl Nvenc {
                 self.slot::<DestroyEncoder>(SLOT_DESTROY_ENCODER)?,
             )
         };
-        let mut params = OpenSessionParams {
-            version: NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER,
-            device_type: NV_ENC_DEVICE_TYPE_CUDA,
-            device: ctx.raw,
-            reserved: std::ptr::null_mut(),
-            api_version: NVENCAPI_VERSION,
-            reserved1: [0; 253],
-            reserved2: [std::ptr::null_mut(); 64],
-        };
-        let mut encoder = std::ptr::null_mut();
-        // SAFETY: `params` has the header's layout, `ctx` is a live CUDA
-        // context, `encoder` a valid out pointer.
-        if unsafe { open(&mut params, &mut encoder) } != NV_ENC_SUCCESS || encoder.is_null() {
-            return None;
-        }
-        let session = Session { encoder, destroy };
+        let session = Session::open(ctx, open, destroy)?;
         let mut n = 0;
         // SAFETY: a live session and a valid out pointer.
         if unsafe { count(session.encoder, &mut n) } != NV_ENC_SUCCESS {
@@ -452,21 +437,10 @@ impl Nvenc {
         };
         let mut sessions = Vec::new();
         while sessions.len() < limit {
-            let mut params = OpenSessionParams {
-                version: NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER,
-                device_type: NV_ENC_DEVICE_TYPE_CUDA,
-                device: ctx.raw,
-                reserved: std::ptr::null_mut(),
-                api_version: NVENCAPI_VERSION,
-                reserved1: [0; 253],
-                reserved2: [std::ptr::null_mut(); 64],
-            };
-            let mut encoder = std::ptr::null_mut();
-            // SAFETY: as in `caps`.
-            if unsafe { open(&mut params, &mut encoder) } != NV_ENC_SUCCESS || encoder.is_null() {
+            let Some(session) = Session::open(ctx, open, destroy) else {
                 break;
-            }
-            sessions.push(Session { encoder, destroy });
+            };
+            sessions.push(session);
         }
         Some(sessions.len())
     }
@@ -475,6 +449,26 @@ impl Nvenc {
 struct Session {
     encoder: *mut c_void,
     destroy: DestroyEncoder,
+}
+
+impl Session {
+    /// `open` and `destroy` come from the same function list.
+    fn open(ctx: &Context<'_>, open: OpenSession, destroy: DestroyEncoder) -> Option<Self> {
+        let mut params = OpenSessionParams {
+            version: NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER,
+            device_type: NV_ENC_DEVICE_TYPE_CUDA,
+            device: ctx.raw,
+            reserved: std::ptr::null_mut(),
+            api_version: NVENCAPI_VERSION,
+            reserved1: [0; 253],
+            reserved2: [std::ptr::null_mut(); 64],
+        };
+        let mut encoder = std::ptr::null_mut();
+        // SAFETY: `params` has the header's layout, `ctx` is a live CUDA
+        // context, `encoder` a valid out pointer.
+        let opened = unsafe { open(&mut params, &mut encoder) } == NV_ENC_SUCCESS;
+        (opened && !encoder.is_null()).then_some(Self { encoder, destroy })
+    }
 }
 
 impl Drop for Session {

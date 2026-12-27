@@ -216,18 +216,12 @@ pub enum Token {
     Emoji(String),
 }
 
-/// `column` is in bytes.
-pub fn token_before_cursor(text: &str, line: usize, column: usize) -> Option<Token> {
-    let line = text.split('\n').nth(line)?;
-    token_in_line(line, column)
-}
-
 /// `previous` is `None` at the line start.
 fn is_word_start(previous: Option<char>) -> bool {
     previous.is_none_or(|c| !c.is_alphanumeric() && !matches!(c, '_' | ':' | '@'))
 }
 
-/// Looks only at the run of non-blank characters that ends at the cursor, bounded
+/// `column` is in bytes. Looks only at the run of non-blank characters that ends at the cursor, bounded
 /// so a pasted megabyte line costs nothing.
 fn token_in_line(line: &str, column: usize) -> Option<Token> {
     let before = line.get(..column)?;
@@ -1317,7 +1311,7 @@ mod tests {
     }
 
     fn token(text: &str, line: usize, column: usize) -> Option<Token> {
-        token_before_cursor(text, line, column)
+        token_in_line(text.split('\n').nth(line)?, column)
     }
 
     #[test]

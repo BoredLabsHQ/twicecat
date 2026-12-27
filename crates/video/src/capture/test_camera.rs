@@ -28,7 +28,7 @@ use pw::stream::{StreamFlags, StreamRc, StreamState};
 
 use super::CaptureError;
 use super::camera::CameraFormat;
-use super::pw_video::serialize;
+use crate::pw_session::serialize;
 use crate::test_pattern::TestPattern;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,7 +279,7 @@ fn run(
     };
     let pods: Vec<Vec<u8>> = formats
         .iter()
-        .filter_map(|&f| serialize(&offer(f, (w, h, fps), picture)))
+        .filter_map(|&f| serialize(offer(f, (w, h, fps), picture)))
         .collect();
     let agreed: Rc<Cell<Option<CameraFormat>>> = Rc::default();
     let pattern = (picture == Picture::Pattern).then(|| TestPattern::new(w, h));
@@ -320,7 +320,7 @@ fn run(
                 };
                 agreed.set(Some(format));
                 let (size, stride) = layout(format, (w, h), picture);
-                let Some(bytes) = serialize(&buffers(size, stride)) else {
+                let Some(bytes) = serialize(buffers(size, stride)) else {
                     return;
                 };
                 if let Some(pod) = Pod::from_bytes(&bytes) {

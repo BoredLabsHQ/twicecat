@@ -1,8 +1,8 @@
 //! The keyboard shortcuts: one table drives the key handling and the list in
 //! Settings, so they cannot drift apart.
 
+use iced::keyboard::Key;
 use iced::keyboard::key::Named;
-use iced::keyboard::{Key, Modifiers};
 
 use iced::Task;
 use twicecat_core::api::{RoomId, RoomListChoice, RoomSummary};
@@ -327,11 +327,6 @@ pub const SHORTCUTS: &[Binding] = &[
     widget("Shift+Enter", "New line in the message"),
 ];
 
-/// With the default keys of `platform`. `key` has the modifiers applied.
-pub fn shortcut_for(key: &Key, modifiers: Modifiers, platform: Platform) -> Option<Shortcut> {
-    crate::keymap::Keymap::new(platform).shortcut_for(key, modifiers)
-}
-
 /// Where a key was pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Context {
@@ -355,11 +350,6 @@ pub fn accepts(shortcut: Shortcut, context: Context) -> bool {
         }
         _ => !context.captured,
     }
-}
-
-/// [`event_message_in`] with the default keys.
-pub fn event_message(event: &iced::Event, captured: bool) -> Option<Message> {
-    event_message_in(&crate::keymap::Keymap::default(), event, captured)
 }
 
 /// The message for a window event, if it is a shortcut of `keymap`. A held chord
@@ -654,7 +644,19 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use iced::keyboard::Modifiers;
+
     use super::*;
+
+    /// With the default keys of `platform`. `key` has the modifiers applied.
+    fn shortcut_for(key: &Key, modifiers: Modifiers, platform: Platform) -> Option<Shortcut> {
+        crate::keymap::Keymap::new(platform).shortcut_for(key, modifiers)
+    }
+
+    /// [`event_message_in`] with the default keys.
+    fn event_message(event: &iced::Event, captured: bool) -> Option<Message> {
+        event_message_in(&crate::keymap::Keymap::default(), event, captured)
+    }
 
     fn ch(c: &str) -> Key {
         Key::Character(c.into())

@@ -44,7 +44,7 @@ use super::video::{FramePusher, LocalSend, PatternSender, Videos};
 use super::{UserVolumes, user_volume};
 use crate::api::{
     CleaningStatus, CoreError, DegradationChoice, EncoderBackend, SoundSource, UserId, VideoCodec,
-    VideoFeed, VideoKind, VideoQuality, VideoTrackId,
+    VideoFeed, VideoFeedSender, VideoKind, VideoQuality, VideoTrackId,
 };
 use crate::audio_session::{self, Voice};
 
@@ -274,6 +274,48 @@ enum Frames {
         serial: CaptureSerial,
         size: Option<(u32, u32)>,
     },
+}
+
+impl Frames {
+    /// `mode` is the published width, height and framerate. `None` when the
+    /// pattern's thread cannot start.
+    fn start(
+        source: VideoSource,
+        track: NativeVideoSource,
+        feed: VideoFeedSender,
+        mode: (u32, u32, u32),
+    ) -> Option<Self> {
+        let (width, height, _) = mode;
+        match source {
+            VideoSource::Pattern => PatternSender::start(track, feed, mode)
+                .ok()
+                .map(Self::Pattern),
+            VideoSource::Captured(c) => {
+                c.slot.set(FramePusher::new(track, feed, (width, height)));
+                Some(Self::Captured {
+                    capture: c.capture,
+                    slot: c.slot,
+                    serial: c.serial,
+                    size: c.size,
+                })
+            }
+        }
+    }
+}
+
+const fn track_name(kind: VideoKind) -> &'static str {
+    match kind {
+        VideoKind::Camera => "camera",
+        VideoKind::Screen => "screen",
+    }
+}
+
+/// Ours, not the SFU's track ID: a full reconnect publishes the track again
+/// under a new one.
+fn next_track_id(name: &str) -> VideoTrackId {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    VideoTrackId::from(format!("local-{name}-{number}"))
 }
 
 /// Our own pipeline already did echo cancellation, noise suppression and gain.
@@ -513,10 +555,7 @@ impl SfuConnection {
         };
         let rtc_source =
             NativeVideoSource::new(VideoResolution { width, height }, kind == VideoKind::Screen);
-        let name = match kind {
-            VideoKind::Camera => "camera",
-            VideoKind::Screen => "screen",
-        };
+        let name = track_name(kind);
         let track =
             LocalVideoTrack::create_video_track(name, RtcVideoSource::Native(rtc_source.clone()));
         let published = self
@@ -536,38 +575,15 @@ impl SfuConnection {
                 return Err(CoreError::Call("could not publish the video".into()));
             }
         };
-        // Ours, not the SFU's track ID: a full reconnect publishes the track
-        // again under a new one.
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = VideoTrackId::from(format!(
-            "local-{name}-{}",
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let id = next_track_id(name);
         let (tx, feed) = VideoFeed::channel();
-        let frames = match source {
-            VideoSource::Pattern => {
-                match PatternSender::start(rtc_source, tx, (width, height, fps)) {
-                    Ok(sender) => Frames::Pattern(sender),
-                    Err(_) => {
-                        let _ = self
-                            .room
-                            .local_participant()
-                            .unpublish_track(&publication.sid())
-                            .await;
-                        return Err(CoreError::Internal("no thread for the video".into()));
-                    }
-                }
-            }
-            VideoSource::Captured(c) => {
-                c.slot
-                    .set(FramePusher::new(rtc_source, tx, (width, height)));
-                Frames::Captured {
-                    capture: c.capture,
-                    slot: c.slot,
-                    serial: c.serial,
-                    size: c.size,
-                }
-            }
+        let Some(frames) = Frames::start(source, rtc_source, tx, (width, height, fps)) else {
+            let _ = self
+                .room
+                .local_participant()
+                .unpublish_track(&publication.sid())
+                .await;
+            return Err(CoreError::Internal("no thread for the video".into()));
         };
         self.videos.add_local(
             &self.key,

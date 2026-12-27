@@ -29,10 +29,7 @@ static RESTART: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Takes the program, so it starts once.
 pub fn take_restart() -> Option<PathBuf> {
-    RESTART
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()
+    crate::locks::unpoisoned(RESTART.lock()).take()
 }
 
 #[derive(Debug)]
@@ -161,10 +158,7 @@ impl App {
                 if self.updates.installed.is_none() {
                     return Task::none();
                 }
-                *RESTART
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-                    Some(PathBuf::from(appimage));
+                *crate::locks::unpoisoned(RESTART.lock()) = Some(PathBuf::from(appimage));
                 self.update(Message::CloseRequested)
             }
         }

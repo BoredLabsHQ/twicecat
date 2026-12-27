@@ -10,7 +10,7 @@ use iced::{Background, Border, Color, Element, Fill, Length, Rectangle, Size, Th
 use twicecat_core::api::{ScreenSourceKind, VideoKind, VideoTrackId};
 
 use crate::keys::Shortcut;
-use crate::screens::call::{DockLock, dock_call};
+use crate::screens::call::dock_call;
 use crate::state::{App, Message};
 use crate::theme;
 use crate::ui::icons::{Icon, icon};
@@ -46,7 +46,6 @@ pub fn slot_state(app: &App) -> Slot {
 
 pub const STAGE_PORTION: u16 = 5;
 pub const TIMELINE_PORTION: u16 = 4;
-const STAGE_MIN_HEIGHT: f32 = 180.0;
 const THUMB_WIDTH: f32 = crate::video::THUMBNAIL_FRAME.0;
 const THUMB_HEIGHT: f32 = crate::video::THUMBNAIL_FRAME.1;
 /// A tile narrower than this has no buttons on it.
@@ -135,7 +134,7 @@ fn stage(app: &App) -> Element<'_, Message> {
         .push(words(stage_title(app)).size(tokens::BODY).width(Fill));
     if let Some(lock) = dock_call(app).and_then(|d| d.lock) {
         header = header.push(tip(
-            text(lock.icon().glyph()).style(lock_text(lock)),
+            text(lock.icon().glyph()).style(danger_text),
             lock.words(),
         ));
     }
@@ -197,12 +196,9 @@ fn renderer_missing(app: &App) -> bool {
     video.stats.is_some() && !video.gpu.get() && video.feeds.values().any(|f| f.latest().is_some())
 }
 
-fn lock_text(lock: DockLock) -> impl Fn(&Theme) -> text::Style {
-    move |t| text::Style {
-        color: Some(match lock.severity() {
-            Severity::Success => theme::semantic(t).muted,
-            _ => t.palette().danger,
-        }),
+fn danger_text(t: &Theme) -> text::Style {
+    text::Style {
+        color: Some(t.palette().danger),
     }
 }
 
@@ -213,10 +209,6 @@ fn tiles_view(app: &App, size: Size) -> Element<'_, Message> {
     let video = &app.calls.video;
     let tiles = video::tiles(video, call);
     let focus = video::focus(video, &tiles);
-    let size = Size::new(
-        size.width,
-        size.height.max(STAGE_MIN_HEIGHT.min(size.height)),
-    );
     let rects = video::arrange(size, tiles.len(), focus);
     let placed = tiles
         .into_iter()

@@ -4,7 +4,6 @@
 //!
 //! Frames, window titles, device serials and encoded bytes are never logged.
 
-pub mod annexb;
 #[cfg(target_os = "linux")]
 pub mod audio_share;
 pub mod capture;
@@ -13,6 +12,8 @@ mod frame;
 pub mod gpu;
 pub mod ladder;
 pub mod probe;
+#[cfg(target_os = "linux")]
+mod pw_session;
 pub mod test_pattern;
 
 pub use frame::{ColorSpace, CpuFrame, Frame, Matrix, PixelFormat, Plane, Range};

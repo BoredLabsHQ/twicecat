@@ -2548,7 +2548,7 @@ mod tests {
         use super::*;
         use crate::keys::Shortcut;
         use crate::sidebar_menu::{
-            Entry, Purpose, SectionPick, SidebarMenu, SidebarMenuMessage as M, Target,
+            Entry, Pick, Purpose, SidebarMenu, SidebarMenuMessage as M, Target,
         };
         use crate::sidebar_store::Call;
 
@@ -2590,12 +2590,12 @@ mod tests {
 
         fn make_section(app: &mut App, section: &str, rooms: &[&str]) {
             send(app, M::OpenRoom(rid(rooms[0])));
-            send(app, M::Section(SectionPick::New));
+            send(app, M::Section(Pick::New));
             name(app, section);
             for room in &rooms[1..] {
                 let id = record(app).custom.last().expect("a section").id;
                 send(app, M::OpenRoom(rid(room)));
-                send(app, M::Section(SectionPick::Existing(id)));
+                send(app, M::Section(Pick::Existing(id)));
             }
             assert!(app.sidebar_menu.is_none());
         }
@@ -2682,7 +2682,7 @@ mod tests {
         fn a_new_section_from_a_room_holds_the_room_and_survives_in_the_layout() {
             let (mut app, store, _rx) = menu_app();
             send(&mut app, M::OpenRoom(rid("chan2")));
-            send(&mut app, M::Section(SectionPick::New));
+            send(&mut app, M::Section(Pick::New));
             assert!(matches!(
                 &app.sidebar_menu,
                 Some(SidebarMenu::Name(d)) if matches!(d.purpose, Purpose::NewSection { room: Some(_), .. })
@@ -3381,7 +3381,7 @@ mod tests {
         use crate::drag::Zone;
         use crate::keys::Shortcut;
         use crate::list_drop::ListKey;
-        use crate::sidebar_menu::{Entry, SectionPick, SidebarMenuMessage as M};
+        use crate::sidebar_menu::{Entry, Pick, SidebarMenuMessage as M};
         use crate::sidebar_store::Call;
         use crate::spaces::SpacesMessage as S;
         use twicecat_core::api::RoomTagView;
@@ -3695,7 +3695,7 @@ mod tests {
                     Zone::Into,
                     |app| {
                         menu(app, M::OpenRoom(rid("t1")));
-                        menu(app, M::Section(SectionPick::Existing(0)));
+                        menu(app, M::Section(Pick::Existing(0)));
                     },
                 ),
                 (
@@ -3705,7 +3705,7 @@ mod tests {
                     Zone::Into,
                     |app| {
                         menu(app, M::OpenRoom(rid("starred1")));
-                        menu(app, M::Section(SectionPick::Existing(1)));
+                        menu(app, M::Section(Pick::Existing(1)));
                     },
                 ),
                 (
@@ -3715,7 +3715,7 @@ mod tests {
                     Zone::Into,
                     |app| {
                         menu(app, M::OpenRoom(rid("chan2")));
-                        menu(app, M::Section(SectionPick::Existing(1)));
+                        menu(app, M::Section(Pick::Existing(1)));
                     },
                 ),
                 (
@@ -3755,7 +3755,7 @@ mod tests {
                     Zone::Before,
                     |app| {
                         menu(app, M::OpenRoom(rid("chan2")));
-                        menu(app, M::Section(SectionPick::Existing(0)));
+                        menu(app, M::Section(Pick::Existing(0)));
                         for _ in 0..2 {
                             menu(app, M::OpenRoom(rid("chan2")));
                             menu(app, M::Entry(Entry::MoveUp));
@@ -3769,7 +3769,7 @@ mod tests {
                     Zone::After,
                     |app| {
                         menu(app, M::OpenRoom(rid("chan2")));
-                        menu(app, M::Section(SectionPick::Existing(0)));
+                        menu(app, M::Section(Pick::Existing(0)));
                         menu(app, M::OpenRoom(rid("chan2")));
                         menu(app, M::Entry(Entry::MoveUp));
                     },

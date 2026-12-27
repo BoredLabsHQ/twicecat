@@ -179,29 +179,7 @@ impl Calls {
                 who,
                 percent,
                 share,
-            } => match self.user_of(&who) {
-                Some(user_id) => Reply::send(
-                    Command::SetUserVolume {
-                        user_id: user_id.clone(),
-                        source: if share {
-                            SoundSource::ScreenShare
-                        } else {
-                            SoundSource::Voice
-                        },
-                        percent,
-                    },
-                    format!(
-                        "{} of {} set to {percent} %.",
-                        if share {
-                            "Screen-share volume"
-                        } else {
-                            "Volume"
-                        },
-                        sanitize(user_id.as_str())
-                    ),
-                ),
-                None => Reply::line("No such participant. Use /who to list them."),
-            },
+            } => self.set_volume(&who, percent, share),
             CallCmd::Clean(arg) => self.clean(arg),
             CallCmd::MicTest(Some(loopback)) => {
                 self.mic_test = true;
@@ -228,6 +206,27 @@ impl Calls {
                 }
             },
         }
+    }
+
+    fn set_volume(&self, who: &str, percent: u16, share: bool) -> Reply {
+        let Some(user_id) = self.user_of(who) else {
+            return Reply::line("No such participant. Use /who to list them.");
+        };
+        let (source, what) = if share {
+            (SoundSource::ScreenShare, "Screen-share volume")
+        } else {
+            (SoundSource::Voice, "Volume")
+        };
+        let line = format!(
+            "{what} of {} set to {percent} %.",
+            sanitize(user_id.as_str())
+        );
+        let command = Command::SetUserVolume {
+            user_id: user_id.clone(),
+            source,
+            percent,
+        };
+        Reply::send(command, line)
     }
 
     fn mute(&mut self, on: Option<bool>) -> Reply {

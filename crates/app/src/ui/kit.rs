@@ -185,28 +185,33 @@ pub fn active_icon_style(theme: &Theme, status: Status) -> button::Style {
 /// The active chip differs by fill and outline, not by a text colour alone.
 pub fn filter_chip_style(active: bool) -> impl Fn(&Theme, Status) -> button::Style {
     move |theme, status| {
-        let sem = theme::semantic(theme);
-        let text_color = theme.palette().text;
-        let (fill, outline) = if active {
-            (sem.selection, sem.focus)
-        } else {
-            (sem.surface_raised, sem.border)
-        };
-        let background = match status {
-            Status::Hovered => theme::mix(fill, text_color, 0.08),
-            Status::Pressed => theme::mix(fill, text_color, 0.16),
-            Status::Active | Status::Disabled => fill,
-        };
-        filled(
-            background,
-            text_color,
-            Border {
-                color: outline,
-                width: 1.0,
-                radius: border::rounded(tokens::ROUND).radius,
-            },
-        )
+        let outline = active.then(|| theme::semantic(theme).focus);
+        outlined_chip(theme, status, outline)
     }
+}
+
+/// `chosen` is the outline of a chip that is on.
+fn outlined_chip(theme: &Theme, status: Status, chosen: Option<Color>) -> button::Style {
+    let sem = theme::semantic(theme);
+    let text_color = theme.palette().text;
+    let (fill, outline) = match chosen {
+        Some(outline) => (sem.selection, outline),
+        None => (sem.surface_raised, sem.border),
+    };
+    let background = match status {
+        Status::Hovered => theme::mix(fill, text_color, 0.08),
+        Status::Pressed => theme::mix(fill, text_color, 0.16),
+        Status::Active | Status::Disabled => fill,
+    };
+    filled(
+        background,
+        text_color,
+        Border {
+            color: outline,
+            width: 1.0,
+            radius: border::rounded(tokens::ROUND).radius,
+        },
+    )
 }
 
 /// A toggle that is live, such as an open microphone.
@@ -656,27 +661,8 @@ pub fn quote_surface_style(theme: &Theme) -> container::Style {
 /// `own`: the count includes your reaction.
 pub fn chip_style(own: bool) -> impl Fn(&Theme, Status) -> button::Style {
     move |theme, status| {
-        let sem = theme::semantic(theme);
-        let text_color = theme.palette().text;
-        let (fill, outline) = if own {
-            (sem.selection, theme.palette().primary)
-        } else {
-            (sem.surface_raised, sem.border)
-        };
-        let background = match status {
-            Status::Hovered => theme::mix(fill, text_color, 0.08),
-            Status::Pressed => theme::mix(fill, text_color, 0.16),
-            Status::Active | Status::Disabled => fill,
-        };
-        filled(
-            background,
-            text_color,
-            Border {
-                color: outline,
-                width: 1.0,
-                radius: border::rounded(tokens::ROUND).radius,
-            },
-        )
+        let outline = own.then(|| theme.palette().primary);
+        outlined_chip(theme, status, outline)
     }
 }
 
@@ -722,6 +708,9 @@ pub fn modal<'a, M: 'a>(content: impl Into<Element<'a, M>>, width: f32) -> Eleme
         .style(backdrop_style),
     )
 }
+
+/// The width of a card that fills the window, such as the settings.
+pub const PAGE_WIDTH: f32 = 760.0;
 
 /// A [`modal`] that takes the height the window has, up to 620 pixels with its
 /// padding, so it does not jump between pages of different lengths.
@@ -1246,15 +1235,6 @@ pub fn speaking_ring_sized<'a, M: 'a>(
         .into()
 }
 
-pub fn page_nav<'a, M: Clone + 'a>(
-    pages: &[&'a str],
-    current: usize,
-    on_select: impl Fn(usize) -> M,
-) -> Element<'a, M> {
-    let entries: Vec<(&'a str, bool)> = pages.iter().map(|page| (*page, false)).collect();
-    page_nav_levels(&entries, current, on_select)
-}
-
 /// An entry flagged `true` is indented under the one above it.
 pub fn page_nav_levels<'a, M: Clone + 'a>(
     pages: &[(&'a str, bool)],
@@ -1561,7 +1541,7 @@ mod tests {
             field("Name", "input"),
             divider(),
             speaking_ring(iced::widget::text("a"), true),
-            page_nav(&["One", "Two"], 1, |_| Msg),
+            page_nav_levels(&[("One", false), ("Two", true)], 1, |_| Msg),
             vertical_divider(),
             tag("Voice"),
             primary_button(String::from("Join call (3)"), Some(Msg)).into(),

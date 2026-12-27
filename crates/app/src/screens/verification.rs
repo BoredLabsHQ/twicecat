@@ -243,7 +243,11 @@ fn cancel_line<'a>(hint: &'a str) -> Element<'a, Message> {
 fn answers(armed: bool) -> Element<'static, Message> {
     kit::split_footer(
         Some(danger_button("They don't match", Some(msg(VerificationMessage::NoMatch))).into()),
-        Some(primary_button("They match", armed.then(|| msg(VerificationMessage::Match))).into()),
+        Some(settled_button(
+            "They match",
+            armed,
+            VerificationMessage::Match,
+        )),
     )
 }
 
@@ -251,122 +255,114 @@ type Parts<'a> = (Element<'a, Message>, Element<'a, Message>);
 
 fn parts(model: &VerificationModel) -> Parts<'_> {
     let armed = model.armed();
-    let cancel = || -> Element<'_, Message> {
-        secondary_button("Cancel", Some(msg(VerificationMessage::Cancel))).into()
-    };
-    let waiting_hint = || -> Element<'_, Message> {
-        words("Waiting for the other side\u{2026}")
-            .style(kit::muted)
-            .into()
-    };
     match &model.phase {
-        Phase::Requested { incoming: true } => (
-            column![
-                words("Only accept a request you expected: you will compare a short code with the other side, and if it matches, it is trusted."),
-                words(if armed { READY_HINT } else { WAITING_HINT })
-                    .size(tokens::CAPTION)
-                    .style(kit::muted),
-            ]
-            .spacing(tokens::M)
-            .into(),
-            // Decline and Accept share no spot, and Accept waits for the card
-            // to settle.
-            kit::split_footer(
-                Some(secondary_button("Decline", Some(msg(VerificationMessage::Cancel))).into()),
-                Some(
-                    primary_button("Accept", armed.then(|| msg(VerificationMessage::Accept)))
-                        .into(),
-                ),
-            ),
-        ),
-        Phase::Requested { incoming: false } | Phase::Ready | Phase::Waiting | Phase::Confirmed => (
-            waiting_hint(),
-            kit::split_footer(Some(cancel()), None),
-        ),
-        Phase::ShowQr => {
-            let mut body = column![].spacing(tokens::M).align_x(Center);
-            if let Some(handle) = model.qr_handle() {
-                body = body.push(
-                    container(
-                        image::Image::new(handle.clone())
-                            .filter_method(FilterMethod::Nearest)
-                            .width(Length::Fixed(QR_SIDE))
-                            .height(Length::Fixed(QR_SIDE)),
-                    )
-                    .center_x(Fill),
-                );
-            }
+        Phase::Requested { incoming: true } => request_parts(armed),
+        Phase::Requested { incoming: false } | Phase::Ready | Phase::Waiting | Phase::Confirmed => {
+            let hint = words("Waiting for the other side\u{2026}").style(kit::muted);
             (
-                body.into(),
-                kit::split_footer(
-                    Some(cancel()),
-                    Some(
-                        secondary_button(
-                            "Compare emoji instead",
-                            Some(msg(VerificationMessage::CompareEmoji)),
-                        )
-                        .into(),
-                    ),
-                ),
+                hint.into(),
+                kit::split_footer(Some(cancel_button("Cancel")), None),
             )
         }
+        Phase::ShowQr => qr_parts(model),
         Phase::QrScanned => (
-            column![
-                words(if armed { READY_HINT } else { WAITING_HINT })
-                    .size(tokens::CAPTION)
-                    .style(kit::muted),
-            ]
-            .into(),
+            column![settle_hint(armed)].into(),
             kit::split_footer(
                 Some(danger_button("No", Some(msg(VerificationMessage::Cancel))).into()),
-                Some(
-                    primary_button("Yes", armed.then(|| msg(VerificationMessage::QrConfirmed)))
-                        .into(),
-                ),
+                Some(settled_button(
+                    "Yes",
+                    armed,
+                    VerificationMessage::QrConfirmed,
+                )),
             ),
         ),
-        Phase::Emojis(set) => (
-            column![
-                emoji_grid(set),
-                banner(Severity::Info, COMPARE_HINT),
-                cancel_line(if armed { READY_HINT } else { WAITING_HINT }),
-            ]
-            .spacing(tokens::M)
-            .into(),
-            answers(armed),
-        ),
-        Phase::Decimals(numbers) => (
-            column![
-                decimals(*numbers),
-                banner(Severity::Info, COMPARE_NUMBERS_HINT),
-                cancel_line(if armed { READY_HINT } else { WAITING_HINT }),
-            ]
-            .spacing(tokens::M)
-            .into(),
-            answers(armed),
-        ),
-        Phase::Done => (
-            banner(
-                Severity::Success,
-                if model.own_account {
-                    "This session is verified. Your encrypted history can be read here."
-                } else {
-                    "Verified. You can trust this person's messages are from their own devices."
-                },
-            ),
-            kit::split_footer(
-                None,
-                Some(primary_button("Done", Some(msg(VerificationMessage::Close))).into()),
-            ),
-        ),
+        Phase::Emojis(set) => compare_parts(emoji_grid(set), COMPARE_HINT, armed),
+        Phase::Decimals(numbers) => compare_parts(decimals(*numbers), COMPARE_NUMBERS_HINT, armed),
+        Phase::Done => {
+            let text = if model.own_account {
+                "This session is verified. Your encrypted history can be read here."
+            } else {
+                "Verified. You can trust this person's messages are from their own devices."
+            };
+            (banner(Severity::Success, text), close_footer("Done"))
+        }
         Phase::Cancelled(reason) => (
             banner(cancel_severity(*reason), cancel_text(*reason)),
-            kit::split_footer(
-                None,
-                Some(primary_button("Close", Some(msg(VerificationMessage::Close))).into()),
-            ),
+            close_footer("Close"),
         ),
     }
+}
+
+/// Decline and Accept share no spot, and Accept waits for the card to settle.
+fn request_parts(armed: bool) -> Parts<'static> {
+    let body = column![
+        words("Only accept a request you expected: you will compare a short code with the other side, and if it matches, it is trusted."),
+        settle_hint(armed),
+    ]
+    .spacing(tokens::M);
+    let footer = kit::split_footer(
+        Some(cancel_button("Decline")),
+        Some(settled_button("Accept", armed, VerificationMessage::Accept)),
+    );
+    (body.into(), footer)
+}
+
+fn qr_parts(model: &VerificationModel) -> Parts<'_> {
+    let mut body = column![].spacing(tokens::M).align_x(Center);
+    if let Some(handle) = model.qr_handle() {
+        let code = image::Image::new(handle.clone())
+            .filter_method(FilterMethod::Nearest)
+            .width(Length::Fixed(QR_SIDE))
+            .height(Length::Fixed(QR_SIDE));
+        body = body.push(container(code).center_x(Fill));
+    }
+    let emoji = secondary_button(
+        "Compare emoji instead",
+        Some(msg(VerificationMessage::CompareEmoji)),
+    );
+    let footer = kit::split_footer(Some(cancel_button("Cancel")), Some(emoji.into()));
+    (body.into(), footer)
+}
+
+fn compare_parts<'a>(
+    code: impl Into<Element<'a, Message>>,
+    hint: &'static str,
+    armed: bool,
+) -> Parts<'a> {
+    let body = column![
+        code.into(),
+        banner(Severity::Info, hint),
+        cancel_line(if armed { READY_HINT } else { WAITING_HINT }),
+    ]
+    .spacing(tokens::M);
+    (body.into(), answers(armed))
+}
+
+fn cancel_button(label: &'static str) -> Element<'static, Message> {
+    secondary_button(label, Some(msg(VerificationMessage::Cancel))).into()
+}
+
+/// Off until the card has settled under the pointer.
+fn settled_button(
+    label: &'static str,
+    armed: bool,
+    message: VerificationMessage,
+) -> Element<'static, Message> {
+    primary_button(label, armed.then(|| msg(message))).into()
+}
+
+fn settle_hint(armed: bool) -> Element<'static, Message> {
+    words(if armed { READY_HINT } else { WAITING_HINT })
+        .size(tokens::CAPTION)
+        .style(kit::muted)
+        .into()
+}
+
+fn close_footer(label: &'static str) -> Element<'static, Message> {
+    kit::split_footer(
+        None,
+        Some(primary_button(label, Some(msg(VerificationMessage::Close))).into()),
+    )
 }
 
 /// The card in a tall window, for the tests.

@@ -4,7 +4,7 @@ use iced::widget::{column, text};
 use iced::{Element, Fill};
 use twicecat_core::api::SyncState;
 
-use crate::screens::login;
+use crate::screens::{login, main_view};
 use crate::state::{App, Message};
 use crate::ui::kit::{self, Severity};
 use crate::ui::tokens;
@@ -47,7 +47,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         column![
             text("Loading your rooms\u{2026}").size(tokens::HEADLINE),
             kit::meter_bar(fill, Severity::Info),
-            text(format!("Sync: {}", sync_label(&app.sync_state))),
+            text(main_view::sync_text(&app.sync_state)),
             text(room_count_label(app.rooms.len()))
                 .size(tokens::CAPTION)
                 .style(kit::muted),

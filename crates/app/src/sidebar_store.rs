@@ -12,6 +12,7 @@ use twicecat_core::api::{SidebarLayout, SidebarRead, UserId};
 use twicecat_core::paths::DataPaths;
 
 use crate::blocking;
+use crate::locks::unpoisoned;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarLoad {
@@ -118,10 +119,6 @@ impl SidebarStore for NoSidebarStore {
     fn reset(&self, _account: &UserId) -> Task<ResetOutcome> {
         Task::none()
     }
-}
-
-fn unpoisoned<T>(result: std::sync::LockResult<T>) -> T {
-    result.unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[derive(Clone)]

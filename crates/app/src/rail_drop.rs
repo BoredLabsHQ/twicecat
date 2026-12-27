@@ -205,7 +205,7 @@ mod tests {
     use crate::sidebar::Dir;
     use crate::sidebar::{Refused, SidebarModel, SidebarState};
     use crate::sidebar_menu::{
-        Entry, FolderPick, Purpose, Target as MenuTarget, op_for, op_for_name, op_for_pick,
+        Entry, Pick, Purpose, Target as MenuTarget, op_for, op_for_name, op_for_pick,
     };
     use crate::sidebar_store::{Call, MemorySidebar, SidebarLoad};
 
@@ -268,7 +268,7 @@ mod tests {
             Menu::Up(key) => op_for(&card(key), Entry::MoveUp),
             Menu::Down(key) => op_for(&card(key), Entry::MoveDown),
             Menu::Remove(id) => op_for(&MenuTarget::Space(rid(id)), Entry::RemoveFromFolder),
-            Menu::ToFolder(id, folder) => op_for_pick(&rid(id), FolderPick::Existing(*folder)),
+            Menu::ToFolder(id, folder) => op_for_pick(&rid(id), Pick::Existing(*folder)),
             Menu::NewFolder(id) => op_for_name(&Purpose::NewFolder(rid(id)), None),
         }
         .expect("the card offers it")

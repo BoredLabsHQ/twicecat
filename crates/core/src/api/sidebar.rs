@@ -8,6 +8,8 @@
 use std::collections::HashSet;
 use std::fmt;
 
+use super::input::is_invisible;
+use super::rooms::hide;
 use super::{RoomId, UserId};
 
 /// A layout inside these limits always fits in
@@ -72,31 +74,14 @@ impl SidebarLabel {
     }
 }
 
-/// Controls, invisible format characters, blank fillers, bidi controls and line
-/// separators.
+/// Besides controls and what draws nothing: line separators, the braille blank,
+/// and the object and musical format controls.
 fn is_forbidden_in_label(c: char) -> bool {
     c.is_control()
+        || is_invisible(c)
         || matches!(
             c,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{115F}'
-                | '\u{1160}'
-                | '\u{17B4}'
-                | '\u{17B5}'
-                | '\u{180B}'..='\u{180F}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{2800}'
-                | '\u{3164}'
-                | '\u{FE00}'..='\u{FE0F}'
-                | '\u{FEFF}'
-                | '\u{FFA0}'
-                | '\u{FFF9}'..='\u{FFFC}'
-                | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0000}'..='\u{E01EF}'
+            '\u{2028}' | '\u{2029}' | '\u{2800}' | '\u{FFFC}' | '\u{1D173}'..='\u{1D17A}'
         )
 }
 
@@ -121,7 +106,7 @@ impl TryFrom<&str> for SidebarLabel {
 
 impl fmt::Debug for SidebarLabel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "<redacted, {} bytes>", self.len)
+        fmt::Debug::fmt(&hide(self.as_str()), f)
     }
 }
 

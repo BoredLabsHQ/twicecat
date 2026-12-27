@@ -617,11 +617,11 @@ fn rail_menu() -> App {
 /// The name dialog of "New folder" after a name that is too long was
 /// submitted: the error line shows.
 fn rail_folder_name() -> App {
-    use twicecat_app::sidebar_menu::{FolderPick, SidebarMenuMessage};
+    use twicecat_app::sidebar_menu::{Pick, SidebarMenuMessage};
 
     let mut app = rail_menu();
     for message in [
-        SidebarMenuMessage::Folder(FolderPick::New),
+        SidebarMenuMessage::Folder(Pick::New),
         SidebarMenuMessage::NameInput("w".repeat(33)),
         SidebarMenuMessage::NameSubmit,
     ] {

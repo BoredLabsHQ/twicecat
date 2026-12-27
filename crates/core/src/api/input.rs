@@ -29,6 +29,30 @@ pub fn is_bidi_control(c: char) -> bool {
     )
 }
 
+/// Characters that draw nothing or reorder what is drawn. Emoji and some scripts
+/// need the joiners and variation selectors, so do not drop these from a text.
+pub fn is_invisible(c: char) -> bool {
+    is_bidi_control(c)
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{17B4}'
+                | '\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0000}'..='\u{E01EF}'
+        )
+}
+
 /// Control or bidirectional characters.
 pub fn has_unsafe_char(text: &str, allow_newline: bool) -> bool {
     text.chars()

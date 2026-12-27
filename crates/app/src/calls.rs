@@ -2743,17 +2743,17 @@ mod tests {
     fn the_shortcuts_are_in_the_table_and_reach_the_app_from_the_composer() {
         use iced::keyboard::{Key, Modifiers};
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
-        let other = crate::keys::Platform::Other;
+        let keymap = crate::keymap::Keymap::new(crate::keys::Platform::Other);
         assert_eq!(
-            crate::keys::shortcut_for(&Key::Character("M".into()), ctrl_shift, other),
+            keymap.shortcut_for(&Key::Character("M".into()), ctrl_shift),
             Some(Shortcut::ToggleMute)
         );
         assert_eq!(
-            crate::keys::shortcut_for(&Key::Character("D".into()), ctrl_shift, other),
+            keymap.shortcut_for(&Key::Character("D".into()), ctrl_shift),
             Some(Shortcut::ToggleDeafen)
         );
         assert_eq!(
-            crate::keys::shortcut_for(&Key::Character("m".into()), Modifiers::CTRL, other),
+            keymap.shortcut_for(&Key::Character("m".into()), Modifiers::CTRL),
             None,
             "Ctrl+M alone is not mute"
         );

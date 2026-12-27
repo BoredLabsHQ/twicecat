@@ -257,133 +257,44 @@ pub(crate) use x11::Listener;
 #[cfg(target_os = "linux")]
 mod x11 {
     use std::sync::Arc;
-    use std::thread::JoinHandle;
 
-    use x11rb::connection::Connection as _;
     use x11rb::protocol::Event;
-    use x11rb::protocol::xinput::{self, ConnectionExt as _};
-    use x11rb::protocol::xproto::{self, ConnectionExt as _};
-    use x11rb::rust_connection::RustConnection;
+    use x11rb::protocol::xinput::XIEventMask;
 
     use super::KeyWatch;
     use crate::binding::KeyBinding;
+    use crate::x11_raw::{RawEvents, RawListener};
     use crate::{PttEvent, Shared, Source};
 
-    /// Dropping it wakes the thread with a message to `window` and joins it.
     pub(crate) struct Listener {
-        conn: Arc<RustConnection>,
-        window: xproto::Window,
-        thread: Option<JoinHandle<()>>,
+        _thread: RawListener,
     }
 
     impl Listener {
         /// `Err` (and nothing reported) when the keys cannot be watched.
         pub(crate) fn start(key: KeyBinding, shared: Arc<Shared>) -> Result<Self, String> {
-            let (conn, window) = listen()?;
-            let conn = Arc::new(conn);
-            let reader = conn.clone();
             let events = shared.clone();
-            let thread = std::thread::Builder::new()
-                .name("ptt-keys".into())
-                .spawn(move || run(&reader, window, key, &events))
-                .map_err(|e| e.to_string())?;
+            let mask = XIEventMask::RAW_KEY_PRESS | XIEventMask::RAW_KEY_RELEASE;
+            let thread = RawListener::start("ptt-keys", mask, move |raw| run(raw, key, &events))?;
             shared.notify(PttEvent::Ready {
                 source: Source::Hotkey,
                 trigger: key.to_string(),
             });
-            Ok(Self {
-                conn,
-                window,
-                thread: Some(thread),
-            })
+            Ok(Self { _thread: thread })
         }
     }
 
-    impl Drop for Listener {
-        fn drop(&mut self) {
-            let wake = xproto::ClientMessageEvent::new(
-                32,
-                self.window,
-                xproto::AtomEnum::NONE,
-                [0_u32; 5],
-            );
-            // An error means the connection is gone, and the thread with it.
-            let _ = self
-                .conn
-                .send_event(false, self.window, xproto::EventMask::NO_EVENT, wake);
-            let _ = self.conn.flush();
-            if let Some(thread) = self.thread.take() {
-                let _ = thread.join();
-            }
-        }
-    }
-
-    /// Needs XInput 2.1: before it, raw events do not reach every client. The
-    /// window is the one `Drop` wakes the thread through.
-    fn listen() -> Result<(RustConnection, xproto::Window), String> {
-        let text = |e: &dyn std::fmt::Display| e.to_string();
-        let (conn, screen) = x11rb::connect(None).map_err(|e| text(&e))?;
-        let root = conn
-            .setup()
-            .roots
-            .get(screen)
-            .ok_or("the display has no such screen")?
-            .root;
-        let version = conn
-            .xinput_xi_query_version(2, 2)
-            .map_err(|e| text(&e))?
-            .reply()
-            .map_err(|e| text(&e))?;
-        if (version.major_version, version.minor_version) < (2, 1) {
-            return Err(format!(
-                "the X server has XInput {}.{}; 2.1 is needed",
-                version.major_version, version.minor_version
-            ));
-        }
-        let window = conn.generate_id().map_err(|e| text(&e))?;
-        conn.create_window(
-            x11rb::COPY_DEPTH_FROM_PARENT,
-            window,
-            root,
-            0,
-            0,
-            1,
-            1,
-            0,
-            xproto::WindowClass::INPUT_ONLY,
-            x11rb::COPY_FROM_PARENT,
-            &xproto::CreateWindowAux::new(),
-        )
-        .map_err(|e| text(&e))?
-        .check()
-        .map_err(|e| text(&e))?;
-        conn.xinput_xi_select_events(
-            root,
-            &[xinput::EventMask {
-                deviceid: xinput::Device::ALL_MASTER.into(),
-                mask: vec![
-                    xinput::XIEventMask::RAW_KEY_PRESS | xinput::XIEventMask::RAW_KEY_RELEASE,
-                ],
-            }],
-        )
-        .map_err(|e| text(&e))?
-        .check()
-        .map_err(|e| text(&e))?;
-        Ok((conn, window))
-    }
-
-    fn run(conn: &RustConnection, window: xproto::Window, key: KeyBinding, shared: &Shared) {
+    fn run(raw: &RawEvents, key: KeyBinding, shared: &Shared) {
         let mut keys = KeyWatch::new(key);
-        loop {
-            let (keycode, down) = match conn.wait_for_event() {
+        while let Some(event) = raw.next() {
+            let (keycode, down) = match event {
                 Ok(Event::XinputRawKeyPress(e)) => (e.detail, true),
                 Ok(Event::XinputRawKeyRelease(e)) => (e.detail, false),
-                Ok(Event::ClientMessage(e)) if e.window == window => break,
                 Ok(_) => continue,
-                Err(e) => {
+                Err(reason) => {
                     shared.notify(PttEvent::Unavailable {
                         source: Source::Hotkey,
-                        reason: e.to_string(),
+                        reason,
                     });
                     break;
                 }

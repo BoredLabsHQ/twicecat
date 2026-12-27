@@ -24,6 +24,8 @@ mod mouse;
 mod portal;
 #[cfg(target_os = "windows")]
 mod win_hook;
+#[cfg(target_os = "linux")]
+mod x11_raw;
 
 pub use binding::{BindingError, GamepadButton, Held, KeyBinding, MouseButton};
 pub use merge::Source;

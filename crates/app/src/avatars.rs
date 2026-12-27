@@ -117,6 +117,7 @@ impl Avatars {
         self.states.get(id)
     }
 
+    #[cfg(test)]
     pub fn requested_len(&self) -> usize {
         self.requested.len()
     }

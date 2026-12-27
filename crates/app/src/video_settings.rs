@@ -12,6 +12,7 @@ use twicecat_core::api::{
     VideoTuning,
 };
 
+use crate::choice::{self, Choice};
 use crate::state::{App, Message};
 use crate::text_safety::{MAX_NAME_CHARS, name_or_placeholder};
 use crate::video::QualityOption;
@@ -248,53 +249,19 @@ pub fn text_of(value: Value) -> String {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct CameraChoice {
-    /// `None` follows the system's default.
-    pub id: Option<VideoDeviceId>,
-    pub label: String,
-}
+pub type CameraChoice = Choice<Option<VideoDeviceId>>;
 
-impl PartialEq for CameraChoice {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-
-impl fmt::Display for CameraChoice {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.label)
-    }
-}
-
-/// The entries and the chosen one. A saved camera that is not plugged in now stays in the menu.
 pub fn camera_menu(
     cameras: &[VideoDevice],
     chosen: Option<&VideoDeviceId>,
 ) -> (Vec<CameraChoice>, CameraChoice) {
-    let mut menu = vec![CameraChoice {
-        id: None,
-        label: "System default".to_owned(),
-    }];
-    menu.extend(cameras.iter().map(|c| CameraChoice {
+    let entries = cameras.iter().map(|c| Choice {
         id: Some(c.id.clone()),
         label: name_or_placeholder(&c.name, MAX_NAME_CHARS),
-    }));
-    let selected = match chosen {
-        None => menu[0].clone(),
-        Some(id) => match menu.iter().find(|c| c.id.as_ref() == Some(id)) {
-            Some(found) => found.clone(),
-            None => {
-                let missing = CameraChoice {
-                    id: Some(id.clone()),
-                    label: "Saved camera (not connected)".to_owned(),
-                };
-                menu.push(missing.clone());
-                missing
-            }
-        },
-    };
-    (menu, selected)
+    });
+    choice::device_menu(entries, chosen, |_| {
+        "Saved camera (not connected)".to_owned()
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

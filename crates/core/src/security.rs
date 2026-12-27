@@ -29,9 +29,9 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::api::input::MAX_DEVICE_NAME_CHARS;
 use crate::api::{
-    ActionKind, CoreError, CoreEvent, CrossSigning, DeviceId, DeviceSummary, DeviceTrust,
-    DeviceVerification, Password, ReauthAction, RecoveryKey, RecoveryProgress, RecoveryStatus,
-    RoomId, SecurityStatus, UserTrust,
+    ActionKind, BACKUP_EXISTS, CoreError, CoreEvent, CrossSigning, DeviceId, DeviceSummary,
+    DeviceTrust, DeviceVerification, Password, ReauthAction, RecoveryKey, RecoveryProgress,
+    RecoveryStatus, RoomId, SecurityStatus, UserTrust,
 };
 use crate::oauth::check_auth_url;
 use crate::sync::{PauseTarget, SyncPause, run_paused};
@@ -169,7 +169,6 @@ fn map_sdk_error(error: &matrix_sdk::Error, what: &'static str) -> CoreError {
     }
 }
 
-const BACKUP_EXISTS: &str = "a key backup already exists; enter your recovery key";
 const WRONG_KEY: &str = "that recovery key or passphrase is not correct";
 const NOT_SET_UP: &str = "recovery is not set up on this account";
 const ALREADY_ON: &str = "recovery is already set up; change the key instead";

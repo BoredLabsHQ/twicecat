@@ -20,7 +20,7 @@ static CONTEXT: Mutex<Option<String>> = Mutex::new(None);
 static WRITTEN: AtomicBool = AtomicBool::new(false);
 
 pub fn set_gpu_backend(backend: Option<String>) {
-    *CONTEXT.lock().unwrap_or_else(|p| p.into_inner()) = backend;
+    *crate::locks::unpoisoned(CONTEXT.lock()) = backend;
 }
 
 /// The default hook still prints first. A failed write changes nothing.

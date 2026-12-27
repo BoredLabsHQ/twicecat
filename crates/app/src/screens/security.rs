@@ -10,8 +10,8 @@ use iced::{Element, Fill};
 use twicecat_core::api::{Password, RecoveryKey, RecoveryProgress};
 
 use crate::security::{
-    Banner, Busy, Overlay, REAUTH_INPUT_ID, RESTORE_INPUT_ID, RecoverySetup, SecurityMessage,
-    SecurityModel, Visible,
+    Banner, Busy, CLIPBOARD_CLEAR_AFTER, Overlay, REAUTH_INPUT_ID, RESTORE_INPUT_ID, RecoverySetup,
+    SecurityMessage, SecurityModel, Visible,
 };
 use crate::state::{App, Message};
 use crate::ui::fonts;
@@ -33,8 +33,12 @@ pub const CHANGE_KEY_WAIT: &str = "Changing your recovery key\u{2026}";
 
 pub const RESET_WAIT: &str = "Resetting\u{2026} Syncing is paused and no messages arrive until this ends. With a browser approval it can take up to two minutes.";
 
-pub const CLIPBOARD_NOTE: &str =
-    "Copy puts the key on the clipboard; it is cleared after 60 seconds.";
+fn clipboard_note() -> String {
+    format!(
+        "Copy puts the key on the clipboard; it is cleared after {} seconds.",
+        CLIPBOARD_CLEAR_AFTER.as_secs()
+    )
+}
 
 /// Shown in place of the hidden key, which is never drawn.
 pub const HIDDEN_KEY: &str = "****  ****  ****  ****";
@@ -445,7 +449,7 @@ fn key_screen(model: &SecurityModel) -> Parts<'_> {
             secondary_button("Copy key", Some(msg(SecurityMessage::CopyKey))),
         ]
         .spacing(tokens::M),
-        words(CLIPBOARD_NOTE).size(tokens::CAPTION).style(muted),
+        words(clipboard_note()).size(tokens::CAPTION).style(muted),
         checkbox(setup.saved_ticked)
             .style(crate::ui::kit::checkbox_style)
             .label("I've saved my recovery key")
