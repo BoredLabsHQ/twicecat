@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use matrix_sdk::Room;
 use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
+use matrix_sdk::ruma::UserId as SdkUserId;
 use matrix_sdk::ruma::events::StateEventType;
+use matrix_sdk::ruma::events::room::member::MembershipState;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc, watch};
 
@@ -27,6 +29,8 @@ use crate::call_sounds::Cue;
 /// Participants are re-read this often even without a state change, so that
 /// expired memberships disappear.
 const PARTICIPANT_RECHECK: Duration = Duration::from_secs(5);
+
+const MEMBERS_RETRY: Duration = Duration::from_secs(30);
 
 async fn read_memberships(room: &Room) -> Vec<Membership> {
     let Ok(events) = room
@@ -50,14 +54,30 @@ async fn read_memberships(room: &Room) -> Vec<Membership> {
         .collect()
 }
 
-/// Oldest first.
+/// Whether a call membership's sender may take part. Unknown senders may: with
+/// lazy loading the store can lack a member until [`load_members`] is done.
+fn may_take_part(membership: Option<&MembershipState>) -> bool {
+    membership.is_none_or(|m| *m == MembershipState::Join)
+}
+
+/// Oldest first. A call membership outlives its sender's kick or ban, and must
+/// not earn them our media keys then.
 pub(crate) async fn active_memberships(room: &Room) -> Vec<Membership> {
     let now = now_ms();
-    let mut active: Vec<Membership> = read_memberships(room)
-        .await
-        .into_iter()
-        .filter(|m| m.is_active(now))
-        .collect();
+    let mut active = read_memberships(room).await;
+    active.retain(|m| m.is_active(now));
+    let senders: BTreeSet<String> = active.iter().map(|m| m.user_id.clone()).collect();
+    let mut absent = BTreeSet::new();
+    for sender in senders {
+        let Ok(id) = SdkUserId::parse(&sender) else {
+            continue;
+        };
+        let member = room.get_member_no_sync(&id).await.ok().flatten();
+        if !may_take_part(member.as_ref().map(|m| m.membership())) {
+            absent.insert(sender);
+        }
+    }
+    active.retain(|m| !absent.contains(&m.user_id));
     active.sort_by(|a, b| (a.joined_ms, &a.member_id).cmp(&(b.joined_ms, &b.member_id)));
     active
 }
@@ -270,6 +290,13 @@ impl Arrivals {
     }
 }
 
+/// Fetches the room's full member list, trying again until it works.
+async fn load_members(room: Room) {
+    while room.sync_members().await.is_err() {
+        tokio::time::sleep(MEMBERS_RETRY).await;
+    }
+}
+
 /// Reports the participants (a full reset) whenever they change, and tells the
 /// SFU manager, the key distribution and the videos who is there.
 pub(super) async fn watch_participants(
@@ -288,6 +315,8 @@ pub(super) async fn watch_participants(
     // disappearance after that counts.
     let mut seen_own = false;
     let mut arrivals = Arrivals::default();
+    let mut loading = std::pin::pin!(load_members(room.clone()));
+    let mut loaded = false;
     loop {
         let active = active_memberships(&room).await;
         if active.iter().any(|m| m.backend_identity == ours.identity) {
@@ -343,6 +372,26 @@ pub(super) async fn watch_participants(
             changed = info.next() => if changed.is_none() { return },
             () = flags.changed.notified() => {}
             _ = ticker.tick() => {}
+            () = &mut loading, if !loaded => loaded = true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod taking_part {
+    use super::*;
+
+    #[test]
+    fn only_joined_or_not_yet_known_members_take_part() {
+        assert!(may_take_part(Some(&MembershipState::Join)));
+        assert!(may_take_part(None));
+        for gone in [
+            MembershipState::Ban,
+            MembershipState::Leave,
+            MembershipState::Invite,
+            MembershipState::Knock,
+        ] {
+            assert!(!may_take_part(Some(&gone)), "{gone:?}");
         }
     }
 }

@@ -300,6 +300,49 @@ async fn a_removed_membership_is_restored_and_stays() {
     core.commands.send(Command::Shutdown).await.unwrap();
 }
 
+/// Her call membership event outlives the ban, but she no longer counts as in
+/// the call, which also takes her off the media keys' recipients.
+#[tokio::test]
+#[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
+async fn a_banned_member_leaves_the_call() {
+    let env = TestEnv::load();
+    let alice_raw = raw_login(1).await;
+    let carol_raw = raw_login(3).await;
+    let carol_id = env.user_id(3);
+    let room_id = create_room(&alice_raw, &unique_room_name(), Some(&carol_id))
+        .await
+        .to_string();
+    allow_calls_for_everyone(&alice_raw, &room_id).await;
+    carol_raw
+        .join_room_by_id(room_id.as_str().try_into().unwrap())
+        .await
+        .expect("carol joins");
+
+    let (dir_a, dir_c) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut alice, _) = logged_in_core(dir_a.path(), 1).await;
+    let (mut carol, _) = logged_in_core(dir_c.path(), 3).await;
+    wait_for_room(&mut alice, &room_id).await;
+    wait_for_room(&mut carol, &room_id).await;
+    join(&mut alice, &room_id).await;
+    join(&mut carol, &room_id).await;
+    participants_until(&mut alice, |p| p.len() == 2).await;
+
+    alice_raw
+        .send(
+            matrix_sdk::ruma::api::client::membership::ban_user::v3::Request::new(
+                room_id.as_str().try_into().unwrap(),
+                carol_id.as_str().try_into().unwrap(),
+            ),
+        )
+        .await
+        .expect("alice bans carol");
+    let alone = participants_until(&mut alice, |p| p.len() == 1).await;
+    assert_eq!(alone[0].user_id.as_str(), env.user_id(1));
+    for core in [&alice, &carol] {
+        core.commands.send(Command::Shutdown).await.unwrap();
+    }
+}
+
 #[tokio::test]
 #[ignore = "needs local homeserver: scripts/stack.sh up -d --wait"]
 async fn two_devices_in_one_call_see_each_other() {
