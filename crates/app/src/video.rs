@@ -17,7 +17,7 @@ use twicecat_core::api::{
 use crate::calls::CurrentCall;
 use crate::state::{App, Message};
 use crate::text_safety::{MAX_NAME_CHARS, name_or_placeholder, one_line_capped};
-use crate::ui::video_view::{GpuSeen, Place};
+use crate::ui::video_view::{self, Drawn, GpuSeen, Place};
 
 pub const MAX_ADJUSTMENTS: usize = 32;
 /// The core never sends more than a call can hold.
@@ -149,6 +149,7 @@ pub struct VideoModel {
     pub ui: crate::video_settings::VideoSettingsUi,
     /// Whether a video widget was ever drawn by the wgpu renderer.
     pub gpu: GpuSeen,
+    pub drawn: Drawn,
 }
 
 impl Default for VideoModel {
@@ -175,6 +176,7 @@ impl Default for VideoModel {
             window_fullscreen: false,
             ui: crate::video_settings::VideoSettingsUi::default(),
             gpu: GpuSeen::default(),
+            drawn: Drawn::default(),
         }
     }
 }
@@ -739,9 +741,17 @@ impl App {
     }
 
     pub(crate) fn on_video_event(&mut self, event: CoreEvent) -> Task<Message> {
+        let feed = match &event {
+            CoreEvent::VideoFeed { feed, .. } | CoreEvent::CameraPreview(feed) => {
+                Some(feed.clone())
+            }
+            _ => None,
+        };
         let handled = self.calls.video.on_event(event);
         debug_assert!(handled, "on_video_event got another kind of event");
-        Task::none()
+        feed.map_or_else(Task::none, |feed| {
+            video_view::draw_frames(feed, self.calls.video.drawn.clone())
+        })
     }
 
     pub(crate) fn on_video(&mut self, message: VideoMessage) -> Task<Message> {

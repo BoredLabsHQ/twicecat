@@ -348,7 +348,7 @@ pub struct Startup {
 
 pub struct App {
     sink: Box<dyn CommandSink>,
-    events: EventsSlot,
+    pub(crate) events: EventsSlot,
     pub screen: Screen,
     pub rooms: Vec<RoomSummary>,
     /// `None` until the first load is done.

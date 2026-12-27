@@ -8763,6 +8763,7 @@ dependencies = [
  "chrono",
  "emojis",
  "iced",
+ "iced_runtime",
  "image",
  "notify-rust",
  "open",

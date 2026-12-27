@@ -1,6 +1,7 @@
 //! Draws decoded video: a `shader` widget that uploads the planes of a
 //! [`VideoFeed`]'s newest frame and converts YUV to RGB on the GPU. It reads
-//! the feed when it is drawn, so a frame never rebuilds the app's view.
+//! the feed when it is drawn, and [`draw_frames`] has the window drawn for each
+//! frame, so a frame never rebuilds the app's view.
 //!
 //! iced draws shader widgets only with its wgpu renderer. [`GpuSeen`] tells the
 //! app when video has nowhere to go (the software renderer).
@@ -10,19 +11,17 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
+use iced::futures::{Stream, stream};
 use iced::wgpu;
 use iced::widget::shader::{self, Action, Viewport};
-use iced::{Element, Length, Rectangle, Size, mouse, window};
+use iced::{Element, Length, Rectangle, Size, Task, mouse, window};
 use twicecat_core::api::{
     VideoFeed, VideoFrame, VideoMatrix, VideoPixelFormat, VideoRange, VideoTrackId,
 };
 
 pub const SHADER: &str = include_str!("video.wgsl");
 
-/// How long to wait before looking for the next frame again.
-const POLL: Duration = Duration::from_millis(6);
 /// Frames a picture stays on the GPU after it was last drawn.
 const KEEP_FRAMES: u64 = 120;
 /// A smaller change of size, in physical pixels, is not reported.
@@ -53,6 +52,41 @@ impl GpuSeen {
     }
 }
 
+/// Whether a video was drawn since a frame last asked for a drawing. Shared by all videos: one
+/// drawing shows the newest frame of each.
+#[derive(Clone, Debug, Default)]
+pub struct Drawn(Arc<AtomicBool>);
+
+impl Drawn {
+    /// Set before the feed is read, so a frame that comes in between asks for another drawing.
+    fn set(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    fn take(&self) -> bool {
+        self.0.swap(false, Ordering::SeqCst)
+    }
+}
+
+/// Has the windows drawn for each new frame of `feed`, without a message to the app, until the
+/// feed ends. Nothing is drawn while no video is on screen.
+pub fn draw_frames<T: Send + 'static>(feed: VideoFeed, drawn: Drawn) -> Task<T> {
+    use iced_runtime::{Action, task, window};
+    Task::stream(frames_to_draw(feed, drawn))
+        .then(|()| task::effect(Action::Window(window::Action::RedrawAll)))
+}
+
+fn frames_to_draw(feed: VideoFeed, drawn: Drawn) -> impl Stream<Item = ()> {
+    stream::unfold((feed, drawn), |(mut feed, drawn)| async move {
+        while feed.changed().await {
+            if drawn.take() {
+                return Some(((), (feed, drawn)));
+            }
+        }
+        None
+    })
+}
+
 pub struct Surface<Message> {
     key: u64,
     feed: VideoFeed,
@@ -60,6 +94,7 @@ pub struct Surface<Message> {
     /// Physical pixels per logical pixel.
     scale: f32,
     seen: GpuSeen,
+    drawn: Drawn,
     on_size: Option<Arc<dyn Fn(Size<u32>) -> Message>>,
 }
 
@@ -70,6 +105,7 @@ impl<Message> Surface<Message> {
         feed: VideoFeed,
         scale: f32,
         seen: GpuSeen,
+        drawn: Drawn,
     ) -> Self {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         track.as_str().hash(&mut hasher);
@@ -80,6 +116,7 @@ impl<Message> Surface<Message> {
             mirror: false,
             scale,
             seen,
+            drawn,
             on_size: None,
         }
     }
@@ -110,7 +147,6 @@ impl<'a, Message: 'a> From<Surface<Message>> for Element<'a, Message> {
 #[derive(Debug, Default)]
 pub struct Memory {
     reported: Option<Size<u32>>,
-    last: Option<usize>,
 }
 
 impl<Message> shader::Program<Message> for Surface<Message> {
@@ -124,31 +160,23 @@ impl<Message> shader::Program<Message> for Surface<Message> {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Option<Action<Message>> {
-        let iced::Event::Window(window::Event::RedrawRequested(now)) = event else {
+        let iced::Event::Window(window::Event::RedrawRequested(_)) = event else {
             return None;
         };
         let physical = Size::new(
             (bounds.width * self.scale).round() as u32,
             (bounds.height * self.scale).round() as u32,
         );
-        if let Some(on_size) = &self.on_size
-            && changed(memory.reported, physical)
-        {
-            memory.reported = Some(physical);
-            return Some(Action::publish(on_size(physical)));
+        let on_size = self.on_size.as_ref()?;
+        if !changed(memory.reported, physical) {
+            return None;
         }
-        let newest = self.feed.latest().map(|f| Arc::as_ptr(&f) as usize);
-        if newest != memory.last {
-            memory.last = newest;
-            Some(Action::request_redraw())
-        } else if self.feed.is_ended() {
-            None
-        } else {
-            Some(Action::request_redraw_at(*now + POLL))
-        }
+        memory.reported = Some(physical);
+        Some(Action::publish(on_size(physical)))
     }
 
     fn draw(&self, _memory: &Memory, _cursor: mouse::Cursor, _bounds: Rectangle) -> Picture {
+        self.drawn.set();
         Picture {
             key: self.key,
             frame: self.feed.latest(),
@@ -824,6 +852,29 @@ mod tests {
         assert!(!changed(Some(s(100, 50)), s(101, 51)));
         assert!(changed(Some(s(100, 50)), s(104, 50)));
         assert!(changed(Some(s(100, 50)), s(100, 40)));
+    }
+
+    #[test]
+    fn a_frame_asks_for_one_drawing_and_only_while_video_shows() {
+        use iced::futures::{FutureExt as _, StreamExt as _};
+        let (tx, feed) = VideoFeed::channel();
+        let drawn = Drawn::default();
+        let mut frames = std::pin::pin!(frames_to_draw(feed, drawn.clone()));
+        let send = || tx.send(frame(VideoPixelFormat::Nv12, 4, 4));
+
+        send();
+        assert_eq!(frames.next().now_or_never(), None, "no video on screen");
+        drawn.set();
+        assert_eq!(frames.next().now_or_never(), None, "no new frame");
+        send();
+        assert_eq!(frames.next().now_or_never(), Some(Some(())));
+        send();
+        assert_eq!(frames.next().now_or_never(), None, "one is still to come");
+        drawn.set();
+        send();
+        assert_eq!(frames.next().now_or_never(), Some(Some(())));
+        drop(tx);
+        assert_eq!(frames.next().now_or_never(), Some(None), "the feed ended");
     }
 
     #[test]

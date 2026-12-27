@@ -1428,6 +1428,8 @@ impl App {
             return Task::none();
         }
         self.audio_ui.inline = shown;
+        self.events.pass_levels(shown);
+        self.calls.level = None;
         if shown {
             self.stop_capture();
             return Task::batch([

@@ -298,6 +298,7 @@ fn tile_picture<'a>(app: &'a App, tile: &Tile, height: f32) -> Element<'a, Messa
                 feed,
                 app.scale_factor() * app.window_scale,
                 video.gpu.clone(),
+                video.drawn.clone(),
             )
             .mirrored(tile.is_local && tile.kind == Some(VideoKind::Camera))
             .on_size(move |size| {
@@ -510,6 +511,7 @@ fn fullscreen(app: &App) -> Option<Element<'_, Message>> {
         feed,
         app.scale_factor() * app.window_scale,
         video.gpu.clone(),
+        video.drawn.clone(),
     )
     .mirrored(
         tile.as_ref()

@@ -226,11 +226,31 @@ fn attach_parent_console() {
 #[cfg(not(windows))]
 fn attach_parent_console() {}
 
+/// Draws with Direct3D 12, unless `WGPU_BACKEND` says otherwise. By default iced opens every
+/// graphics interface of every card and keeps them all: 50 MB more memory, and driver threads
+/// that never rest.
+///
+/// # Safety
+/// No other thread may exist yet.
+#[cfg(windows)]
+unsafe fn use_direct3d() {
+    const BACKEND: &str = "WGPU_BACKEND";
+    if std::env::var_os(BACKEND).is_none() {
+        // SAFETY: no other thread reads the environment, as the caller promises.
+        unsafe { std::env::set_var(BACKEND, "dx12") };
+    }
+}
+
 fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     // SAFETY: the first thing `main` does, before any thread exists.
     unsafe {
         twicecat_core::prepare_appimage_tls();
+    }
+    #[cfg(windows)]
+    // SAFETY: the first thing `main` does, before any thread exists.
+    unsafe {
+        use_direct3d();
     }
     twicecat_core::require_cpu_level();
     let args: Vec<String> = std::env::args().skip(1).collect();

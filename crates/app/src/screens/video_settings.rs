@@ -149,6 +149,7 @@ fn camera_section<'a>(app: &'a App, settings: &'a VideoSettings) -> Element<'a, 
             feed.clone(),
             app.scale_factor() * app.window_scale,
             video.gpu.clone(),
+            video.drawn.clone(),
         )
         .mirrored(true)
         .into(),
