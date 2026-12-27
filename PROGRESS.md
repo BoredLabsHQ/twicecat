@@ -4957,3 +4957,20 @@ A review of all source code (not tests, scripts or configuration): bugs, comment
 - [x] 8. Refactor of all crates: one home for shared code, long functions split, no change of behaviour intended. The UI gallery drawn from `main` and from this branch at the same moment is the same pixel for pixel, except the four pictures of `members-call-trust`, whose sample data was not in the order the core sends (the app no longer sorts again); the sample is put in order. (review.8)
 - [x] 9. **Bug:** with WirePlumber 0.5 an unplugged camera or a closed source left the video frozen. The capture watches the registry for the removal. The capture tests and the camera unplug test passed three times each on PipeWire 1.6.2 with WirePlumber 0.5.13, and on 1.0.5 with 0.4.17. (review.9)
 - [x] 10. `scripts/linux-container.sh` and `dev/linux-test`: lint, unit tests, capture tests and homeserver groups on Linux from any OS with Docker. All modes run on Windows with Docker Desktop. The PipeWire audio tests need `--test-threads=1`: they change the default devices under each other. (review.10)
+- [x] 11. Agent instructions: `CLAUDE.md` points to `AGENTS.md`, which now says where things are, how to check a change, the machine's limits, and how to save disk space and SSD writes. `docs/building.md` has the measured sizes, `docs/testing.md` the tests known to be unreliable. (review.11)
+
+**Checked** on the whole branch:
+- Windows: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, 3,208 unit tests, the doc tests, `check-core-api.sh`, `check-app-deps.sh` (also `livekit`), `integration-groups.sh --check`, `run-perf-tests.sh --check`, `check-font-assets.sh`. Each commit alone passes clippy. The app starts and its window responds.
+- Linux (container): clippy with all features, 3,291 unit and doc tests, the capture tests.
+- Homeserver tests, before the PipeWire fix: noise-reduction, timeline and e2ee pass on Windows. matrix and calls pass but for the tests in `docs/testing.md`, "Tests known to be unreliable", which pass on Linux. After it, on Linux: timeline and the camera in an encrypted call.
+
+**Not run:** macOS, `hardware_nvenc` (needs an NVIDIA GPU on Linux), a real Linux desktop, calls with real devices.
+
+**Open:** the review found smaller bugs that are not fixed here. Two of them: `upload_cap_kbps` and `prefer_integrated_gpu_on_battery` are saved but do nothing.
+
+## Code review human checkpoint
+- [ ] Human (Windows): hold the push-to-talk key in a call, press Ctrl+Alt+Del, let go there, come back: the microphone is closed.
+- [ ] Human: join a call with no microphone, or with its permission denied: the others are heard. Plug one in: they hear you.
+- [ ] Human: choose a microphone, unplug it, start the mic test: it shows as running, and Stop closes the microphone.
+- [ ] Human (Linux desktop): share a window and close it, and unplug a camera in a call: the video ends, it does not freeze.
+- [ ] Human: click through the app once (rooms, a thread, settings, a call): the refactor touched every screen.

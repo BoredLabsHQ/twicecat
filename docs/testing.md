@@ -52,6 +52,15 @@ scripts/linux-container.sh clean                 # removes the image and its vol
 ```
 It works on a copy of the working tree, uncommitted files included. The `capture` tests run with their own PipeWire, WirePlumber and X server: virtual devices only, nothing of the machine's own. Real screens, cameras, portals and GPUs stay human checks.
 
+## Tests known to be unreliable
+Seen on `main` too (2026-12-27), so not a sign that a change broke something. Remove a line when its cause is fixed.
+
+| Test | Where | What happens |
+|---|---|---|
+| `call_media`, several tests | Windows, all nine at once | A wait for a participant times out in about 4 runs of 10, a different test each time. The cause is not known. One test alone passes |
+| `avatars::avatar_is_fetched_once_through_the_sdk_media_cache` | Windows | Always fails: it reads a database file that SQLite keeps locked |
+| `log_hygiene::no_secret_reaches_the_logs_or_the_disk` | Windows | Always fails: its self-check expects `/` in a path |
+
 ## Where the numbers go
 The `perf` workflow runs on pushes to `main`, on demand and on a pull request with the `perf` label. It uploads `perf.jsonl` and writes the table into the job summary, with the change against the last successful `main` run. It is not a required check. The table renders on the run's **Summary** page (the first entry on the left of the run, above the jobs); the step's log shows the same table as plain text.
 

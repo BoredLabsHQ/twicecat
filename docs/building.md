@@ -148,3 +148,31 @@ Cargo never deletes an older build. Every new mix of features (the GPU build, `-
 - On Linux, debug info goes into split DWARF files (`-C split-debuginfo=unpacked` in `.cargo/config.toml`) instead of into every test binary, which roughly halves each binary. Backtraces, gdb and lldb still show file and line.
 - `scripts/trim-target.sh [GB]` removes `target/debug` once it is over the limit (80 GB by default, or `TWICECAT_TARGET_LIMIT_GB`); release builds stay. Run it now and then, or from a timer.
 - `cargo clean --profile dev` removes the debug builds at once.
+
+On Windows a full set, lint and all unit tests, is about 33 GB: 11 GB of debug files (`.pdb`, up to 0.9 GB for each program), 11 GB of incremental build data, 6 GB of libraries and 3 GB of programs. Two days of work with a few mixes reached 85 GB.
+
+What a build writes also wears the SSD, so avoiding a build is better than cleaning up after it:
+
+- Choose tests with `cargo test --workspace --lib` or `--workspace --test <file>`, not with `-p`: the same dependencies are used again.
+- `cargo test --workspace $(scripts/unit-test-targets.sh)` leaves out the homeserver test programs, which are most of the linking.
+- `CARGO_INCREMENTAL=0` writes no incremental data (a third of the set) but compiles a changed crate from the start. Set it for good or not at all: a change of the setting rebuilds the workspace.
+- `CARGO_TARGET_DIR` shared by several worktrees does not help: they overwrite each other's files, and the program you run may be the other tree's.
+
+Other places that grow:
+
+| What | Size | How to clear it |
+| --- | --- | --- |
+| A `git worktree`'s own `target` | up to a full set | `git worktree remove <path>` when its branch is done |
+| The Linux container (`scripts/linux-container.sh`) | 20 GB and more | `scripts/linux-container.sh clean` |
+| Docker's build cache and old images | a few GB | `docker builder prune`, `docker image prune`; `docker system df` shows what is there |
+| The local stack's volume | about 100 MB | `scripts/stack.sh down -v` (the test accounts are registered again) |
+| `~/.cache/twicecat` | 3 GB, more with CUDA or TensorRT | delete a tool's directory; its fetch script downloads it again |
+
+Docker Desktop on Windows keeps everything in one disk file that grows and does not shrink when something is deleted. To give the space back, quit Docker Desktop, run `wsl --shutdown`, and in `diskpart` as administrator:
+
+```text
+select vdisk file="C:\Users\<you>\AppData\Local\Docker\wsl\disk\docker_data.vhdx"
+attach vdisk readonly
+compact vdisk
+detach vdisk
+```
