@@ -21,7 +21,7 @@ RustRover has a run configuration for each build, shared in `.run/`. They appear
   sudo apt-get install libxkbcommon-dev libwayland-dev libx11-dev libdbus-1-dev libssl-dev pkg-config libglib2.0-dev lld libasound2-dev libpipewire-0.3-dev libudev-dev
   ```
 
-  `.github/actions/setup-build/action.yml` is the list CI installs, and `dev/ubuntu-24.04/Dockerfile` builds everything on Ubuntu 24.04 with clang 22 from apt.llvm.org.
+  `.github/actions/setup-build/action.yml` is the list CI installs, and `dev/ubuntu-24.04/Dockerfile` builds everything on Ubuntu 24.04 with clang 22 from apt.llvm.org. To check the Linux code from another OS, use `scripts/linux-container.sh` ([`docs/testing.md`](testing.md#linux-in-a-container)).
 - **Windows:** the Visual Studio Build Tools with the C++ workload, and Git Bash for the scripts.
 - **macOS:** the Xcode command line tools.
 
