@@ -71,7 +71,6 @@ pub(crate) fn decode_oriented(bytes: &[u8], limits: Limits) -> Option<(DynamicIm
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
-    // An allow-list, not "whatever the crate was built with".
     if !matches!(
         reader.format()?,
         ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif
@@ -675,6 +674,8 @@ const RUNS_CODE_EXTENSIONS: &[&str] = &[
 /// Whether a file with this name may run code when the system opens it. A name
 /// without an extension may be an executable.
 ///
+/// Windows ignores trailing dots and spaces: "a.exe." is "a.exe".
+///
 /// ```
 /// use twicecat_app::media::may_run_code;
 /// assert!(may_run_code("setup.EXE"));
@@ -682,7 +683,6 @@ const RUNS_CODE_EXTENSIONS: &[&str] = &[
 /// assert!(!may_run_code("photo.png"));
 /// ```
 pub fn may_run_code(name: &str) -> bool {
-    // Windows ignores trailing dots and spaces: "a.exe." is "a.exe".
     let name = name.trim_end_matches(['.', ' ']);
     let Some((stem, extension)) = name.rsplit_once('.') else {
         return true;

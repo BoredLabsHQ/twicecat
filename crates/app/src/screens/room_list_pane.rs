@@ -408,7 +408,6 @@ fn rail_search<'a>() -> Element<'a, Message> {
 fn empty_view(app: &App, rail: bool) -> Element<'_, Message> {
     let label = empty_label(app.query.tab, &app.query.search);
     if rail {
-        // The rail has only 56 px: the title in small type, no hint.
         return container(
             text(label)
                 .size(tokens::CAPTION)
@@ -422,7 +421,9 @@ fn empty_view(app: &App, rail: bool) -> Element<'_, Message> {
     kit::empty_state(label, empty_hint(app.query.tab, label))
 }
 
-/// The header row, then the list or an empty-state line.
+/// The header row, then the list or an empty-state line. The call bar is last, so the list keeps
+/// its place when a call starts. `from_vec` keeps the empty slots (`push` drops a zero-sized
+/// child).
 pub fn view(app: &App) -> Element<'_, Message> {
     let rail = app.pane_layout().list == RoomListChoice::Rail;
     let density = app.density();
@@ -431,17 +432,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
     } else {
         windowed_list(app)
     };
-    // The second slot is always empty; the expanded list's search field is in
-    // the header row.
     let (actions, search, dock) = if rail {
         (rail_actions(), rail_search(), call::rail_dock(app))
     } else {
         (header_row(app), space().height(0).into(), call::dock(app))
     };
     let chips_slot: Element<'_, Message> = space().height(0).into();
-    // The call bar is last, so the list keeps its place when a call starts.
-    // `from_vec` keeps the empty slots (`push` drops a zero-sized child), so
-    // the list keeps its place in the rail too.
     let slots = Column::from_vec(vec![actions, chips_slot, search, list, dock])
         .spacing(density.gap())
         .width(Fill)
@@ -479,7 +475,6 @@ fn windowed_list(app: &App) -> Element<'_, Message> {
         density: app.density(),
         now_ms: dates::now_ms(),
     };
-    // In the sort's order.
     let order = app.flat_order();
     let rows = range.map(|at| &app.rooms[order.as_ref().map_or(at, |order| order[at])]);
     let rows = rows.map(|room| {
@@ -551,8 +546,9 @@ fn list_filler<'a>(content: f32, viewport: f32, row: f32) -> Element<'a, Message
     .into()
 }
 
-/// The list of a selected space: headers, rooms and hints, each at its own
-/// height, with only the lines near the viewport built.
+/// The list of a selected space: headers, rooms and hints, each at its own height, with only the
+/// lines near the viewport built. A DM keeps the flat list's row; any other room is a channel of
+/// its category.
 fn sectioned_list<'a>(app: &'a App, lines: &[Line<'a>]) -> Element<'a, Message> {
     let density = app.density();
     let offsets = line_offsets(lines, density);
@@ -579,8 +575,6 @@ fn sectioned_list<'a>(app: &'a App, lines: &[Line<'a>]) -> Element<'a, Message> 
                 hovered: cue.hovered,
                 dragged: cue.dragged,
             };
-            // A DM keeps the flat list's row; any other room is a channel of
-            // its category.
             let row_view = if room.is_dm {
                 room_row_in(room, &env, selected, mode, call, pointer)
             } else {
@@ -758,7 +752,6 @@ fn with_mark<'a>(content: Element<'a, Message>, mark: Mark, height: f32) -> Elem
                 ..container::Style::default()
             }
         });
-        // Clear of the accent bar at the left of a row.
         let layer = container(bar)
             .width(Fill)
             .height(Length::Fixed(height))
@@ -789,7 +782,6 @@ fn with_mark<'a>(content: Element<'a, Message>, mark: Mark, height: f32) -> Elem
                 ..container::Style::default()
             });
         if refused {
-            // Not by colour alone.
             let words = container(
                 text(NOT_ALLOWED)
                     .size(tokens::CAPTION)
@@ -885,7 +877,6 @@ fn section_header<'a>(app: &App, header: &Header<'a>, density: Density) -> Eleme
     } else {
         Icon::SectionOpen
     };
-    // A drag over the name counts as the pointer.
     let lit = cue.hovered || cue.dragged;
     let name_style = move |t: &iced::Theme| text::Style {
         color: Some(header_name_color(t, lit)),
@@ -920,7 +911,6 @@ fn section_header<'a>(app: &App, header: &Header<'a>, density: Density) -> Eleme
         content = content.push(badge_view(header.badge, false));
     }
     if cue.mark == Mark::Refused {
-        // Not by colour alone.
         content = content.push(
             text(NOT_ALLOWED)
                 .size(tokens::CAPTION)
@@ -944,7 +934,6 @@ fn section_header<'a>(app: &App, header: &Header<'a>, density: Density) -> Eleme
     ]
     .align_y(iced::Center)
     .height(Length::Fixed(height));
-    // The header draws its own ring (see [`header_mark`]).
     let cue = ListCue {
         mark: header_mark(cue.mark),
         ..cue
@@ -1152,10 +1141,9 @@ fn room_row_in<'a>(
         .into()
 }
 
-/// With `now_ms`, also the time of the last message.
+/// With `now_ms`, also the time of the last message. Text that does not wrap is drawn past its box,
+/// so the box clips it: the end of a long name never lands under what is right of it.
 fn row_title<'a>(room: &RoomSummary, name: String, now_ms: Option<u64>) -> Row<'a, Message> {
-    // Text that does not wrap is drawn past its box, so the box clips it: the
-    // end of a long name never lands under what is right of it.
     let mut title = row![
         container(text(name).size(tokens::BODY).wrapping(Wrapping::None))
             .width(Fill)
@@ -1564,8 +1552,6 @@ pub fn ghost_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, 
             let density = app.density();
             let tile = ghost_tile(app, &ghost.item, density);
             let size = ghost_size(&ghost.item, density);
-            // The grab is kept on the tile: a header's is narrower than its
-            // row.
             let grab = crate::drag::ghost_grab(ghost.grab, size);
             let at = crate::drag::ghost_position(ghost.pointer, grab, size, window);
             iced::widget::pin(tile).x(at.x).y(at.y).into()

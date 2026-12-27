@@ -273,8 +273,6 @@ pub fn source_line(source: Source, state: &SourceState) -> String {
 
 pub fn keyboard_note(keyboard: KeyboardBackend) -> &'static str {
     match keyboard {
-        // X11 and Windows watch the key without taking it (#49); macOS grabs
-        // it.
         #[cfg(not(target_os = "macos"))]
         KeyboardBackend::Hotkey => {
             "During a call, the mic test, or while this card is open, the key works in every \
@@ -762,10 +760,9 @@ fn mic_test_page(app: &App) -> Element<'_, Message> {
     page.push(level_meter(app)).into()
 }
 
+/// The extras are switched off with the master instead of hidden, so the page keeps its shape.
 fn ringtone_page<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Message> {
     let sounds = &settings.call_sounds;
-    // The extras are switched off with the master instead of hidden, so the
-    // page keeps its shape.
     let extra = |label: &'a str, on: bool, toggle: fn(bool) -> Message| {
         a_checkbox(label, on, sounds.enabled.then_some(toggle))
     };

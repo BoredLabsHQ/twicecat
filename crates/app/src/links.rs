@@ -189,7 +189,6 @@ pub fn valid_server_name(name: &str) -> bool {
         }),
     };
     let host_ok = match host {
-        // A bracketed IPv6 address was checked above.
         None => true,
         Some(host) if host.bytes().all(|b| b.is_ascii_digit() || b == b'.') => {
             host.parse::<std::net::Ipv4Addr>().is_ok()

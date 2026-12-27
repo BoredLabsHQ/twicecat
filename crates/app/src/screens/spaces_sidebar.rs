@@ -181,6 +181,9 @@ pub fn home_counts(app: &App) -> UnreadCountsView {
     app.spaces.outside()
 }
 
+/// Home is outside the reorderable column: it cannot be picked up, and nothing can be dropped
+/// before it. The control at the end is under the scrolling items, so it is always in view and is
+/// the last Tab stop of the rail.
 pub fn view(app: &App) -> Element<'_, Message> {
     if app.spaces.is_empty() {
         return space().width(0).into();
@@ -190,8 +193,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let selected = app.query.space.as_ref();
     let hover = app.rail_hover.as_ref();
     let home = home_counts(app);
-    // Home is outside the reorderable column: it cannot be picked up, and
-    // nothing can be dropped before it.
     let items: Column<'_, Message> = column![
         slot(Slot {
             kind: Kind::Item,
@@ -218,8 +219,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
     ]
     .spacing(4)
     .padding([6, 0]);
-    // The control is under the scrolling items, so it is always in view and is
-    // the last Tab stop of the rail.
     let rail = column![
         scrollable(items).height(iced::Fill),
         collapse_control(wide, app.rail_covered())
@@ -241,8 +240,9 @@ pub const COLLAPSE_WORDS: &str = "Collapse";
 
 pub const EXPAND_WORDS: &str = "Expand spaces";
 
-/// The control at the bottom of the rail that switches it between wide and
-/// narrow. It is a Tab stop, except while a layer covers the rail.
+/// The control at the bottom of the rail that switches it between wide and narrow. It is a Tab
+/// stop, except while a layer covers the rail. Under a layer the control is a plain button: a focus
+/// it held is dropped with its stop, so no key reaches it from behind a dialog.
 fn collapse_control<'a>(wide: bool, covered: bool) -> Element<'a, Message> {
     let press = Message::Spaces(SpacesMessage::ToggleRail);
     let control: Element<'a, Message> = if wide {
@@ -269,8 +269,6 @@ fn collapse_control<'a>(wide: bool, covered: bool) -> Element<'a, Message> {
             EXPAND_WORDS,
         )
     };
-    // Under a layer the control is a plain button: a focus it held is dropped
-    // with its stop, so no key reaches it from behind a dialog.
     let control = if covered {
         control
     } else {
@@ -309,7 +307,6 @@ fn separator_alpha(t: &iced::Theme) -> f32 {
     let text = t.palette().text;
     let rail = theme::semantic(t).sidebar;
     let mut percent: u8 = 20;
-    // `SEPARATOR_ALPHA_MIN` as a whole percent, then 5 % at a time.
     debug_assert!((SEPARATOR_ALPHA_MIN * 100.0 - f32::from(percent)).abs() < 0.01);
     while percent < 100
         && theme::contrast(theme::mix(rail, text, f32::from(percent) / 100.0), rail)
@@ -449,9 +446,10 @@ struct Slot<'a> {
     chevron: Option<Chevron>,
 }
 
-/// A top-level space, or one inside an open folder (`nested`), with the band of
-/// its sub-spaces when its tree is open. Both are one item of the column that
-/// reorders, so they move together.
+/// A top-level space, or one inside an open folder (`nested`), with the band of its sub-spaces when
+/// its tree is open. Both are one item of the column that reorders, so they move together. An
+/// expanded space takes the press, so it is not dragged: sweeten picks the item whose centre is
+/// nearest, and a tall item's centre is far from its head, so a neighbour could be lifted.
 fn space_item<'a>(
     app: &'a App,
     parent: &'a SpaceView,
@@ -478,9 +476,6 @@ fn space_item<'a>(
     .width(width)
     .padding([4, 0])
     .style(move |t: &iced::Theme| tree_band_style(t, nested));
-    // An expanded space takes the press, so it is not dragged: sweeten picks
-    // the item whose centre is nearest, and a tall item's centre is far from
-    // its head, so a neighbour could be lifted.
     mouse_area(column![head, band].spacing(4))
         .on_press(Message::Spaces(SpacesMessage::RailPressed(RailKey::Space(
             parent.id.clone(),
@@ -519,7 +514,6 @@ fn space_slot<'a>(
     let state = space_state(app, space, tree);
     let mut cue = cue(app, &key);
     if tree == Some(true) && app.rail_reorder.is_none() {
-        // An expanded space cannot be picked up (see `space_item`).
         cue.cursor = mouse::Interaction::Pointer;
     }
     slot(Slot {
@@ -592,7 +586,6 @@ fn folder_view<'a>(app: &'a App, folder: &RailFolder<'a>, wide: bool) -> Element
     let full = rail_width(wide);
     let key = RailKey::Folder(folder.id);
     let counts = app.spaces.folder_counts(folder);
-    // A closed folder holding the selected space stands for it.
     let holds_selected = app.query.space.as_ref().is_some_and(|sel| {
         folder
             .spaces
@@ -741,7 +734,6 @@ fn slot_layers<'a>(
         );
     }
     if let Some(badge) = badge_text(counts) {
-        // The badge sits 4 px beyond the icon's right edge.
         layers = layers.push(
             container(badge_view(badge))
                 .align_right(width)
@@ -755,7 +747,8 @@ fn slot_layers<'a>(
     layers
 }
 
-/// `content` with the presses of its kind of slot.
+/// `content` with the presses of its kind of slot. Takes the press, so the column that reorders the
+/// rail never picks from a sub-space.
 fn slot_area<'a>(
     content: Element<'a, Message>,
     kind: Kind,
@@ -768,15 +761,12 @@ fn slot_area<'a>(
         .on_exit(Message::Spaces(SpacesMessage::Exit(key.clone())));
     match (kind, &key) {
         (Kind::Sub, RailKey::Space(id)) => {
-            // This takes the press, so the column that reorders the rail never
-            // picks from a sub-space.
             let select = Message::Spaces(SpacesMessage::Select(Some(id.clone())));
             area.on_press(select).into()
         }
         _ => {
             area = area.on_release(Message::Spaces(SpacesMessage::Release(key.clone())));
             let pressed = Message::Spaces(SpacesMessage::RailPressed(key.clone()));
-            // Home has no options card.
             if key != RailKey::Home {
                 area = area.on_right_press(Message::SidebarMenu(SidebarMenuMessage::Open(key)));
             }

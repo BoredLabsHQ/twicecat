@@ -106,8 +106,9 @@ pub struct CpuFrame {
 }
 
 impl CpuFrame {
-    /// Refuses an empty size, an odd one where the format needs it even, a wrong
-    /// number of planes, and a plane too narrow or too short for the size.
+    /// Refuses an empty size, an odd one where the format needs it even, a wrong number of planes,
+    /// and a plane too narrow or too short for the size. The last row need not be padded to the
+    /// stride.
     pub fn new(
         format: PixelFormat,
         width: u32,
@@ -131,7 +132,6 @@ impl CpuFrame {
             if plane.stride < row {
                 return Err(VideoError::InvalidFrame("stride narrower than a row"));
             }
-            // The last row need not be padded to the stride.
             if plane.data.len() < plane.stride * (rows - 1) + row {
                 return Err(VideoError::InvalidFrame("plane shorter than the frame"));
             }

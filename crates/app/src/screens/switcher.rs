@@ -51,8 +51,6 @@ fn room_row<'a>(app: &'a App, room: &'a RoomSummary, selected: bool) -> Element<
     );
     let content = row![
         avatar,
-        // Two lines of the body size fit a row, and a capped name needs no
-        // more.
         words(name).size(tokens::BODY).width(Fill),
         call_pill(app.calls.pill(&room.id)),
         badge_view(badge_for(room), false),

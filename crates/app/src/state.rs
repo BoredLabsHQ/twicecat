@@ -704,7 +704,6 @@ impl App {
             .sidebar
             .apply_known(op, &known, &*self.sidebar_store)
             .map(Task::discard)?;
-        // A folder may have dissolved, or a space gone into a closed one.
         self.clear_stale_rail_keys();
         Ok(task)
     }
@@ -859,13 +858,13 @@ impl App {
         }
     }
 
+    /// The core always sends a preview; it stops here when the settings hide it.
     fn on_notification(&mut self, mut view: NotificationView) -> Task<Message> {
         if !notifications::should_show(self.window_focused, &self.ui_settings) {
             return Task::none();
         }
         let show_content = self.ui_settings.show_message_content;
         if !show_content {
-            // The core always sends a preview; it stops here.
             view.preview = None;
         }
         let (folded, replace) = match self.folding.admit(&view.room_id, Instant::now()) {
@@ -1129,7 +1128,6 @@ impl App {
                 Task::none()
             }
             Message::ToggleServerField => {
-                // A field that holds something, or that a notice is about, stays open.
                 if !login::server_held(&self.login.server, self.notice.as_deref()) {
                     self.login.server_open = !self.login.server_open;
                 }
@@ -1176,7 +1174,6 @@ impl App {
             }
             Message::TimelineScrolled(viewport) => {
                 let bounds = viewport.bounds();
-                // Anchored at the bottom: the offset is the distance from the bottom.
                 self.on_timeline_scrolled(viewport.absolute_offset().y, bounds.height, bounds.width)
             }
             Message::LinkClicked(target) => self.link_clicked(target),
@@ -1225,7 +1222,6 @@ impl App {
                 window::scale_factor(id).map(Message::WindowScale)
             }
             Message::WindowScale(scale) => {
-                // A factor that is not a sane number keeps the last one.
                 if scale.is_finite() && (0.25..=16.0).contains(&scale) {
                     self.window_scale = scale;
                 }
@@ -1515,10 +1511,9 @@ impl App {
         }
     }
 
+    /// A late answer of a session that is gone closes the notification right away.
     fn notification_shown(&mut self, room_id: &RoomId, id: u32) -> Task<Message> {
         if self.user_id.is_none() {
-            // A late answer of a session that is gone: close the notification
-            // right away.
             self.notifier.dismiss(&[id]);
         } else {
             self.folding.shown(room_id, id);
@@ -1527,18 +1522,17 @@ impl App {
         Task::none()
     }
 
+    /// A key or button may be released where this window does not see it, so what they held ends
+    /// with the focus.
     fn window_focus_changed(&mut self, focused: bool) -> Task<Message> {
         self.window_focused = focused;
-        // A key release may happen where this window does not see it.
         self.calls.chord_held = false;
         if !focused {
-            // Nor is a button released outside the window.
             self.cancel_rail_reorder();
             let _ = self.list_drag.cancel();
             self.ptt.window_unfocused();
             self.stop_capture();
         }
-        // A second chance, should the first window event have been missed.
         self.ensure_tray();
         self.read_receipt(Instant::now())
     }
@@ -1577,24 +1571,20 @@ impl App {
         }
     }
 
+    /// The draft is saved before the core opens the next room (commands run in order).
     fn select_room(&mut self, id: RoomId) -> Task<Message> {
         if !room_list::contains(&self.rooms, &id) {
             return Task::none();
         }
-        // A room picked now replaces one asked for earlier.
         self.pending_open = None;
         let stop_typing = self.stop_typing();
         let marker = self.move_read_marker();
-        // Before the core opens the next room (commands run in order).
         let save = self.save_draft();
         self.draft_dirty = false;
         self.draft_seq = self.draft_seq.wrapping_add(1);
-        // The core closes the thread with the old room; this is for picking
-        // the open room again.
         let close_thread = self.close_thread_panel();
         self.selected = Some(id.clone());
         self.reset_room_state();
-        // These tabs belong to the room they were opened for.
         if matches!(
             self.room_panel.tab,
             crate::room_panel::RoomPanelTab::Members | crate::room_panel::RoomPanelTab::Info
@@ -1619,13 +1609,12 @@ impl App {
         self.set_query(query)
     }
 
+    /// The app stays alive until the core closes, so the clipboard read can still be answered.
     fn close_requested(&mut self) -> Task<Message> {
         if self.screen == Screen::ShuttingDown {
             return Task::none();
         }
         let save = self.save_draft();
-        // The app stays alive until the core closes, so the clipboard read can
-        // still be answered.
         let flush = self.drop_secrets();
         self.screen = Screen::ShuttingDown;
         Task::batch([
@@ -1869,9 +1858,7 @@ impl App {
     }
 
     fn on_logged_in(&mut self, user_id: UserId, restored: bool) -> Task<Message> {
-        // Any cancel reply would have come before this login.
         self.pending_cancel = false;
-        // A copy still on the clipboard is checked, not forgotten.
         let mut task = Task::batch([self.drop_secrets(), self.calls_after_login()]);
         self.security = SecurityModel::default();
         self.security.fresh_login = !restored;
@@ -1881,7 +1868,6 @@ impl App {
         if !shown.is_empty() {
             self.notifier.dismiss(&shown);
         }
-        // A question about another session's layout is not this one's.
         self.settings_ui.reset_sidebar_ask = false;
         let account = user_id.clone();
         let load = self
@@ -1933,7 +1919,6 @@ impl App {
     fn on_room_list_changed(&mut self, diffs: &[ListDiff<RoomSummary>]) -> Task<Message> {
         let unread_before = self.rooms_with_unread_notifications();
         room_list::apply_room_diffs(&mut self.rooms, diffs);
-        // The sections under a drag were placed anew.
         self.list_drag.forget_seen();
         // Read elsewhere: the count dropped to zero. A room that is only
         // missing now (a filter) was not read.
@@ -1957,7 +1942,6 @@ impl App {
             self.deselect();
         }
         if self.rooms.is_empty() {
-            // No scrollable is built for an empty list; it restarts at the top.
             self.list_offset_y = 0.0;
         }
         if self.screen == Screen::Loading && !self.rooms.is_empty() {
@@ -2050,7 +2034,6 @@ impl App {
                 self.on_sign_out_failed(&error);
                 Task::none()
             }
-            // The rest belong to the security screens.
             _ => self.on_security_event(CoreEvent::ActionFailed {
                 room_id,
                 action,
@@ -2536,10 +2519,9 @@ impl App {
         })
     }
 
+    /// `update` closes a hidden picker, so the check here only refuses what no one could have seen.
     fn pick_reaction(&mut self, key: &str) -> Task<Message> {
         match self.actions.picker.take() {
-            // Defence in depth: `update` closes a hidden picker, so this only
-            // refuses what no one could have seen.
             Some(picker) if self.pane_shows_item(picker.in_thread) => {
                 self.toggle_reaction(&picker.target, key)
             }
@@ -2547,8 +2529,9 @@ impl App {
         }
     }
 
-    /// Clears the stored draft when the composer is empty; does nothing when the
-    /// composer was not touched since the room was opened.
+    /// Clears the stored draft when the composer is empty; does nothing when the composer was not
+    /// touched since the room was opened. The reply target is kept by event; an item not sent yet
+    /// has none, and the draft then stays a plain message.
     fn save_draft(&mut self) -> Task<Message> {
         let Some(room_id) = self.selected.clone() else {
             return Task::none();
@@ -2557,8 +2540,6 @@ impl App {
             return Task::none();
         }
         let draft = self.composer.draft_parts().map(|(text, mentions, reply)| {
-            // The reply target is kept by event; an item not sent yet has none, and the
-            // draft then stays a plain message.
             let reply_to = reply.and_then(|item| self.timeline.event_id_of(item));
             Draft {
                 text: MessageText::from(text),
@@ -2627,6 +2608,8 @@ impl App {
         self.send_composed(message)
     }
 
+    /// The stored draft becomes what is left: nothing, or after an edit the draft it set aside. It
+    /// is marked dirty here because "Send as message" reaches this without a composer message.
     fn send_composed(&mut self, message: OutgoingMessage) -> Task<Message> {
         self.command_bar = None;
         let command = match &self.composer.mode {
@@ -2639,9 +2622,6 @@ impl App {
         self.composer.finish_send();
         self.send_error = None;
         let sent = self.send(command);
-        // The stored draft becomes what is left: nothing, or after an edit the
-        // draft it set aside. Marked dirty here because "Send as message" reaches
-        // this without a composer message.
         self.draft_dirty = true;
         let save = self.save_draft();
         Task::batch([sent, save, self.stop_typing()])
@@ -3075,7 +3055,6 @@ impl App {
                 screens::verification::layer(base, self)
             }
             Screen::Main => screens::call::ring_layer(
-                // Above every card, dialog and screen, under the ring card.
                 screens::stage::sharing_layer(
                     screens::verification::layer(
                         screens::switcher::layer(
@@ -3121,8 +3100,9 @@ impl App {
         }
     }
 
-    /// While a settings page waits for a key, keys go to it and no shortcut (Esc
-    /// included) is made of them: one listener, so the two never race.
+    /// While a settings page waits for a key, keys go to it and no shortcut (Esc included) is made
+    /// of them: one listener, so the two never race. The keymap comes through `with`, as the
+    /// listener cannot capture: a changed keymap restarts it.
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             bridge::events_subscription(self.events.clone()),
@@ -3138,8 +3118,6 @@ impl App {
                         .or_else(|| crate::shortcut_settings::capture_message(&event))
                 })
             } else {
-                // The keymap comes through `with`, as the listener cannot capture: a
-                // changed keymap restarts it.
                 iced::event::listen_with(|event, status, _id| {
                     match window_message(&event).or_else(|| upload::event_message(&event)) {
                         Some(message) => Some(Heard::Message(message)),

@@ -631,7 +631,6 @@ impl SfuConnection {
         let source = NativeAudioSource::new(UNPROCESSED, SHARE_RATE, CHANNELS, SOURCE_QUEUE_MS);
         let (tx, rx) = mpsc::channel::<Vec<f32>>(SHARE_SOUND_QUEUE);
         let capture = ShareAudio::start(Box::new(move |samples| {
-            // A full queue (the call side stalled) drops the newest block.
             let _ = tx.try_send(samples.to_vec());
         }))
         .map_err(|_| CoreError::Call("the shared sound could not be captured".into()))?;
@@ -719,7 +718,6 @@ impl SfuConnection {
                 serial,
                 size,
             } => {
-                // Frames wait in the slot (dropped) until the new track.
                 slot.clear();
                 VideoSource::Captured(Captured {
                     capture,
@@ -847,7 +845,6 @@ async fn announce(
     mut value: watch::Receiver<Option<&'static str>>,
     again: Arc<Notify>,
 ) {
-    // What everyone has, if known: nothing at first.
     let mut sent = Some(None);
     let mut refresh = tokio::time::interval(ANNOUNCE_REFRESH);
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1049,7 +1046,6 @@ impl RoomWatch {
             self.reread_claim(&key.0);
         }
         self.cx.with_players(|p| {
-            // A new track of the same identity and feed replaces the old one.
             p.stop(&key, self.cx.voice.as_ref());
             p.tracks.insert(key, track);
         });
@@ -1221,6 +1217,7 @@ fn feed_key(
     )
 }
 
+/// DTX makes silence near-free; RED sends redundant packets against loss.
 async fn publish_microphone(
     room: &Room,
     source: &NativeAudioSource,
@@ -1233,7 +1230,6 @@ async fn publish_microphone(
         audio_encoding: Some(AudioEncoding {
             max_bitrate: u64::from(bitrate_kbps) * 1000,
         }),
-        // DTX: near-free silence. RED: redundant packets against loss.
         dtx: true,
         red: true,
         ..TrackPublishOptions::default()

@@ -303,7 +303,6 @@ fn reset_screen(model: &SecurityModel) -> Parts<'_> {
             ));
         }
     }
-    // While the reset runs only the way out of an approval is offered.
     let (left, right): (Option<Element<'_, Message>>, Option<Element<'_, Message>>) = if resetting {
         (
             model.waiting_approval.then(|| {
@@ -397,13 +396,12 @@ fn reauth_screen(model: &SecurityModel) -> Parts<'_> {
     )
 }
 
-/// The key as lines of groups of four, or the hidden stand-in. The usual key is
-/// three lines, like the stand-in, so showing it moves nothing.
+/// The key as lines of groups of four, or the hidden stand-in. The usual key is three lines, like
+/// the stand-in, so showing it moves nothing. The lines are borrowed from the setup, so no copy of
+/// the key is made per frame.
 fn key_block(setup: &RecoverySetup) -> Element<'_, Message> {
     let mut lines = Column::new().spacing(tokens::S);
     if setup.revealed {
-        // The lines are borrowed from the setup, so no copy of the key is made
-        // per frame.
         for line in setup.lines() {
             lines = lines.push(words(line.expose()).font(fonts::MONO).size(tokens::TITLE));
         }
@@ -424,13 +422,12 @@ fn key_block(setup: &RecoverySetup) -> Element<'_, Message> {
         .into()
 }
 
+/// The tick is off until the key was shown: Copy alone does not count, the key must be read once.
 fn key_screen(model: &SecurityModel) -> Parts<'_> {
     let Some(setup) = &model.setup else {
         return (space().into(), space().into(), space().into());
     };
     let done = crate::security::can_finish_setup(setup).then_some(msg(SecurityMessage::Done));
-    // Off until the key was shown: Copy alone does not count, the key must be
-    // read once.
     let toggle = setup
         .revealed
         .then_some(|ticked| msg(SecurityMessage::SavedToggled(ticked)));
@@ -460,7 +457,6 @@ fn key_screen(model: &SecurityModel) -> Parts<'_> {
     (
         header(crate::security::key_title(setup), None),
         body.into(),
-        // Done is a whole card away from the box above it.
         kit::split_footer(None, Some(primary_button("Done", done).into())),
     )
 }

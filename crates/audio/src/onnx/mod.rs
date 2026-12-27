@@ -181,8 +181,8 @@ pub(crate) fn environment() -> Result<&'static ort::environment::Environment, St
 }
 
 impl OnnxRuntime {
-    /// Only the first call loads; later calls get the same result whatever
-    /// `dir` they pass.
+    /// Only the first call loads; later calls get the same result whatever `dir` they pass. WebGPU
+    /// is registered only to see whether it finds a GPU; sessions register it again (see `webgpu`).
     pub fn load(dir: &Path) -> Result<Self, AudioError> {
         let loaded = RUNTIME.get_or_init(|| {
             nvidia::preload(dir);
@@ -194,8 +194,6 @@ impl OnnxRuntime {
             if ENVIRONMENT.set(environment).is_err() {
                 tracing::debug!("ONNX Runtime environment was already set up");
             }
-            // Registered only to see whether WebGPU finds a GPU; sessions
-            // register it again (see `webgpu`).
             let _webgpu = WebGpuExclusive::take();
             webgpu::set_dir(default_webgpu_dir());
             webgpu::register();
@@ -231,6 +229,8 @@ impl OnnxRuntime {
         self.session_with(model, prefer, &SessionConfig::default())
     }
 
+    /// WebGPU sessions open only through `open_loop`, which keeps WebGPU work on one thread and the
+    /// plugin registered while they live.
     pub fn session_with(
         &self,
         model: &Path,
@@ -239,8 +239,6 @@ impl OnnxRuntime {
     ) -> Result<(OnnxSession, Option<Accelerator>), AudioError> {
         let open = |accelerator| open_session(model, accelerator, config, None);
         for &accelerator in prefer {
-            // WebGPU sessions only through `open_loop`, which keeps WebGPU
-            // work on one thread and the plugin registered while they live.
             if !self.accelerators.contains(&accelerator) || accelerator == Accelerator::WebGpu {
                 continue;
             }

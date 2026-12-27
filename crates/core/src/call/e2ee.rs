@@ -1,15 +1,12 @@
 //! Call media end-to-end encryption, as Element Call does it in encrypted rooms
-//! (matrix-js-sdk v43 `RTCEncryptionManager` and `ToDeviceKeyTransport`):
+//! (matrix-js-sdk v43 `RTCEncryptionManager` and `ToDeviceKeyTransport`).
 //!
-//! - every member encrypts its media with its own random 16-byte key and sends
-//!   it to the other members' devices as an Olm-encrypted
-//!   `io.element.call.encryption_keys` to-device event;
-//! - LiveKit derives the frame key from it (HKDF-SHA-256, AES-128-GCM);
-//! - the key is replaced when a member leaves, or when one joins and it is
-//!   older than [`ROTATION_GRACE`]; a joiner gets the current key otherwise. A
-//!   new key is used [`USE_KEY_DELAY`] after it is sent, so the others have it
-//!   first, and at once if nobody is left to send it to (js-sdk v43 never uses
-//!   it then, so whoever left could still decrypt us).
+//! Every member encrypts its media with its own random key and sends it to the
+//! others' devices as an Olm-encrypted to-device event; LiveKit derives the frame
+//! key from it. The key is replaced when a member leaves, or when one joins and it
+//! is older than [`ROTATION_GRACE`]. A new key is used [`USE_KEY_DELAY`] after it
+//! is sent, and at once if nobody is left to send it to (js-sdk v43 never uses it
+//! then, so whoever left could still decrypt us).
 //!
 //! Key bytes are never logged, and neither are LiveKit's: see
 //! [`SECRET_LOG_TARGETS`].
@@ -53,9 +50,9 @@ pub(crate) fn key_provider_options() -> KeyProviderOptions {
     }
 }
 
+/// From a ChaCha CSPRNG seeded from the OS.
 pub(crate) fn random_key() -> Zeroizing<Vec<u8>> {
     let mut key = Zeroizing::new(vec![0u8; KEY_LEN]);
-    // Thread-local ChaCha CSPRNG, seeded from the OS.
     rand::fill(&mut key[..]);
     key
 }

@@ -245,10 +245,9 @@ fn encryption_section(
     }
 }
 
+/// The red **Leave** that confirms comes up at the right, so a double click never leaves.
 fn leave_section<'a>(app: &'a App, panel: &SettingsPanel) -> Element<'a, Message> {
     if !panel.leave_ask {
-        // The red **Leave** that confirms comes up at the right, so a double
-        // click here never leaves.
         return row![danger_button(
             "Leave room\u{2026}",
             Some(msg(RoomsMessage::LeaveAsk))

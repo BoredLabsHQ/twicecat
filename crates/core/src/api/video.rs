@@ -405,7 +405,6 @@ impl VideoTuning {
                 false,
             );
         }
-        // No layer is bigger than the one above it.
         if let (Some(w), Some(h)) = (self.width, self.height) {
             let mut above = (w, h);
             for (i, layer) in self.lower_layers.iter_mut().enumerate() {

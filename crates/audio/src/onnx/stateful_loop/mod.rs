@@ -1,26 +1,18 @@
 //! Runs a stateful model frame after frame: one input vector in, one output
-//! vector out, and a state vector whose output becomes the next call's input.
-//! Several independent rows (the model's batch) can run in one call, each with
-//! its own state.
+//! vector out, and a state vector whose output is the next call's input. Several
+//! rows (the model's batch), each with its own state, can run in one call.
 //!
-//! On CUDA and WebGPU the state stays on the GPU and each call replays one
-//! captured graph: one launch instead of one per kernel. Elsewhere, or when
-//! capture fails, the state goes through the host.
+//! On CUDA and WebGPU the state stays on the GPU and a call replays one captured
+//! graph. Elsewhere, or when the capture fails, the state goes through the host.
 //!
-//! CUDA: the provider, the copies and the replay share one stream of ours,
-//! which orders them. With synchronous `cudaMemcpy` on the default stream,
-//! copies could overlap TensorRT's replay on its own stream and corrupt the
-//! output. Two graphs swapping two state buffers would save a device copy, but
-//! replays of a session's second graph read wrong data with ONNX Runtime 1.28.
+//! CUDA: the provider, the copies and the replay share one stream of ours, or
+//! copies could overlap TensorRT's replay and corrupt the output. The state is
+//! copied, not swapped: replays of a session's second graph read wrong data with
+//! ONNX Runtime 1.28. A thread that runs a loop uses CUDA's thread-local capture
+//! mode, as a capture in the global one makes other threads' calls fail.
 //!
-//! ONNX Runtime captures in CUDA's global capture mode, which forbids other
-//! threads' "potentially unsafe" CUDA calls meanwhile: opening a session made a
-//! loop on the audio thread fail. A thread that runs a loop therefore switches
-//! itself to the thread-local mode.
-//!
-//! WebGPU sessions share one device, and using it from two threads at once
-//! crashed the process: opening and closing a session waits for a run to end,
-//! and a run during either is skipped, never waiting ([`AudioError::GpuBusy`]).
+//! WebGPU: one device for all sessions, which crashed the process when used from
+//! two threads: see [`webgpu`](super::webgpu).
 
 mod cuda;
 mod host;

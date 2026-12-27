@@ -107,7 +107,6 @@ pub(crate) async fn negotiate<P: Portal>(
         };
         portal.select_sources(&session, selection).await?;
         let (streams, token) = portal.start(&session).await?;
-        // We asked for one source; a portal that gives several gets its first.
         let stream = *streams
             .first()
             .ok_or(CaptureError::Failed("the portal shared nothing"))?;

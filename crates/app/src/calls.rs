@@ -434,7 +434,9 @@ fn shared_among_users(members: &[CallMemberView], rows: &[String]) -> HashSet<St
 
 /// The names of the people of one room's call, in the same order. No two different users get the
 /// same row, or one could pass for the other: a shared name also shows the localpart, a shared
-/// localpart the full user ID, and `make_distinct` numbers what is still the same.
+/// localpart the full user ID, and `make_distinct` numbers what is still the same. Raw names can
+/// look like composed rows, so a fallback can itself equal another row: it repeats until nothing
+/// changes.
 pub fn member_names(members: &[CallMemberView]) -> Vec<String> {
     let names: Vec<String> = members.iter().map(member_name).collect();
     let shared_names = shared_among_users(members, &names);
@@ -467,8 +469,6 @@ pub fn member_names(members: &[CallMemberView]) -> Vec<String> {
         })
         .collect();
     let mut rows = first_pass;
-    // Raw names can look like composed rows, so a fallback can itself equal another row: repeat
-    // until nothing changes.
     for _ in 0..4 {
         let shared = shared_among_users(members, &rows);
         let mut changed = false;
@@ -523,7 +523,7 @@ impl CallModel {
     }
 
     /// Whether `user` speaks and is muted. Only the call this device is in is known; any other room
-    /// gives `(false, false)`.
+    /// gives `(false, false)`. A user is muted when every device of theirs is.
     pub fn member_marks(&self, room: &RoomId, user: &UserId) -> (bool, bool) {
         let Some(call) = self.call_in(room) else {
             return (false, false);
@@ -533,7 +533,6 @@ impl CallModel {
             return (false, false);
         };
         let mut speaking = first.speaking;
-        // Muted when every device of the user is.
         let mut muted = call.is_muted(first);
         for p in devices {
             speaking |= p.speaking;
@@ -738,8 +737,8 @@ impl CallModel {
             .collect()
     }
 
+    /// A ring answered by a join that failed can be answered again.
     pub fn on_state(&mut self, state: CallState) {
-        // Any call state answers the join or leave sent.
         self.pending = None;
         match state {
             CallState::Idle => self.end_call(),
@@ -761,7 +760,6 @@ impl CallModel {
                     // The core sends no empty participant list on leave.
                     self.end_call();
                 }
-                // A ring answered by a join that failed can be answered again.
                 for ring in self.rings.iter_mut().filter(|r| r.room_id == room_id) {
                     ring.answered = false;
                 }
@@ -814,7 +812,6 @@ impl CallModel {
                 } else {
                     self.counts.insert(room_id.clone(), participants);
                 }
-                // The core caps the set; a longer one is cut here too.
                 members.truncate(MAX_CALL_MEMBERS);
                 if participants == 0 || members.is_empty() {
                     self.members.remove(&room_id);
@@ -862,13 +859,11 @@ impl CallModel {
 
     fn on_incoming(&mut self, room_id: RoomId, caller: UserId, ring: bool) {
         if self.call_in(&room_id).is_some() {
-            // Already there: another of our devices joined before this one.
             return;
         }
         self.ring_epoch = self.ring_epoch.wrapping_add(1);
         let epoch = self.ring_epoch;
         if let Some(known) = self.rings.iter_mut().find(|r| r.room_id == room_id) {
-            // A new call in the same room: its card shows again.
             *known = Ring {
                 room_id,
                 caller,
@@ -893,7 +888,6 @@ impl CallModel {
     }
 
     pub fn on_error(&mut self, error: &CoreError) {
-        // A refused leave, join or decline is an answer too.
         self.pending = None;
         self.camera_on_connect = None;
         self.video.on_error(error);
@@ -945,7 +939,6 @@ impl App {
                 let before = self.calls.pending.clone();
                 self.calls.camera_on_connect = Some(room_id.clone());
                 let task = self.on_call(CallMessage::Join(room_id));
-                // Only a join that was really sent asks for the camera.
                 if self.calls.pending == before {
                     self.calls.camera_on_connect = None;
                 }
@@ -999,9 +992,9 @@ impl App {
         }
     }
 
+    /// A search or a tab can hide the room from the list, so a missing room is still joined and the
+    /// core answers for an unknown one. Only an invitation is refused here.
     fn join_call(&mut self, room_id: RoomId) -> Task<Message> {
-        // A search or a tab can hide the room from the list, so a missing room is still
-        // joined; the core answers for an unknown one. Only an invitation is refused here.
         if self.calls.pending.is_some()
             || self.calls.call_in(&room_id).is_some()
             || self.rooms.iter().any(|r| r.id == room_id && r.is_invite)
@@ -1035,12 +1028,11 @@ impl App {
         }
     }
 
+    /// When another person's slider moves first, the last value is sent: a wheel gives no release.
     fn drag_volume(&mut self, user_id: UserId, percent: u16) -> Task<Message> {
         if self.calls.call.is_none() {
             return Task::none();
         }
-        // Another person's slider moves first: send the last value, which has no release
-        // when moved by the wheel.
         let earlier = match &self.calls.volume_drag {
             Some((other, _)) if *other != user_id => self.send_dragged_volume(),
             _ => Task::none(),
@@ -1071,9 +1063,9 @@ impl App {
         self.set_user_volume(user_id, next)
     }
 
+    /// Only for the card on screen, once armed: a click aimed at an earlier card must not answer a
+    /// new call. The view disables the buttons too.
     fn accept_call(&mut self, room_id: RoomId) -> Task<Message> {
-        // Only the card on screen, once armed: a click aimed at an earlier card must not
-        // answer a new call. The view disables the buttons too; this is a second guard.
         if !self.is_live_card(&room_id) || self.calls.ring(&room_id).is_none_or(|r| r.answered) {
             return Task::none();
         }
@@ -1102,17 +1094,18 @@ impl App {
         self.send(Command::DeclineCall { room_id })
     }
 
+    /// The core silences every ring sounding now; a later one shows and sounds again.
     fn hide_ring(&mut self) -> Task<Message> {
         if self.calls.card().is_none() {
             return Task::none();
         }
-        // The core silences every ring sounding now; a later one shows and sounds again.
         for ring in self.calls.rings.iter_mut().filter(|r| r.ring) {
             ring.hidden = true;
         }
         self.send(Command::SilenceRinging)
     }
 
+    /// Kept at once, so an edit made before the core's echo builds on it.
     fn set_cleaning(&mut self, user_id: UserId, choice: CleaningChoice) -> Task<Message> {
         let now = self
             .calls
@@ -1123,7 +1116,6 @@ impl App {
         if self.calls.call.is_none() || now == choice.cleaning() {
             return Task::none();
         }
-        // Kept at once, so an edit made before the core's echo builds on it.
         if let Some(settings) = self.calls.settings.as_mut() {
             settings.set_user_cleaning(&user_id, choice.cleaning());
         }
@@ -1169,7 +1161,6 @@ impl App {
         if let Some(settings) = self.calls.settings.as_mut() {
             settings.set_user_volume(&user_id, SoundSource::Voice, percent);
         }
-        // Voices only: screen-share sound has no control of its own yet.
         self.send(Command::SetUserVolume {
             user_id,
             source: SoundSource::Voice,
@@ -1212,7 +1203,6 @@ impl App {
             return self.update(Message::Video(crate::video::VideoMessage::ToggleCamera));
         }
         if let Some(room) = joining {
-            // A voice room is the call: its people show at once.
             if self.rooms.iter().any(|r| r.id == room && r.is_call_room) {
                 self.calls.panel_open = true;
             }
@@ -1222,7 +1212,6 @@ impl App {
             return self.call_people_changed();
         }
         if active {
-            // The people of a voice room are drawn in the room list.
             return self.request_avatars();
         }
         if let Some(room) = incoming {

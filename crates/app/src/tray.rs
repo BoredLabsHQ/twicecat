@@ -233,9 +233,9 @@ impl TrayFactory for SystemTrayFactory {
 }
 
 impl TrayHandle for SystemTray {
+    /// A failed update leaves the old icon.
     fn set_badge(&mut self, badge: bool) {
         if let Ok(icon) = icon(badge) {
-            // A failed update leaves the old icon; nothing to tell the user.
             let _ = self.icon.set_icon(Some(icon));
         }
     }

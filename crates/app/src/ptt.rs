@@ -204,7 +204,6 @@ fn forward(
             }
             Forward::Stop { retire } => {
                 if retire {
-                    // Generations start at 1: nothing matches 0.
                     current = 0;
                 }
                 if let Some(on) = talk.stop() {
@@ -215,7 +214,6 @@ fn forward(
                     });
                 }
             }
-            // A stopped service's late events.
             Forward::Event { generation, .. } if generation != current => {}
             Forward::Event { generation, event } => {
                 let update = match event {
@@ -410,8 +408,8 @@ pub struct PttModel {
 }
 
 impl std::fmt::Debug for PttModel {
+    /// Without the bindings: they are the user's keys.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // No bindings: they are the user's keys.
         f.debug_struct("PttModel")
             .field("keyboard", &self.keyboard)
             .field("running", &self.running.is_some())

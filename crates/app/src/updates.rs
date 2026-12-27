@@ -166,7 +166,6 @@ impl App {
 
     pub(crate) fn on_update_event(&mut self, event: CoreEvent) -> Task<Message> {
         match event {
-            // A late answer after the check was turned off is dropped.
             CoreEvent::UpdateAvailable {
                 version,
                 url,

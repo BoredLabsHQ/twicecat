@@ -291,7 +291,6 @@ pub(crate) fn pointer_message(event: iced::Event) -> Option<Message> {
         | iced::Event::Touch(touch::Event::FingerLifted { .. }) => {
             Some(Message::Spaces(SpacesMessage::PointerReleased))
         }
-        // The system took the touch away: not a release, so no drop.
         iced::Event::Touch(touch::Event::FingerLost { .. }) => {
             Some(Message::Spaces(SpacesMessage::PointerCancelled))
         }
@@ -378,7 +377,6 @@ impl App {
         if self.user_id.as_ref() != Some(&answer.account)
             || self.view_restore != ViewRestore::Loading
         {
-            // Another account's answer, or the user chose in the meantime.
             return Task::none();
         }
         self.view_restore = match answer.space {
@@ -553,8 +551,8 @@ impl App {
         }
     }
 
-    /// `None` flips it. Only a space with sub-spaces can be opened. Memory
-    /// only.
+    /// `None` flips it. Only a space with sub-spaces can be opened. Memory only. A
+    /// press, drag or hover in progress ends, as the items change height and slots go.
     pub(crate) fn set_tree(&mut self, id: &RoomId, show: Option<bool>) {
         let open = self.rail_expanded.contains(id);
         let show = show.unwrap_or(!open);
@@ -566,8 +564,6 @@ impl App {
         } else {
             self.rail_expanded.remove(id);
         }
-        // The items changed height, so a press or drag in progress means
-        // nothing now, and a hover over a slot that is gone would never end.
         self.cancel_rail_reorder();
         self.clear_stale_rail_keys();
     }
@@ -596,10 +592,8 @@ impl App {
         let Some(item) = self.list_drag.dragged().cloned() else {
             return;
         };
-        // Onto a header a room has no before or after.
         let zone = match (&item, &key) {
             (ListKey::Room(_), ListKey::Header(_)) => Zone::Into,
-            // Such a row stands for its header.
             (ListKey::Room(_), ListKey::Room(near)) if self.in_built_in_section(near) => Zone::Into,
             _ => zone,
         };
@@ -702,7 +696,6 @@ impl App {
                 Task::none()
             }
             ReorderEvent::Canceled { .. } => {
-                // Sweeten has already let go of the item.
                 self.rail_press = None;
                 self.rail_reorder = None;
                 Task::none()
@@ -719,7 +712,6 @@ impl App {
                 let items = self.spaces.rail_items(self.sidebar.layout());
                 let now = rail_reorder::column_keys(&items, column);
                 if reorder.column != column || now.as_deref() != Some(&reorder.keys[..]) {
-                    // The rail changed under the drag: the indices mean nothing.
                     return Task::none();
                 }
                 let Some(place) = rail_reorder::target(&reorder.keys, index, target_index) else {
@@ -760,8 +752,9 @@ impl App {
         task
     }
 
-    /// Esc during a drag cancels it and is used up, so nothing else closes.
-    /// `None` when no drag runs.
+    /// Esc during a drag cancels it and is used up, so nothing else closes. `None` when no drag
+    /// runs. The composer's copy of the key must not close another layer, so `escape_spent` is
+    /// cleared.
     pub(crate) fn rail_escape(&mut self, shortcut: Shortcut) -> Option<Task<Message>> {
         if shortcut != Shortcut::Escape
             || !(self.rail_reorder.is_some() || self.list_drag.is_dragging())
@@ -770,7 +763,6 @@ impl App {
         }
         self.cancel_rail_reorder();
         let _ = self.list_drag.cancel();
-        // The composer's copy of the key must not close another layer.
         self.escape_spent = false;
         Some(Task::none())
     }
@@ -790,7 +782,6 @@ impl App {
         match key {
             RailKey::Home => self.pick_space(None),
             RailKey::Space(id) => self.pick_space(Some(id)),
-            // Refused only with no layout loaded, when no folder shows.
             RailKey::Folder(id) => self
                 .apply_sidebar(SidebarOp::ToggleFolder(id))
                 .unwrap_or_else(|_| Task::none()),

@@ -167,7 +167,8 @@ impl Roundtrips {
     }
 }
 
-/// Blocking, at most [`LIST_TIMEOUT`].
+/// Blocking, at most [`LIST_TIMEOUT`]. The metadata's properties come after the bind, so a second
+/// round trip waits for them.
 pub(crate) fn list() -> Result<DeviceList, AudioError> {
     let session = Session::connect().map_err(|_| AudioError::Enumerate)?;
     let graph: Rc<RefCell<Graph>> = Rc::default();
@@ -180,7 +181,6 @@ pub(crate) fn list() -> Result<DeviceList, AudioError> {
         Rc::new({
             let roundtrips = roundtrips.clone();
             let core = session.core.clone();
-            // The metadata's properties come after the bind: wait for them.
             move || roundtrips.sync(&core)
         }),
     );

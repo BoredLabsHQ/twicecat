@@ -539,7 +539,8 @@ impl App {
     }
 
     /// Sends the settings whole when `change` changed them. Before the first echo there is nothing
-    /// to change, so they are asked for again.
+    /// to change, so they are asked for again. Shown at once; the core's echo replaces it with what
+    /// it used.
     pub(crate) fn edit_video(&mut self, change: impl FnOnce(&mut VideoSettings)) -> Task<Message> {
         let Some(now) = &self.calls.video.settings else {
             return self.send(Command::GetVideoSettings);
@@ -549,7 +550,6 @@ impl App {
         if next == *now {
             return Task::none();
         }
-        // Shown at once; the core's echo replaces it with what it used.
         self.calls.video.settings = Some(next.clone());
         self.send(Command::UpdateVideoSettings(next))
     }
@@ -646,7 +646,6 @@ impl App {
             M::Apply(kind, field) => self.apply_typed(kind, field),
             M::Codec(kind, CodecOption(codec)) => self.edit_tuning(kind, |t| {
                 t.codec = codec;
-                // An SVC mode needs VP9 or AV1.
                 if !matches!(codec, None | Some(VideoCodec::Vp9 | VideoCodec::Av1)) {
                     t.scalability_mode = None;
                 }
@@ -656,7 +655,6 @@ impl App {
             }),
             M::Layers(kind, LayersOption(n)) => self.edit_tuning(kind, |t| {
                 t.layers = n;
-                // Layers that are not sent need no settings.
                 let keep = n.map_or(2, |n| usize::from(n).saturating_sub(1));
                 t.lower_layers.truncate(keep);
                 while t
@@ -673,7 +671,6 @@ impl App {
             M::Svc(kind, SvcOption(mode)) => self.edit_tuning(kind, |t| {
                 t.scalability_mode = mode;
                 if t.scalability_mode.is_some() {
-                    // One stream.
                     t.layers = Some(1);
                     t.lower_layers.clear();
                     if !matches!(t.codec, Some(VideoCodec::Vp9 | VideoCodec::Av1)) {
@@ -699,13 +696,13 @@ impl App {
         }
     }
 
+    /// The field opens with what is set now; nothing is sent yet.
     fn pick_number(&mut self, kind: VideoKind, field: Field, pick: Pick) -> Task<Message> {
         let value = match pick {
             Pick::Auto => Value::Auto,
             Pick::Number(n) => Value::Number(n),
             Pick::Size(w, h) => Value::Size(w, h),
             Pick::Custom => {
-                // The field opens with what is set now; nothing is sent yet.
                 let now = self
                     .calls
                     .video

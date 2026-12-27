@@ -96,7 +96,6 @@ fn card(app: &App, window_height: f32) -> Element<'_, Message> {
     ]
     .spacing(tokens::M)
     .align_y(iced::Center);
-    // The last failure, on every page, in a slot that is always there.
     let mut notice = Column::new();
     if let Some(error) = app.settings_ui.error {
         notice = notice.push(banner(Severity::Danger, error.text()));
@@ -115,7 +114,6 @@ fn card(app: &App, window_height: f32) -> Element<'_, Message> {
         Some(NavEntry::Audio(page)) => Message::Audio(AudioMessage::Page(*page)),
         None => msg(SettingsMessage::Page(SettingsPage::default())),
     });
-    // The scrollbar takes room of its own, so it never covers a button.
     let page = scrollable(page_view(app)).spacing(tokens::S).width(Fill);
     let body = row![
         container(scrollable(nav).spacing(tokens::S)).width(Length::Fixed(NAV_WIDTH)),
@@ -219,7 +217,6 @@ fn default_menu<'a>(app: &'a App, label: &'static str, one_to_one: bool) -> Elem
 fn notifications_page(app: &App) -> Element<'_, Message> {
     let mut keywords = Column::new().spacing(tokens::XS);
     for (shown, keyword) in app.keyword_rows() {
-        // The button is laid out first, so the words never run under it.
         keywords = keywords.push(
             row![
                 words(shown).width(Fill),
@@ -325,7 +322,6 @@ fn theme_parts(app: &App) -> Vec<Element<'_, Message>> {
             |o: ThemeOption| msg(SettingsMessage::ThemePicked(o.0)),
         )),
     )];
-    // Applies only to a theme that comes as a light and a dark file.
     if app.selected_is_paired() {
         parts.push(choice("Follow the system", ThemeChoice::System));
         parts.push(choice("Light", ThemeChoice::Light));
@@ -411,17 +407,15 @@ pub const SIDEBAR_RESET_QUESTION: &str = "Reset the sidebar layout? The folders,
      starred rooms you arranged on this device are removed, and the rail and the room lists \
      go back to the default.";
 
-/// The reset button, or its question. Reset is off until the layout is loaded,
-/// and for a file made by a newer Twicecat or for another account: those are
-/// never changed.
+/// The reset button, or its question. Reset is off until the layout is loaded, and for a file made
+/// by a newer Twicecat or for another account: those are never changed. The button that confirms is
+/// not where the button that asked was, so a second click cannot confirm.
 fn sidebar_reset(app: &App) -> Vec<Element<'_, Message>> {
     use crate::sidebar::SidebarState;
     let mut parts = vec![note(
         "The sidebar layout (folders, sections, starred rooms) is kept on this device only.",
     )];
     if app.settings_ui.reset_sidebar_ask && app.sidebar_reset_allowed() {
-        // The button that confirms is not where the button that asked was, so a
-        // second click cannot confirm.
         parts.push(banner(Severity::Warning, SIDEBAR_RESET_QUESTION));
         parts.push(kit::split_footer(
             Some(secondary_button("Cancel", Some(msg(SettingsMessage::ResetSidebarCancel))).into()),

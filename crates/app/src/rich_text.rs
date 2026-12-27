@@ -320,8 +320,6 @@ pub fn to_span(model: &SpanModel, theme: &Theme) -> Span<'static, LinkTarget> {
         let (background, border) = pill(weak, 3.0);
         span = span.background(background).border(border);
     }
-    // A sender's colour, made readable on every surface; links and pills set their
-    // own below.
     if let Some([r, g, b]) = model.style.color {
         span = span.color(theme::sender_colour(iced::Color::from_rgb8(r, g, b), theme));
     }

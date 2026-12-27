@@ -199,7 +199,9 @@ pub fn role_badge(member: &RoomMemberView) -> Option<String> {
     }
 }
 
-/// The sanitised name (the ID when there is none), then the ID.
+/// The sanitised name (the ID when there is none), then the ID. A display name can be huge and is
+/// searched on every key, so only its head is cleaned, with room for the characters the cleaning
+/// drops.
 pub fn member_lines(member: &RoomMemberView) -> (String, String) {
     let id = elide_middle(member.user_id.as_str(), MAX_MEMBER_CHARS);
     let name = match member
@@ -207,8 +209,6 @@ pub fn member_lines(member: &RoomMemberView) -> (String, String) {
         .as_deref()
         .filter(|n| !n.trim().is_empty())
     {
-        // A display name can be huge and is searched on every key, so only its
-        // head is cleaned, with room for the characters the cleaning drops.
         Some(name) => {
             let head: String = name.chars().take(MAX_MEMBER_CHARS * 4).collect();
             name_or_placeholder(&head, MAX_MEMBER_CHARS)
@@ -275,10 +275,10 @@ impl MemberPage {
     }
 }
 
-/// Part of the cleaned name or of the user ID. `query` is already folded.
+/// Part of the cleaned name or of the user ID. `query` is already folded. The whole user ID is
+/// searched, not the cut one a row draws.
 fn member_matches(member: &RoomMemberView, query: &str) -> bool {
     let (name, _) = member_lines(member);
-    // The whole user ID is searched, not the cut one a row draws.
     crate::switcher::fold(&name).contains(query)
         || crate::switcher::fold(member.user_id.as_str()).contains(query)
 }
@@ -296,7 +296,6 @@ pub fn member_page(members: &[RoomMemberView], query: &str, shown: usize) -> Mem
         matched += 1;
         found[MemberSection::of(member) as usize].push(at);
     }
-    // Stable: the others stay as the core listed them.
     found[MemberSection::Admins as usize]
         .sort_by_key(|&at| !matches!(members[at].role, Role::Creator));
     let mut left = shown;
@@ -560,8 +559,8 @@ pub fn no_member_avatars() -> &'static MemberAvatars {
 }
 
 impl KnownMembers {
+    /// The first row of a user wins, as in the member list itself.
     pub fn new(room: RoomId, members: Vec<RoomMemberView>, truncated: bool) -> Self {
-        // The first row of a user wins, as in the member list itself.
         let mut avatars = MemberAvatars::new();
         for m in &members {
             if let Some(avatar) = &m.avatar {
@@ -865,7 +864,6 @@ impl App {
                         .chars()
                         .take(MAX_MEMBER_SEARCH_CHARS)
                         .collect();
-                    // A narrower search starts from its first page.
                     if let Some(panel) = &mut self.rooms_ui.members_panel {
                         panel.shown = MEMBERS_PAGE;
                     }
@@ -1409,9 +1407,9 @@ impl App {
         Task::batch([call, self.fetch_member_avatars()])
     }
 
-    /// For the member rows on screen, the card's user and the senders of the
-    /// timeline rows that are built. Each ID is asked for once, at most
-    /// `MAX_REQUEST_BATCH` at a time.
+    /// For the member rows on screen, the card's user and the senders of the timeline rows that are
+    /// built. Each ID is asked for once, at most `MAX_REQUEST_BATCH` at a time. The member rows on
+    /// screen are the sections of the search, not the first `shown` members.
     pub(crate) fn fetch_member_avatars(&mut self) -> Task<Message> {
         let Some(known) = &self.rooms_ui.known else {
             return Task::none();
@@ -1434,8 +1432,6 @@ impl App {
                 _ => None,
             })
             .collect();
-        // The rows on screen are the sections of the search, not the first
-        // `shown` members.
         let page = member_page(&known.members, &self.rooms_ui.member_search, shown);
         let mut wanted: Vec<AvatarId> = page
             .shown_indices()
@@ -1635,9 +1631,10 @@ impl AvatarRefusal {
     }
 }
 
-/// Decodes untrusted bytes within the limits of [`crate::media::decode_rgba`]
-/// (first frame of a GIF), scales the picture down to [`AVATAR_SIDE`], never
-/// up, and encodes it. Blocking: run it with [`crate::blocking::run`].
+/// Decodes untrusted bytes within the limits of [`crate::media::decode_rgba`] (first frame of a
+/// GIF), scales the picture down to [`AVATAR_SIDE`], never up, and encodes it. Blocking: run it
+/// with [`crate::blocking::run`]. The second round halves the side: fine noise can stay over 1 MiB
+/// as a 512 pixel JPEG at the lowest quality.
 pub fn downscale_avatar(bytes: &[u8]) -> Result<AvatarUpload, AvatarRefusal> {
     let rgba = crate::media::decode_rgba(bytes, crate::media::decode_limits())
         .ok_or(AvatarRefusal::NotAPicture)?;
@@ -1646,8 +1643,6 @@ pub fn downscale_avatar(bytes: &[u8]) -> Result<AvatarUpload, AvatarRefusal> {
         return Err(AvatarRefusal::NotAPicture);
     }
     let mut side = AVATAR_SIDE;
-    // The second round halves the side: fine noise can stay over 1 MiB as a 512
-    // pixel JPEG at the lowest quality.
     for _ in 0..2 {
         if picture.width() > side || picture.height() > side {
             picture = picture.resize(side, side, image::imageops::FilterType::Lanczos3);
@@ -1660,7 +1655,8 @@ pub fn downscale_avatar(bytes: &[u8]) -> Result<AvatarUpload, AvatarRefusal> {
     Err(AvatarRefusal::StillTooBig)
 }
 
-/// A PNG if it fits, else the best JPEG that does.
+/// A PNG if it fits, else the best JPEG that does. The picture is laid over white, as JPEG has no
+/// alpha.
 fn encode_avatar(picture: &image::DynamicImage) -> Option<AvatarUpload> {
     use image::codecs::jpeg::JpegEncoder;
     use image::codecs::png::PngEncoder;
@@ -1683,7 +1679,6 @@ fn encode_avatar(picture: &image::DynamicImage) -> Option<AvatarUpload> {
             height,
         });
     }
-    // JPEG has no alpha: lay the picture over white.
     let flat: Vec<u8> = rgba
         .pixels()
         .flat_map(|p| {
@@ -1711,15 +1706,14 @@ fn encode_avatar(picture: &image::DynamicImage) -> Option<AvatarUpload> {
     None
 }
 
-/// Reads a regular file of at most [`crate::upload::MAX_INSPECT_BYTES`].
-/// Blocking.
+/// Reads a regular file of at most [`crate::upload::MAX_INSPECT_BYTES`]. Blocking. The type is
+/// checked before the file is opened: opening a FIFO for reading would block this worker until
+/// someone writes to it.
 pub fn read_avatar_file(path: &std::path::Path) -> Result<AvatarUpload, AvatarRefusal> {
     use std::io::Read as _;
 
     use crate::upload::MAX_INSPECT_BYTES;
 
-    // The type is checked before the file is opened: opening a FIFO for
-    // reading would block this worker until someone writes to it.
     let meta = std::fs::metadata(path).map_err(|_| AvatarRefusal::Unreadable)?;
     if !meta.is_file() {
         return Err(AvatarRefusal::NotAFile);

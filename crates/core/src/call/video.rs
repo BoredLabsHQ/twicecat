@@ -160,6 +160,8 @@ pub(crate) struct Videos {
 }
 
 impl Videos {
+    /// Our own tracks show before our membership reaches the store, so we are a member from the
+    /// start.
     pub(crate) fn new(
         user_id: &str,
         device_id: &str,
@@ -172,7 +174,6 @@ impl Videos {
             device_id: DeviceId::from(device_id),
         };
         let mut state = State::default();
-        // Our own tracks show before our membership reaches the store.
         state.members.insert(identity.clone(), own.clone());
         Self {
             state: Arc::new(StdMutex::new(state)),
@@ -308,9 +309,9 @@ impl Videos {
         });
     }
 
-    /// `width` and `height` are the track's size on screen in physical pixels:
-    /// the SFU picks the smallest layer that covers it, and stops sending a
-    /// hidden one. `false` when there is no such received track.
+    /// `width` and `height` are the track's size on screen in physical pixels: the SFU picks the
+    /// smallest layer that covers it, and stops sending a hidden one. `false` when there is no such
+    /// received track. Both calls send an update to the SFU from a task, so a runtime is needed.
     pub(crate) fn set_view(
         &self,
         id: &VideoTrackId,
@@ -323,7 +324,6 @@ impl Videos {
             return false;
         };
         drop(state);
-        // Both send an update to the SFU (from a task: a runtime is needed).
         publication.set_enabled(visible);
         if visible {
             publication.update_video_dimensions(TrackDimension(width, height));
@@ -381,7 +381,6 @@ impl Videos {
                 }
             }
             let (views, feeds) = self.views();
-            // Nothing to say before the first track.
             if last.as_ref() != Some(&views) && !(last.is_none() && views.is_empty()) {
                 let event = CoreEvent::VideoTracks {
                     room_id: room_id.clone(),
@@ -491,6 +490,7 @@ struct Reading {
 }
 
 impl Reading {
+    /// The largest layer that is sent stands for the track.
     fn sent(report: &[RtcStats]) -> Self {
         let mut r = Self::default();
         for stats in report {
@@ -508,7 +508,6 @@ impl Reading {
             r.bytes += s.sent.bytes_sent;
             r.encoded += u64::from(s.outbound.frames_encoded);
             r.active |= s.outbound.active;
-            // The largest layer that is sent stands for the track.
             if s.outbound.active && s.outbound.frame_height >= r.height {
                 r.width = s.outbound.frame_width;
                 r.height = s.outbound.frame_height;
@@ -835,8 +834,8 @@ impl PatternSender {
 }
 
 impl Drop for PatternSender {
+    /// Without `stop`, the thread ends within a frame; nothing waits.
     fn drop(&mut self) {
-        // Without `stop`: the thread ends within a frame; nothing waits.
         self.stop.store(true, Ordering::Relaxed);
     }
 }
@@ -856,7 +855,6 @@ fn send_pattern(mut pusher: FramePusher, (width, height, fps): (u32, u32, u32), 
         if next > now {
             std::thread::sleep(next - now);
         } else if now - next > interval {
-            // Late by more than a frame (a busy machine): skip, do not burst.
             next = now;
         }
     }

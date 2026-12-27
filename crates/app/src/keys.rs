@@ -498,7 +498,6 @@ impl App {
             {
                 Task::none()
             }
-            // Only while the incoming-call card shows and has armed.
             Shortcut::AcceptRing | Shortcut::DeclineRing => {
                 // The chord goes down once: its repeats (the composer forwards them
                 // as presses) never answer, not even the next ring that takes the

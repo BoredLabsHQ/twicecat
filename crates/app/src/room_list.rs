@@ -70,6 +70,8 @@ pub(crate) fn clamp_window(offset_y: f32, viewport_h: f32, total_h: f32) -> (f32
 /// The rows in the viewport plus `overscan` on each side, always inside
 /// `0..len`.
 ///
+/// Float to usize casts saturate, so the arithmetic cannot wrap.
+///
 /// ```
 /// use twicecat_app::room_list::visible_range;
 /// assert_eq!(visible_range(0.0, 100.0, 10.0, 1000, 2), 0..12);
@@ -86,7 +88,6 @@ pub fn visible_range(
         return 0..0;
     }
     let (offset, viewport) = clamp_window(offset_y, viewport_h, len as f32 * row_h);
-    // Float to usize casts saturate, so the arithmetic below cannot wrap.
     let first = (offset / row_h).floor() as usize;
     let last = ((offset + viewport) / row_h).ceil() as usize;
     let start = first.saturating_sub(overscan).min(len);

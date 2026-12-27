@@ -564,8 +564,8 @@ enum Flow {
 }
 
 impl Cli {
+    /// The audio settings are asked for first, so call commands can edit them.
     async fn run(&mut self) {
-        // The audio settings first, so call commands can edit them.
         for command in [Command::GetAudioSettings, Command::RestoreSession] {
             if self.core.commands.send(command).await.is_err() {
                 return;
@@ -608,9 +608,8 @@ impl Cli {
         self.mode = Mode::Username;
     }
 
+    /// `--password-stdin` is a plain line read with echo on, so there is no need to wait.
     fn interrupt_action(&self) -> CtrlC {
-        // `--password-stdin` is a plain line read with echo on: no need to
-        // wait.
         ctrl_c_action(self.gate.password_pending && !self.password_stdin)
     }
 
@@ -869,13 +868,11 @@ impl Cli {
             CoreEvent::UpdateAvailable { version, url, .. } => {
                 println!("[update] Twicecat {version} is available: {url}");
             }
-            // The CLI installs nothing.
             CoreEvent::UpdateInstalled { .. } | CoreEvent::UpdateInstallFailed => {}
             CoreEvent::UpToDate => println!(
                 "[update] Twicecat {} is up to date",
                 env!("CARGO_PKG_VERSION")
             ),
-            // The CLI schedules no checks.
             CoreEvent::UpdateChecked { .. } => {}
             // For the graphical app only.
             CoreEvent::RecoveryProgress(_)
@@ -1110,12 +1107,11 @@ fn open_storage(ephemeral: bool, data_dir: Option<String>) -> Option<Storage> {
     Some((data, secrets, None))
 }
 
+/// An ephemeral session is thrown away, so it is revoked on the server too.
 async fn shut_down(mut cli: Cli, cleanup: Option<PathBuf>) {
-    // An ephemeral session is thrown away, so revoke it on the server too.
     if cleanup.is_some() {
         cli.logout_and_wait().await;
     }
-    // Wait until the engine has released the store.
     let _ = cli.core.commands.send(Command::Shutdown).await;
     let drain = async { while cli.core.events.recv().await.is_some() {} };
     if tokio::time::timeout(SHUTDOWN_WAIT, drain).await.is_err() {

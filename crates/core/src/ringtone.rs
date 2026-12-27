@@ -77,12 +77,12 @@ impl Tone {
         }
     }
 
+    /// Whole hertz over one second, so the phase restarts each cycle.
     pub(crate) fn fill(&mut self, out: &mut Frame) {
         for sample in out.iter_mut() {
             *sample = if self.at < ON_SAMPLES {
                 let fade = self.at.min(ON_SAMPLES - 1 - self.at).min(FADE_SAMPLES);
                 let envelope = fade as f32 / FADE_SAMPLES as f32;
-                // Whole hertz over one second: the phase restarts each cycle.
                 let t = self.at as f32 / SAMPLE_RATE as f32;
                 let tone: f32 = TONES_HZ.iter().map(|hz| (TAU * hz * t).sin()).sum();
                 self.gain * envelope * tone

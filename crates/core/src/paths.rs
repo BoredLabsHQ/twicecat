@@ -198,13 +198,12 @@ fn set_aside(path: &Path) {
     let _ = std::fs::rename(path, with_suffix(path, ".bad"));
 }
 
-/// `None` for anything but a readable regular file of at most `cap` bytes. A
-/// symlink to one is followed.
+/// `None` for anything but a readable regular file of at most `cap` bytes. A symlink to one is
+/// followed. The type is checked before opening: opening a FIFO would block until a writer shows
+/// up.
 fn read_capped_regular_file(path: &Path, cap: u64) -> Option<Vec<u8>> {
     use std::io::Read as _;
 
-    // Checked before opening: opening a FIFO would block until a writer shows
-    // up.
     if !std::fs::metadata(path).ok()?.is_file() {
         return None;
     }

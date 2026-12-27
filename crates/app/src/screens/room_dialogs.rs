@@ -313,8 +313,6 @@ fn user_card<'a>(app: &'a App, card: &'a UserCard, window_height: f32) -> Elemen
     let shown_name = name.clone().unwrap_or_else(|| id.clone());
     let mut who = Column::new().spacing(tokens::XS).width(Fill);
     if let Some(name) = name {
-        // A name that reads like a tag ("Verified") is quoted, so it cannot
-        // pass for the trust tag under it.
         who = who.push(words(members::shown_name(&name)).size(tokens::TITLE));
     }
     who = who.push(words(id).size(tokens::BODY).style(muted));

@@ -480,7 +480,6 @@ async fn on_notification(
     };
     let active = super::active_memberships(room).await;
     if active.iter().any(|m| m.user_id == own) {
-        // We are already in the call (on any device).
         return;
     }
     if active.is_empty() {
@@ -544,7 +543,6 @@ async fn on_decline(
     let out = {
         let mut st = state.lock().expect("call watch lock");
         if sender == own {
-            // Declined on another of our devices.
             let ours = st.rings.get(room_id).is_some_and(|r| r.event_id == target);
             if ours {
                 st.remove_ring(room_id);

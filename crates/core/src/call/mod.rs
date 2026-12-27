@@ -169,8 +169,9 @@ async fn send_notification(
     }
 }
 
-/// Our LiveKit service URL: `service_override`, or our homeserver's (MSC4143
-/// discovery, then `.well-known` `rtc_foci`, as the SDK does).
+/// Our LiveKit service URL: `service_override`, or our homeserver's (MSC4143 discovery, then
+/// `.well-known` `rtc_foci`, as the SDK does). The service URL is optional; a transport without one
+/// (the `url` form) cannot mint a token, so it is skipped.
 async fn own_livekit_service(
     client: &Client,
     service_override: Option<&str>,
@@ -186,8 +187,6 @@ async fn own_livekit_service(
     transports
         .into_iter()
         .find_map(|t| match t {
-            // The service URL is optional; a transport without one (the `url`
-            // form) cannot mint a token, so it is skipped.
             #[allow(deprecated)] // `service_url` is the field we still need.
             RtcTransport::LiveKit(lk) => lk.service_url,
             #[allow(deprecated)] // the pre-MSC4195-final `livekit` type.
@@ -467,7 +466,6 @@ impl CallSession {
         ours: OwnConnection,
         shared: &ConnectionShared,
     ) -> Result<(), CoreError> {
-        // The first member rings the others (js-sdk `sendCallNotify`).
         let first = active_memberships(&self.room)
             .await
             .iter()

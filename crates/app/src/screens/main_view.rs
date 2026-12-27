@@ -247,8 +247,6 @@ fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
 
     let mut line = Row::new().spacing(tokens::S).align_y(iced::Center);
     if let Some(room) = selected {
-        // A room's ID as a user ID, for the placeholder colour its row in the
-        // room list has.
         let id = UserId::from(room.id.as_str());
         line = line.push(kit::avatar(&id, &title, room.avatar.as_ref(), &app.avatars));
     }
@@ -275,6 +273,7 @@ fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
 
 type PeerTrust<'a> = (&'a UserId, Badge);
 
+/// The name wraps when the pane is narrower than the cut ID, so no part of it is lost.
 fn header_names<'a>(
     app: &'a App,
     title: String,
@@ -285,8 +284,6 @@ fn header_names<'a>(
         .spacing(2.0)
         .push(header_tags(app.selected_room(), trust));
     if let Some((peer, _)) = trust {
-        // Wraps when the pane is narrower than the cut ID: no part of it is
-        // lost.
         under = under.push(kit::tip(
             text(peer_id_line(peer))
                 .size(tokens::CAPTION)
@@ -426,7 +423,6 @@ fn invite_buttons<'a>(app: &App, room: &RoomId) -> Element<'a, Message> {
 
 /// Shows what the user picked at once: the room list lags behind a change.
 pub(crate) fn notification_menu<'a>(app: &'a App, room: &RoomId) -> Element<'a, Message> {
-    // The menu has a value, so Ctrl + wheel (zoom) must not reach it.
     let menu = kit::menu(
         pick_list(
             HeaderMode::ALL,
@@ -519,6 +515,9 @@ fn main_column<'a>(
         .into()
 }
 
+/// A hidden editor with focus would send what is typed, so it takes no keys while a panel, dialog
+/// or screen covers the room. Hidden behind a panel, the pane has no width but keeps its place in
+/// the tree.
 fn room_pane(app: &App, hidden: bool) -> Element<'_, Message> {
     let selected = app.selected_room();
     let title = selected.map_or_else(
@@ -528,17 +527,13 @@ fn room_pane(app: &App, hidden: bool) -> Element<'_, Message> {
 
     let theme = app.current_theme();
     let env = rich_env(app, &theme);
-    // The stage takes a share of the column's height while it is open.
     let timeline_height = if stage::slot_state(app) == stage::Slot::Open {
         Length::FillPortion(stage::TIMELINE_PORTION)
     } else {
         Fill
     };
     let timeline = container(timeline_pane::view(&app.timeline, env)).height(timeline_height);
-    // A thread item's picker is drawn by the thread panel.
     let picker = picker_layer(app, false);
-    // A hidden editor with focus would send what is typed, so it takes no keys
-    // while a panel, dialog or screen covers the room.
     let enabled = selected.is_some() && !hidden && !app.any_overlay_open();
     let body = room_column(
         header(app, title),
@@ -547,8 +542,6 @@ fn room_pane(app: &App, hidden: bool) -> Element<'_, Message> {
         room_bars(app),
         editor(app, enabled),
     );
-    // Hidden behind a panel in a narrow window: no width, but it keeps its
-    // place in the tree.
     container(body)
         .width(if hidden { Length::Fixed(0.0) } else { Fill })
         .height(Fill)
@@ -785,12 +778,12 @@ pub fn mode_text(app: &App) -> Option<String> {
     })
 }
 
-/// The reply or edit bar above the editor.
+/// The reply or edit bar above the editor. The lines are clipped, so an unbroken one does not run
+/// under the close button.
 fn mode_bar(app: &App) -> Option<Element<'_, Message>> {
     let (heading, quote) = mode_parts(app)?;
     let mut lines = column![text(heading).size(tokens::CAPTION).style(kit::muted)];
     if let Some(quote) = quote {
-        // Clipped, so an unbroken line does not run under the close button.
         lines = lines.push(
             container(text(quote).wrapping(Wrapping::None))
                 .width(Fill)
@@ -848,7 +841,8 @@ fn picker_panel(picker: &Picker) -> Element<'_, Message> {
     .into()
 }
 
-/// The autocomplete rows (members or emojis) above the editor.
+/// The autocomplete rows (members or emojis) above the editor. The clipped part gives way to the
+/// tail, so a member's user ID is always on screen whatever the display name is.
 fn suggestion_list(suggestions: &Suggestions) -> Option<Element<'_, Message>> {
     // (words that may be clipped, words that never are, selected)
     let rows: Vec<(String, Option<String>, bool)> = match suggestions {
@@ -882,8 +876,6 @@ fn suggestion_list(suggestions: &Suggestions) -> Option<Element<'_, Message>> {
     }
     let mut list = column![].spacing(2);
     for (index, (label, tail, selected)) in rows.into_iter().enumerate() {
-        // The clipped part gives way to the tail, so a member's user ID is
-        // always on screen whatever the display name is.
         let mut line = row![
             container(text(label).wrapping(Wrapping::None))
                 .width(Fill)
@@ -923,11 +915,10 @@ pub(crate) const SUGGESTION_TAIL_WRAPPING: Wrapping = Wrapping::WordOrGlyph;
 /// The user ID is what tells two members apart, so the name gets little room.
 pub const MAX_ROW_NAME_CHARS: usize = 64;
 
-/// The display name (or the user ID when there is none) and, with a name, the
-/// user ID in parentheses. The second part is never clipped; its length is
-/// bounded so that it wraps.
+/// The display name (or the user ID when there is none) and, with a name, the user ID in
+/// parentheses. The second part is never clipped; its length is bounded so that it wraps. The user
+/// ID is cut in the middle, so the leading `@` and the `:server` both show.
 pub fn member_row_parts(member: &twicecat_core::api::Member) -> (String, Option<String>) {
-    // Cut in the middle, so the leading `@` and the `:server` both show.
     let id = elide_middle(member.user_id.as_str(), HEADER_PEER_ID_CHARS);
     match member.display_name.as_deref() {
         Some(name) if !name.trim().is_empty() => (

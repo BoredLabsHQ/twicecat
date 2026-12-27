@@ -449,7 +449,6 @@ impl AudioSettings {
             for volume in volumes.values_mut() {
                 *volume = (*volume).min(limits::VOLUME_PERCENT);
             }
-            // 100 % is the default; storing it would only grow the file.
             volumes.retain(|_, v| *v != 100);
         }
         self.remote_cleaning.attenuation_limit_db = clamp_f32(

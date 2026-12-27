@@ -488,7 +488,6 @@ impl Converter {
         }
         let shared = self.shared.clone();
         let upload = self.upload_for(format, w, h)?;
-        // Planes are packed tightly in staging memory.
         let shapes: Vec<(usize, usize)> = (0..format.plane_count())
             .map(|i| format.plane_shape(i, w, h))
             .collect();
@@ -657,9 +656,9 @@ fn copy_plane(
 }
 
 impl Drop for Converter {
+    /// Pending work goes first (its Drop waits), then images and buffers, then the pipeline
+    /// objects.
     fn drop(&mut self) {
-        // Pending work first (its Drop waits), then images and buffers, then the
-        // pipeline objects.
         self.commands = None;
         self.targets.clear();
         self.upload = None;

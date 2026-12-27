@@ -261,10 +261,10 @@ impl GpuDevice {
     }
 }
 
+/// A compute queue without graphics first (async compute), then any.
 fn compute_family(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Option<u32> {
     // SAFETY: `physical` comes from this instance.
     let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
-    // A compute queue without graphics first (async compute), then any.
     let pick = |want_graphics: bool| {
         families.iter().position(|f| {
             f.queue_flags.contains(vk::QueueFlags::COMPUTE)

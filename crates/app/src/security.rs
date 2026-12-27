@@ -700,7 +700,6 @@ impl App {
             ReauthAction::BootstrapCrossSigning => Command::BootstrapCrossSigning {
                 password: Some(password),
             },
-            // The Sessions screen asks for its own password.
             ReauthAction::DeleteDevices => return Task::none(),
         };
         self.security.busy = Some(Busy::Resetting);
@@ -767,11 +766,11 @@ impl App {
         }
     }
 
+    /// A status never ends a reset (`IdentityReset` does): on a new account it is the same before
+    /// and after.
     fn on_status(&mut self, status: SecurityStatus) -> Task<Message> {
         let model = &mut self.security;
         let was_restore = model.overlay == Some(Overlay::Restore);
-        // A status never ends a reset: on a new account it is the same before and after.
-        // `IdentityReset` ends it.
         model.status = status;
         if status.recovery == RecoveryStatus::Enabled {
             model.progress = None;
@@ -796,7 +795,6 @@ impl App {
     fn on_recovery_failed(&mut self, error: &CoreError) -> Task<Message> {
         let model = &mut self.security;
         if model.busy == Some(Busy::ChangingKey) {
-            // Started from the Sessions page, which covers the main view's notice bar.
             model.busy = None;
             if model.overlay == Some(Overlay::ChangeKeyConfirm) {
                 model.overlay = None;
@@ -858,7 +856,6 @@ impl App {
     /// Opens the OAuth approval page of a reset, over `https` only.
     fn on_approval_url(&mut self, url: &AuthUrl) -> Task<Message> {
         if self.security.busy != Some(Busy::Resetting) {
-            // The Sessions screen's.
             return Task::none();
         }
         match browser_url::check_browser_url(url.expose()) {

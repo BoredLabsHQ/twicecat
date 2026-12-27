@@ -1,16 +1,13 @@
 //! A PipeWire video stream we read frames from: a ScreenCast session's, a camera,
 //! or any video node (tests).
 //!
-//! For a screen we offer DMA-BUFs in the layouts our Vulkan device imports (one
-//! format pod per pixel format, with its modifiers, which the producer may leave for
-//! us to fixate), then shared memory. A DMA-BUF is converted on the GPU, scaled to
-//! fit; one that fails to import makes us renegotiate shared memory, once, which is
-//! converted on the CPU at its own size. A camera is asked for one mode in shared
-//! memory.
+//! For a screen we offer the DMA-BUF layouts our Vulkan device imports, then shared
+//! memory. A DMA-BUF is converted on the GPU, scaled to fit; when one fails to
+//! import we renegotiate shared memory, once, which the CPU converts at its own
+//! size. A camera is asked for one mode in shared memory.
 //!
-//! The callbacks run on our own thread's main loop, not the real-time data loop
-//! (`RT_PROCESS` is not set), so converting there only delays the next frame, never
-//! the graph.
+//! The callbacks run on our thread's main loop (`RT_PROCESS` is not set), so
+//! converting there never delays the graph.
 
 use std::cell::Cell;
 use std::os::fd::{BorrowedFd, OwnedFd, RawFd};
@@ -649,6 +646,8 @@ fn param_changed(stream: &pw::stream::Stream, state: &mut State, id: u32, param:
     }
 }
 
+/// Fixates the first modifier, the producer's own default, as each one we offer imports. The
+/// producer then sends the format again with it.
 fn raw_format_changed(stream: &pw::stream::Stream, state: &mut State, param: &Pod) {
     let mut info = VideoInfoRaw::new();
     if info.parse(param).is_err() {
@@ -659,8 +658,6 @@ fn raw_format_changed(stream: &pw::stream::Stream, state: &mut State, param: &Po
         ModifierProp::Absent => None,
         ModifierProp::Fixed(m) => Some(m),
         ModifierProp::Choice(list) => {
-            // Fixate the first, the producer's own default: each one we offer
-            // imports. The producer then sends the format again with it.
             let fixed = format_object(
                 ParamType::EnumFormat,
                 &[info.format()],
@@ -806,7 +803,6 @@ fn take_shm(
     };
     let frame = match negotiated.layout {
         Layout::Mjpeg => {
-            // Copied out: the buffer goes back once `process` returns.
             let jpeg = bytes.get(at.offset..at.offset.saturating_add(at.size));
             let queued = jpeg
                 .zip(mjpeg.as_mut())
@@ -963,11 +959,11 @@ impl Pace {
         self.next.is_none_or(|next| now + self.interval / 4 >= next)
     }
 
+    /// After a pause the next slot is counted from now, not from the past.
     fn taken(&mut self, now: Instant) {
         let next = self
             .next
             .map_or(now + self.interval, |next| next + self.interval);
-        // After a pause, counted from now, not from the past.
         self.next = Some(if next + self.interval < now {
             now + self.interval
         } else {

@@ -84,7 +84,6 @@ pub fn bitrate_bps(content: Content, codec: Codec, height: u32, fps: u32) -> u32
         // libvpx's own guidance is 30 to 40 % under VP8 at the same quality.
         Codec::Vp9 => 0.7,
     };
-    // Rounded to 10 kb/s.
     ((h264 * factor / 10_000.0).round() * 10_000.0) as u32
 }
 

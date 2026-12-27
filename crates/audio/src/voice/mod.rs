@@ -224,7 +224,6 @@ impl VoiceEngine {
                 Command::Cue(samples, p) => {
                     self.cue = samples;
                     self.cue_pos = 0;
-                    // Whatever the caller passes.
                     self.cue_gain = gain_from_percent(p.min(100));
                 }
                 Command::RemoveSource(id) => {
@@ -241,7 +240,6 @@ impl VoiceEngine {
 
     fn set_source_cleaner(&mut self, id: SourceId, cleaner: Option<Box<dyn Enhancer>>) {
         let Some(i) = self.sources.iter().position(|s| s.id == id) else {
-            // The voice left meanwhile.
             if let Some(cleaner) = cleaner {
                 retire(&mut self.retired, cleaner);
             }

@@ -110,7 +110,6 @@ pub(super) fn run(
     if let Some(handle) = raised {
         let _ = audio_thread_priority::demote_current_thread_from_real_time(handle);
     }
-    // On the thread that created them.
     drop(devices);
 }
 
@@ -452,8 +451,8 @@ impl Devices {
         }
     }
 
+    /// The old stream goes first, releasing its device.
     fn reopen_capture<P: FrameProcessor>(&mut self, pipeline: &mut Pipeline<P>) {
-        // The old stream goes first, releasing its device.
         pipeline.replace_capture(None);
         self.capture = None;
         self.open_on[1] = None;
@@ -744,7 +743,6 @@ where
                     let _ = ring.push(s);
                 });
             },
-            // Reopened with the playback stream.
             move |e| on_stream_error(&e, false, &reroute, None, &events),
             None,
         )

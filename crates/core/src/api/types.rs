@@ -264,8 +264,8 @@ impl From<&str> for AuthUrl {
 }
 
 impl fmt::Debug for AuthUrl {
+    /// "scheme://host" only: no userinfo, path, query or fragment.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Keep "scheme://host" only; drop userinfo, path, query, fragment.
         let (scheme, rest) = self.0.split_once("://").unwrap_or(("?", ""));
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
         let host = authority.rsplit('@').next().unwrap_or("");

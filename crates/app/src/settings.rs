@@ -497,7 +497,6 @@ impl SettingsPage {
                 "ShowMessageContent",
                 "TrayBadge",
             ],
-            // These pages send `Message::Audio` and `Message::VideoSettings`.
             Self::VoiceAudio | Self::AudioDetail | Self::Video | Self::Keyboard | Self::About => {
                 &[]
             }
@@ -805,7 +804,6 @@ impl App {
             M::ReloadThemes => self.reload_themes(),
             M::ThemesLoaded(loaded) => {
                 self.themes_loading = false;
-                // A failed load keeps the list, or leaves an empty one if there was none.
                 match loaded {
                     Some(loaded) => self.themes = Some(loaded),
                     None => {
@@ -869,6 +867,7 @@ impl App {
         }
     }
 
+    /// Focus moves off the composer, which is under the screen.
     fn open_settings_screen(&mut self) -> Task<Message> {
         if self.screen != Screen::Main || self.settings_ui.open || self.other_modal_open() {
             return Task::none();
@@ -877,7 +876,6 @@ impl App {
         ui.open = true;
         ui.page = SettingsPage::Profile;
         ui.error = None;
-        // Focus moves off the composer, under the screen.
         iced::widget::operation::focus(NAME_INPUT_ID)
     }
 
@@ -897,12 +895,12 @@ impl App {
         self.after_settings_page()
     }
 
-    /// The pages that hold live controls start or stop being live.
+    /// The pages that hold live controls start or stop being live, and a wait for a key ends: one
+    /// pressed on another page would become a shortcut unseen.
     pub(crate) fn after_settings_page(&mut self) -> Task<Message> {
         self.settings_ui.reset_sidebar_ask = false;
         let ui = &self.settings_ui;
         let (open, page) = (ui.open, ui.page);
-        // A key pressed on another page would become a shortcut unseen.
         if !(open && page == SettingsPage::Keyboard) {
             self.stop_shortcut_capture();
         }
@@ -922,7 +920,6 @@ impl App {
             Ok(done) => {
                 self.settings_ui.error = None;
                 let account = self.user_id.clone();
-                // Forget what was worked out from the folders and sections that are gone.
                 self.sidebar_menu = None;
                 self.clear_stale_rail_keys();
                 match account {

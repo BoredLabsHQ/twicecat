@@ -132,7 +132,6 @@ pub(crate) fn parse_room_target(text: &str) -> Option<RoomTarget> {
         via.truncate(MAX_VIA);
         return Some(RoomTarget { id, via });
     }
-    // The parser accepts a bare sigil.
     if !(text.starts_with('#') || text.starts_with('!')) || text.len() < 2 {
         return None;
     }
@@ -560,8 +559,6 @@ async fn start_dm(client: &Client, dms: &StartedDms, user: OwnedUserId) -> Resul
         .and_then(|id| client.get_room(id))
         .filter(|room| room.state() == RoomState::Joined)
         .or_else(|| {
-            // The SDK lists DMs in no fixed order; take the same one
-            // every time.
             client
                 .get_dm_rooms(&user)
                 .min_by(|a, b| a.room_id().cmp(b.room_id()))
@@ -691,7 +688,6 @@ async fn watch_details(room: Room, own: OwnedUserId, events: mpsc::Sender<CoreEv
         if info.next().await.is_none() {
             return;
         }
-        // Left, kicked or banned.
         if room.state() != RoomState::Joined {
             return;
         }

@@ -380,6 +380,7 @@ struct Segment {
 }
 
 impl Segment {
+    /// The segment's file is removed once attached: the server has its own reference.
     fn new(display: &Display, size: usize) -> Option<Self> {
         display
             .conn
@@ -397,8 +398,6 @@ impl Segment {
             .create_new(true)
             .open(&path)
             .ok()?;
-        // The server has its own reference once attached: nobody else needs
-        // the name.
         let _ = std::fs::remove_file(&path);
         file.set_len(size as u64).ok()?;
         let seg = display.conn.generate_id().ok()?;
@@ -459,7 +458,6 @@ fn capture(
     let mut next = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let Some(area) = display.area(target) else {
-            // The window was closed.
             sink.ended(CaptureEnd::Stopped);
             break;
         };

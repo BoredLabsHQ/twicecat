@@ -167,20 +167,14 @@ const MAX_PER_USER: usize = 8;
 /// Tells when another person's arrival is worth a cue. Pure: the caller passes
 /// the clock.
 ///
-/// - The first update is the baseline, and so are arrivals before our own
-///   membership has been seen (`own_seen`).
-/// - Our own user's devices never sound.
-/// - A device back within [`REJOIN_QUIET`], or refreshed (a new `joined_ms`),
-///   is not an arrival.
-/// - At most one cue per user per [`REJOIN_QUIET`], whatever device IDs they
-///   use: the sender chooses the device part of `backend_identity` and can
-///   rotate it at will.
-/// - Arrivals within [`CUE_WINDOW`] of the last cue are folded into it.
+/// - Not the people there at the first update, or before our own membership was
+///   seen (`own_seen`), nor our own user's devices.
+/// - Not a device back within [`REJOIN_QUIET`], or refreshed.
+/// - One cue per user per [`REJOIN_QUIET`] whatever their device IDs, which the
+///   sender can change at will, and one per [`CUE_WINDOW`].
 ///
-/// Devices are looked at in `(user, device)` order up to the bounds,
-/// independent of the list's order and of any timestamp the sender sets. In a
-/// call larger than [`MAX_TRACKED`] the users sorting last are not seen, and
-/// may cue when they come into view.
+/// Devices are looked at in `(user, device)` order up to [`MAX_TRACKED`]; in a
+/// larger call the users sorting last may cue when they come into view.
 #[derive(Debug, Default)]
 pub(super) struct Arrivals {
     baselined: bool,

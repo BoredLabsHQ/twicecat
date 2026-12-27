@@ -317,19 +317,17 @@ fn new_buckets<'a>(subs: &[&'a SpaceView], layout: Option<&'a SpaceLayout>) -> V
     buckets
 }
 
-/// The user's order in the sections that have one, else `sorting`.
+/// The user's order in the sections that have one, else `sorting`. Voice rooms come after text
+/// ones; each group keeps the order the sort gave it.
 fn sort_bucket(bucket: &mut Bucket<'_>, sorting: Sorting) {
     if matches!(bucket.key, SectionKey::Starred | SectionKey::Custom(_)) {
         bucket.rooms.sort_by_key(|(at, _)| *at);
     } else if !sorting.is_default() {
-        // Low priority last is a rule of the flat list only.
         let refs: Vec<&RoomSummary> = bucket.rooms.iter().map(|(_, room)| *room).collect();
         let picked = order(&refs, sorting.by, sorting.unread_first, false);
         bucket.rooms = picked.into_iter().map(|i| bucket.rooms[i]).collect();
     }
     if !matches!(bucket.key, SectionKey::Starred | SectionKey::Custom(_)) {
-        // Voice after text; stable, so each group keeps the order the sort
-        // gave it.
         let (voice, text): (Vec<_>, Vec<_>) =
             bucket.rooms.iter().partition(|(_, room)| voice_badge(room));
         bucket.rooms = text.into_iter().chain(voice).copied().collect();
@@ -392,12 +390,12 @@ fn push_room<'a>(lines: &mut Vec<Line<'a>>, room: &'a RoomSummary, calls: Option
     }
 }
 
+/// Names are worked out over everyone in the call, so one does not change when someone behind "and
+/// N more" joins or leaves.
 fn push_people<'a>(lines: &mut Vec<Line<'a>>, room: &'a RoomSummary, calls: &'a CallModel) {
     let Some(members) = calls.members.get(&room.id) else {
         return;
     };
-    // Over everyone in the call, so a name does not change when someone behind
-    // "and N more" joins or leaves.
     let names = crate::calls::member_names(members);
     for (member, name) in members.iter().zip(names).take(MAX_PEOPLE_SHOWN) {
         let (speaking, muted) = calls.member_marks(&room.id, &member.user_id);

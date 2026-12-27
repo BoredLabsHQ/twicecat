@@ -327,7 +327,8 @@ pub fn mouse_words(binding: &str) -> String {
     }
 }
 
-/// A binding that does not parse is shown as stored.
+/// A binding that does not parse is shown as stored. global-hotkey 0.9 writes the logo key as
+/// `meta`, older bindings say `super`.
 pub fn key_label(binding: &str) -> String {
     let Ok(parsed) = binding.parse::<KeyBinding>() else {
         return binding.to_owned();
@@ -345,7 +346,6 @@ pub fn key_label(binding: &str) -> String {
         ("control", "Ctrl"),
         ("alt", "Alt"),
         ("shift", "Shift"),
-        // global-hotkey 0.9 writes the logo key as `meta`, older bindings say `super`.
         ("meta", logo),
     ] {
         if parts.iter().any(|p| p.eq_ignore_ascii_case(written)) {
@@ -831,7 +831,8 @@ fn trigger_words(settings: &AudioSettings) -> String {
     }
 }
 
-/// `None` until the settings are here.
+/// `None` until the settings are here. The core keeps sending for the release delay, so "closed"
+/// says so.
 pub fn mic_status(app: &App) -> Option<MicStatus> {
     let settings = app.calls.settings.as_ref()?;
     let trigger = trigger_words(settings);
@@ -868,7 +869,6 @@ pub fn mic_status(app: &App) -> Option<MicStatus> {
         } else if app.ptt.talking {
             (true, "Microphone: open, you are sending.".to_owned())
         } else {
-            // The core keeps sending for the release delay, so "closed" must say so.
             let delay = match settings.input_mode {
                 InputMode::PushToTalk {
                     release_delay_ms, ..
@@ -1259,7 +1259,6 @@ impl App {
             }),
             M::EchoCancellation(on) => self.edit_audio(|s| {
                 s.processing.echo_cancellation = on;
-                // It extends echo cancellation and does nothing without it.
                 if !on {
                     s.processing.cancel_system_audio = false;
                 }
@@ -1299,7 +1298,6 @@ impl App {
             M::MicTest => self.toggle_mic_test(),
             M::Loopback(on) => {
                 self.audio_ui.loopback = on;
-                // The core replaces a running test.
                 if self.audio_ui.mic_test.is_some() {
                     self.audio_ui.mic_test = Some(on);
                     self.send(Command::StartMicTest { loopback: on })
@@ -1329,7 +1327,6 @@ impl App {
                 Task::none()
             }
             M::Mode(choice) => {
-                // A key press after a mode change must not bind unseen.
                 self.stop_capture();
                 self.edit_audio(|s| s.input_mode = choice.setting(&s.input_mode))
             }
@@ -1397,7 +1394,8 @@ impl App {
         }
     }
 
-    /// The basics, or, with the advanced switch on, the audio page asked for.
+    /// The basics, or, with the advanced switch on, the audio page asked for. Nothing changes when
+    /// another card is in the way.
     fn open_audio_controls(&mut self, page: AudioPage) -> Task<Message> {
         use crate::settings::SettingsPage;
         if !self.ui_settings.advanced_settings {
@@ -1407,7 +1405,6 @@ impl App {
         self.audio_ui.page = page;
         let shown = self.show_settings_page(SettingsPage::AudioDetail);
         if self.settings_ui.page != SettingsPage::AudioDetail {
-            // Another card is in the way: nothing was shown.
             self.audio_ui.page = before;
         } else {
             self.stop_capture();
@@ -1452,7 +1449,9 @@ impl App {
     }
 
     /// Sends the settings whole when `change` changed them. Before the first echo there is nothing
-    /// to change, so they are asked for again.
+    /// to change, so they are asked for again. Kept at once, so a second change made before the
+    /// core's echo (a join in progress holds it up) builds on this one; the echo then replaces it
+    /// with the effective value.
     fn edit_audio(&mut self, change: impl FnOnce(&mut AudioSettings)) -> Task<Message> {
         let Some(now) = &self.calls.settings else {
             return self.send(Command::GetAudioSettings);
@@ -1462,8 +1461,6 @@ impl App {
         if next == *now {
             return Task::none();
         }
-        // Kept at once, so a second change made before the core's echo (a join in progress holds it
-        // up) builds on this one; the echo then replaces it with the effective value.
         self.calls.settings = Some(next.clone());
         self.send(Command::UpdateAudioSettings(next))
     }
@@ -1480,7 +1477,6 @@ impl App {
             return self.send(Command::StopMicTest);
         }
         if self.calls.call.is_some() {
-            // The core refuses it during a call.
             return Task::none();
         }
         let loopback = self.audio_ui.loopback;
@@ -1489,11 +1485,11 @@ impl App {
         self.send(Command::StartMicTest { loopback })
     }
 
+    /// Joining a call takes the devices over from the mic test.
     pub(crate) fn audio_card_saw(&mut self, event: &twicecat_core::api::CoreEvent) {
         use twicecat_core::api::{CallState, CoreEvent};
         match event {
             CoreEvent::AudioDevices(devices) => self.audio_ui.learn_names(devices),
-            // Joining a call takes the devices over from the mic test.
             CoreEvent::CallState(CallState::Joining { .. }) => self.audio_ui.mic_test = None,
             _ => {}
         }

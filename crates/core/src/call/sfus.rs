@@ -69,7 +69,6 @@ pub(super) async fn manage_sfus(
         tokio::select! {
             changed = expected.changed() => if changed.is_err() { return },
             Some(done) = others.attempts.join_next() => {
-                // An aborted attempt (its SFU no longer wanted) ends here too.
                 if let Ok((url, result)) = done {
                     others.on_attempt(url, result).await;
                 }

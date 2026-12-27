@@ -241,7 +241,6 @@ fn symbols_in_code(source: &str) -> Vec<(usize, char)> {
             } else if c == '/' && chars.get(i + 1) == Some(&'/') {
                 break;
             } else if c == '\'' && chars.get(i + 2) == Some(&'\'') {
-                // A one-character literal such as 'x' or '"'.
                 if is_symbol(chars[i + 1]) {
                     found.push((index + 1, chars[i + 1]));
                 }

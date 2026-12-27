@@ -886,7 +886,6 @@ fn participant_details<'a>(row_view: &ParticipantRow) -> Element<'a, Message> {
 
 fn participant_controls<'a>(user_id: &UserId, controls: &UserControls) -> Element<'a, Message> {
     let slide_user = user_id.clone();
-    // iced's slider takes Ctrl + wheel (the zoom gesture) as a step.
     let volume = crate::ui::guard::no_wheel(
         slider(0..=MAX_VOLUME, controls.volume, move |percent| {
             call(CallMessage::Volume {

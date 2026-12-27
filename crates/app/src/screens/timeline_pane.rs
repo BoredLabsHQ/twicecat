@@ -126,6 +126,8 @@ pub fn view_in<'a, Tz: TimeZone>(
     view_pane(timeline, now_ms, tz, env, Pane::MAIN)
 }
 
+/// Always a stack with the list first: returning the bare list when idle would reset the scroll
+/// offset to the bottom on every pagination.
 pub fn view_pane<'a, Tz: TimeZone>(
     timeline: &'a TimelineView,
     now_ms: u64,
@@ -150,8 +152,6 @@ pub fn view_pane<'a, Tz: TimeZone>(
     .on_scroll(pane.on_scroll)
     .width(Fill)
     .height(Fill);
-    // Always a stack with the list first: returning the bare list when idle
-    // would reset the scroll offset to the bottom on every pagination.
     let badge: Element<'a, Message> = if timeline.pagination == PaginationState::Loading {
         container(text("Loading\u{2026}").size(tokens::CAPTION).style(muted))
             .center_x(Fill)
@@ -321,9 +321,10 @@ fn message_row<'a, Tz: TimeZone>(
     with_actions(&items[i].id, framed, buttons, thread_root, env.actions)
 }
 
-/// The body, below the header in a widget of its own, so it cannot pass for a
-/// sender line. A continuation has no header to carry the `shield`, so it sits
-/// beside the body and the row's height stays the same.
+/// The body, below the header in a widget of its own, so it cannot pass for a sender line. A
+/// continuation has no header to carry the `shield`, so it sits beside the body and the row's
+/// height stays the same. Without a caption the body is the file name, which the card or the image
+/// already shows.
 fn message_text<'a>(
     item: &'a TimelineItem,
     body: &'a str,
@@ -333,8 +334,6 @@ fn message_text<'a>(
     shield: Option<Shield>,
     env: RichEnv<'_>,
 ) -> Option<Element<'a, Message>> {
-    // Without a caption the body is the file name, which the card or the image
-    // already shows.
     let shows_text = details
         .media
         .as_deref()
@@ -403,8 +402,6 @@ fn state_row<'a>(
         .size(tokens::CAPTION + 1.0)
         .style(muted)
         .width(Fill);
-    // The words say the same as the call icon, so the icon is only a
-    // cue.
     let words: Element<'a, Message> = match state_icon(change) {
         Some(icon) => row![
             text(icon.glyph()).size(tokens::CAPTION + 1.0).style(muted),
@@ -651,7 +648,6 @@ fn action_bar<'a>(
     } else {
         for (index, (icon, message)) in bar_actions(id, buttons, thread).into_iter().enumerate() {
             if icon == Icon::Delete {
-                // Set apart, so a slip on a neighbour cannot land on Delete.
                 if index > 0 {
                     bar = bar.push(space().width(tokens::M));
                 }
@@ -772,7 +768,6 @@ fn echo_row<'a>(
     let label = echo_text(echo)?;
     Some(match echo {
         Echo::Delivered => return None,
-        // **Cancel** is a discard.
         Echo::Sending if upload.is_some() => {
             let progress = upload.map_or(0.0, upload::fraction);
             row![
@@ -911,8 +906,6 @@ const SHIELD_SIZE: f32 = 16.0;
 /// installed.
 fn shield_view<'a>(shield: Shield) -> Element<'a, Message> {
     let (look, label) = shield_text(shield);
-    // Both colours have a glyph that reaches 4.5:1 on its fill (tests in
-    // `theme.rs`).
     let colours = move |theme: &Theme| {
         let sem = theme::semantic(theme);
         match look {
@@ -963,14 +956,12 @@ pub fn row_background(sem: &theme::Semantic, look: RowLook) -> Option<Color> {
     }
 }
 
-/// The sender and the line of a reply quote, sanitised and capped.
+/// The sender and the line of a reply quote, sanitised and capped. The first line that is visible
+/// after cleaning: a body may start with blank lines, or with ones of only invisible characters.
 pub fn reply_quote_text(reply: &ReplyPreview) -> (String, String) {
     match reply.state {
         ReplyState::Ready => {
             let name = sender_label(reply.sender_name.as_deref(), false, &reply.sender);
-            // The first line that is visible after cleaning: a body may start
-            // with blank lines, or with ones of only invisible characters
-            // (U+200B, U+FEFF, bidi controls).
             let line = reply
                 .body
                 .lines()
@@ -1125,7 +1116,6 @@ pub fn utd_text(reason: Option<UtdReason>) -> &'static str {
             UtdReason::WithheldBySender | UtdReason::UnknownDevice | UtdReason::UnsignedDevice,
         ) => "The sender didn't share the key for this message",
         Some(UtdReason::VerificationViolation) => "Sender's verified identity was reset",
-        // The key may still arrive.
         Some(UtdReason::Unknown) | None => "Waiting for this message",
     }
 }

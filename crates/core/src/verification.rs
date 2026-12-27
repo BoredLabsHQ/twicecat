@@ -1,13 +1,10 @@
-//! Interactive verification by emoji or QR code: incoming and outgoing
-//! requests, driven into [`CoreEvent`]s.
+//! Interactive verification by emoji or QR code. One flow is open at a time
+//! ([`Slot`]), with one driver task that follows the request and then the SAS or
+//! QR state; commands act on it in short tasks. [`VerificationTasks::stop`] ends
+//! them all before the client is dropped.
 //!
-//! One flow is open at a time ([`Slot`]). Each has one driver task that follows
-//! the request and then the SAS or QR state; commands act on the open flow in
-//! short tasks. [`VerificationTasks::stop`] ends them all before the client is
-//! dropped.
-//!
-//! Nothing here logs or prints the short authentication string, a flow's
-//! secrets or a device name.
+//! Nothing here logs or prints the short authentication string, a flow's secrets
+//! or a device name.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -394,7 +391,8 @@ impl Flow {
         }
     }
 
-    /// A code that cannot be drawn falls back to SAS.
+    /// A code that cannot be drawn falls back to SAS. Subscribes before reading, so no change is
+    /// missed.
     async fn follow_qr(&mut self, qr: QrVerification) -> bool {
         let Some(image) = qr_image_of(&qr) else {
             self.shared
@@ -403,7 +401,6 @@ impl Flow {
             self.start_own_sas().await;
             return false;
         };
-        // Subscribe before reading, so no change is missed.
         self.qr_changes = Some(qr.changes().boxed());
         let current = qr.state();
         self.qr = Some(qr);
@@ -430,8 +427,8 @@ impl Flow {
         self.emit(map_sas_state(&state)).await
     }
 
+    /// Subscribes before reading, so no change is missed.
     async fn run(mut self) {
-        // Subscribe before reading, so no change is missed.
         let mut changes = self.request.changes().boxed();
         let state = self.request.state();
         let requested = CoreEvent::VerificationRequested {
@@ -559,6 +556,7 @@ pub(crate) enum Target {
     User(UserId),
 }
 
+/// Asks the server: the stored identity can predate a reset of the other side.
 async fn open_request(client: &Client, target: Target) -> Result<VerificationRequest, CoreError> {
     let internal = |text: &str| CoreError::Internal(text.to_owned());
     let encryption = client.encryption();
@@ -582,8 +580,6 @@ async fn open_request(client: &Client, target: Target) -> Result<VerificationReq
                 }
                 _ => me,
             };
-            // Ask the server: the stored identity can predate a reset of the
-            // other side.
             let identity = match encryption.request_user_identity(&user).await {
                 Ok(identity) => identity,
                 Err(_) => encryption.get_user_identity(&user).await.ok().flatten(),
@@ -662,7 +658,6 @@ impl VerificationTasks {
 
     /// Afterwards nothing holds the client.
     pub(crate) async fn stop(&mut self) {
-        // No new request can arrive from here on.
         self.guards.clear();
         let Some(shared) = self.shared.take() else {
             return;
