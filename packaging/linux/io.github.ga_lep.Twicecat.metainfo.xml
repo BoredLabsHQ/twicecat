@@ -68,6 +68,11 @@
   </content_rating>
 
   <releases>
+    <release version="0.2.0" date="2026-12-27" type="development">
+      <description>
+        <p>Reworked interface with custom themes and changeable shortcuts, an upload limit for video, and many fixes for calls, push-to-talk and drafts.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-10-14" type="development">
       <description>
         <p>First packaged version.</p>
