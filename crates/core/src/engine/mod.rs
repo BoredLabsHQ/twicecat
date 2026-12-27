@@ -169,6 +169,8 @@ struct Selected {
     room_id: RoomId,
     timeline: Arc<Timeline>,
     task: JoinHandle<()>,
+    /// Follow the timeline until it closes; they never end by themselves.
+    forwarders: JoinSet<()>,
     tasks: JoinSet<()>,
     /// Set once the full member list has been fetched for this selection.
     members_synced: Arc<OnceCell<()>>,
@@ -180,12 +182,17 @@ impl Selected {
     /// The timeline is dropped with `self`, after the tasks that hold clones of
     /// it.
     async fn stop(mut self) {
+        self.stop_forwarding().await;
+        self.tasks.shutdown().await;
+    }
+
+    async fn stop_forwarding(&mut self) {
         if let Some(thread) = self.thread.take() {
             thread.stop().await;
         }
         self.task.abort();
-        let _ = self.task.await;
-        self.tasks.shutdown().await;
+        let _ = (&mut self.task).await;
+        self.forwarders.shutdown().await;
     }
 
     /// For a room the user moved away from: its action tasks move to
@@ -193,11 +200,7 @@ impl Selected {
     /// switch (read marker, "stopped typing", a reaction) still reaches the
     /// server. The session's end aborts them.
     async fn close(mut self, finishing: &mut JoinSet<()>) {
-        if let Some(thread) = self.thread.take() {
-            thread.stop().await;
-        }
-        self.task.abort();
-        let _ = self.task.await;
+        self.stop_forwarding().await;
         while finishing.try_join_next().is_some() {}
         let mut tasks = std::mem::take(&mut self.tasks);
         finishing.spawn(async move { while tasks.join_next().await.is_some() {} });
@@ -2615,14 +2618,14 @@ impl Engine {
                 .collect(),
         ));
         let timeline = Arc::new(timeline);
-        let mut tasks = JoinSet::new();
-        tasks.spawn(forward_pagination(
+        let mut forwarders = JoinSet::new();
+        forwarders.spawn(forward_pagination(
             room_id.clone(),
             timeline.clone(),
             self.events.clone(),
         ));
         if let Some(typing) = typing {
-            tasks.spawn(forward_typing(
+            forwarders.spawn(forward_typing(
                 room_id.clone(),
                 timeline.clone(),
                 typing,
@@ -2633,7 +2636,8 @@ impl Engine {
             room_id,
             timeline,
             task,
-            tasks,
+            forwarders,
+            tasks: JoinSet::new(),
             members_synced: Arc::new(OnceCell::new()),
             paginating: Arc::new(AtomicBool::new(false)),
             thread: None,
