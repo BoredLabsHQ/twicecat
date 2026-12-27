@@ -92,6 +92,12 @@ impl KeyWatch {
     pub(crate) fn pressed(&self) -> bool {
         self.pressed
     }
+
+    /// For a release the hook was not shown. Returns whether the key was held.
+    #[cfg_attr(not(any(test, target_os = "windows")), allow(dead_code))]
+    pub(crate) fn let_go(&mut self) -> bool {
+        std::mem::take(&mut self.pressed)
+    }
 }
 
 /// Windows: the scancode, with the `0xE0` prefix of extended keys in the high
@@ -126,17 +132,31 @@ mod windows {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG,
         PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx,
-        WH_KEYBOARD_LL, WM_QUIT, WM_USER,
+        WH_KEYBOARD_LL, WM_QUIT, WM_TIMER, WM_USER,
     };
 
     use super::KeyWatch;
     use crate::binding::KeyBinding;
+    use crate::held_poll::HeldPoll;
     use crate::{PttEvent, Shared, Source};
 
     /// Lives on the hook's thread, where the hook procedure runs.
     struct Watch {
         keys: KeyWatch,
+        /// While the key is held.
+        poll: Option<HeldPoll>,
         shared: Arc<Shared>,
+    }
+
+    impl Watch {
+        fn check_release(&mut self) {
+            if self.poll.as_mut().is_some_and(HeldPoll::released) {
+                self.poll = None;
+                if self.keys.let_go() {
+                    self.shared.report(Source::Hotkey, false);
+                }
+            }
+        }
     }
 
     thread_local! {
@@ -219,6 +239,7 @@ mod windows {
         WATCH.with(|watch| {
             *watch.borrow_mut() = Some(Watch {
                 keys: KeyWatch::new(key),
+                poll: None,
                 shared: shared.clone(),
             });
         });
@@ -226,7 +247,15 @@ mod windows {
         let _ = started.send(Ok(unsafe { GetCurrentThreadId() }));
         // The hook procedure runs from here, until WM_QUIT (0) or an error (-1).
         // SAFETY: `msg` is a valid MSG to write into.
-        while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {}
+        while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+            if msg.message == WM_TIMER {
+                WATCH.with(|watch| {
+                    if let Some(w) = watch.borrow_mut().as_mut() {
+                        w.check_release();
+                    }
+                });
+            }
+        }
         // SAFETY: the hook this thread set.
         unsafe { UnhookWindowsHookEx(hook) };
         let watch = WATCH.with(|watch| watch.borrow_mut().take());
@@ -267,6 +296,7 @@ mod windows {
                             w.keys.set_held(modifiers_held());
                         }
                         if let Some(on) = w.keys.key(&name, down) {
+                            w.poll = on.then(|| HeldPoll::start(event.vkCode as VIRTUAL_KEY));
                             w.shared.report(Source::Hotkey, on);
                         }
                     }
@@ -434,6 +464,17 @@ mod tests {
 
     fn watch(binding: &str) -> KeyWatch {
         KeyWatch::new(binding.parse().unwrap())
+    }
+
+    #[test]
+    fn a_release_the_hook_missed_lets_go_once() {
+        let mut w = watch("KeyQ");
+        assert!(!w.let_go(), "not held");
+        assert_eq!(w.key("KeyQ", true), Some(true));
+        assert!(w.let_go());
+        assert!(!w.pressed());
+        assert_eq!(w.key("KeyQ", false), None, "a late release says nothing");
+        assert_eq!(w.key("KeyQ", true), Some(true), "it works again");
     }
 
     #[test]

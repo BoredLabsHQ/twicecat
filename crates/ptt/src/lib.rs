@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 
 mod binding;
 mod gamepad;
+#[cfg(any(test, target_os = "windows"))]
+mod held_poll;
 mod hotkey;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod keys;
