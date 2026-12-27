@@ -1,14 +1,11 @@
-//! Calls in every room while logged in: incoming rings (until answered,
-//! declined, ended or expired), declines of the rings we sent, and how many
-//! devices are in each room's call, for the room list.
+//! Calls in every room while logged in: incoming rings, declines of the rings
+//! we sent, and who is in each room's call, for the room list.
 //!
-//! In encrypted rooms a notification or decline can arrive before its room
-//! key: the sync service brings room events and to-device keys on separate
-//! connections, and the SDK calls event handlers only once, with whatever it
-//! could decrypt then. Recent such events are held for a while and tried
-//! again, off the sync path, when their keys arrive. Likewise a notification
-//! can be handled before the caller's membership reaches our store; it waits
-//! (until it expires) for the membership, and rings then.
+//! In encrypted rooms a notification or decline can arrive before its room key:
+//! the sync service brings room events and to-device keys on separate
+//! connections, and the SDK calls event handlers only once. Recent such events
+//! are held and tried again when their keys arrive. Likewise a notification
+//! handled before the caller's membership reaches our store waits for it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -27,19 +24,17 @@ use tokio::task::JoinHandle;
 
 use super::membership::{CALL_MEMBER_EVENT, Membership};
 use super::ringing::{self, Callee, DECLINE_EVENT, NOTIFICATION_EVENT, SLOT_EVENT, SLOT_ID};
+use crate::api::input::MAX_NAME_CHARS;
 use crate::api::{CallMemberView, CoreEvent, MAX_CALL_MEMBERS, RoomId, UserId};
 use crate::notifications::clean_line;
 use crate::room_list::pick_avatar;
-use crate::rooms::MAX_NAME_CHARS;
 
 /// How often rings are checked for expiry and calls for stale memberships.
 const RECHECK: Duration = Duration::from_secs(2);
 
-/// The type of an event the SDK could not decrypt.
 const ENCRYPTED_EVENT: &str = "m.room.encrypted";
-/// How many undecrypted events are held for their keys (the oldest go
-/// first), and for how long: a notification older than its longest lifetime
-/// cannot ring, and a decline only matters while it does, so older events
+/// How many undecrypted events are held for their keys (the oldest go first),
+/// and for how long. Events older than a notification's longest lifetime
 /// (history in rooms whose keys this device never had) are not held at all.
 const HELD_MAX: usize = 64;
 const HELD_FOR_MS: u64 = ringing::MAX_LIFETIME_MS;
@@ -60,7 +55,6 @@ struct Waiting {
     incoming: ringing::Incoming,
 }
 
-/// An event that could not be decrypted at sync.
 struct Held {
     room_id: OwnedRoomId,
     /// The Megolm session it needs a key for.
@@ -72,29 +66,26 @@ struct Held {
 
 #[derive(Default)]
 struct WatchState {
-    /// Rooms ringing us.
     rings: HashMap<String, Ring>,
-    /// Notifications waiting for their call's membership, by room.
+    /// By room.
     waiting: HashMap<String, Waiting>,
-    /// Notifications already handled, until they expire: a sync that
-    /// starts over (after a restart or an expired position) sends each
-    /// room's latest events again, and a ring answered or declined must not
-    /// come back.
+    /// Notifications already handled, until they expire: a sync that starts
+    /// over sends each room's latest events again, and a ring answered or
+    /// declined must not come back.
     handled: HashMap<String, u64>,
-    /// Each room's call (devices and people), as last reported.
+    /// As last reported.
     calls: HashMap<String, Seen>,
     /// Our own notifications, by room, to tell their declines.
     sent: HashMap<String, String>,
-    /// Events waiting for their room keys, oldest first.
+    /// Oldest first.
     held: Vec<Held>,
-    /// Whether a ring should sound: a loud ring not silenced. Updated by
-    /// [`WatchState::sync_loud`] after every change to `rings`.
+    /// Whether a ring should sound. Updated by [`WatchState::sync_loud`] after
+    /// every change to `rings`.
     loud: watch::Sender<bool>,
 }
 
 impl WatchState {
-    /// Publishes whether a ring should sound now; only a change wakes the
-    /// ringtone.
+    /// Only a change wakes the ringtone.
     fn sync_loud(&self) {
         let loud = self.rings.values().any(|r| r.loud && !r.silenced);
         self.loud.send_if_modified(|now| {
@@ -104,7 +95,6 @@ impl WatchState {
         });
     }
 
-    /// Silences the rings sounding now (`SilenceRinging`).
     fn silence(&mut self) {
         for ring in self.rings.values_mut() {
             ring.silenced = true;
@@ -112,7 +102,6 @@ impl WatchState {
         self.sync_loud();
     }
 
-    /// Removes the ring of `room_id`, if any.
     fn remove_ring(&mut self, room_id: &str) -> Option<Ring> {
         let ring = self.rings.remove(room_id);
         self.sync_loud();
@@ -185,26 +174,23 @@ impl CallWatch {
         }
     }
 
-    /// Stops ringing in `room_id` (answered or declined here); returns the
-    /// notification that rang.
+    /// Stops ringing in `room_id`; returns the notification that rang.
     pub(crate) fn take_ring(&self, room_id: &RoomId) -> Option<String> {
         let mut st = self.state.lock().expect("call watch lock");
         st.remove_ring(room_id.as_str()).map(|r| r.event_id)
     }
 
-    /// Whether a ring should sound now, for the ringtone; `false` once the
-    /// watch stops.
+    /// Whether a ring should sound now; `false` once the watch stops.
     pub(crate) fn loud(&self) -> watch::Receiver<bool> {
         self.state.lock().expect("call watch lock").loud.subscribe()
     }
 
-    /// Stops the ringtone of the rings sounding now; they still ring.
+    /// They still ring, without the ringtone.
     pub(crate) fn silence(&self) {
         self.state.lock().expect("call watch lock").silence();
     }
 
-    /// Remembers the notification we sent for our call in `room_id`
-    /// (`None` when the call ends).
+    /// `None` when our call in `room_id` ends.
     pub(crate) fn set_sent(&self, room_id: &RoomId, event_id: Option<String>) {
         let mut st = self.state.lock().expect("call watch lock");
         match event_id {
@@ -214,7 +200,6 @@ impl CallWatch {
     }
 
     pub(crate) async fn stop(self) {
-        // The ringtone ends with the session.
         self.state
             .lock()
             .expect("call watch lock")
@@ -230,15 +215,13 @@ impl CallWatch {
     }
 }
 
-/// What was last reported for a room's call.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Seen {
     count: u32,
     users: Vec<String>,
 }
 
-/// The distinct users of `active` (oldest first), at most
-/// [`MAX_CALL_MEMBERS`].
+/// In the order of `active`, at most [`MAX_CALL_MEMBERS`].
 fn distinct_users(active: &[Membership]) -> Vec<String> {
     let mut users: Vec<String> = Vec::new();
     for m in active {
@@ -252,8 +235,8 @@ fn distinct_users(active: &[Membership]) -> Vec<String> {
     users
 }
 
-/// A member as the room list shows them: the name on one clean line (none if
-/// nothing is left of it), the avatar only if it is a valid MXC URI.
+/// The name on one clean line (none if nothing is left of it), the avatar only
+/// if it is a valid MXC URI.
 fn member_view(user: &str, name: Option<&str>, avatar: Option<&str>) -> CallMemberView {
     CallMemberView {
         user_id: UserId::from(user),
@@ -264,7 +247,6 @@ fn member_view(user: &str, name: Option<&str>, avatar: Option<&str>) -> CallMemb
     }
 }
 
-/// Whether a room's call changed since `seen`: its device count or its people.
 fn changed(seen: Option<&Seen>, now: &Seen) -> bool {
     match seen {
         Some(seen) => seen != now,
@@ -272,7 +254,6 @@ fn changed(seen: Option<&Seen>, now: &Seen) -> bool {
     }
 }
 
-/// The members of `users` from the room's member store.
 async fn member_views(room: &Room, users: &[String]) -> Vec<CallMemberView> {
     let mut out = Vec::with_capacity(users.len());
     for user in users {
@@ -347,9 +328,8 @@ fn hold(
     true
 }
 
-/// Tries again the events held in `room` (those of `sessions` only, if
-/// given), and handles those that decrypt. Each is handled once, by
-/// whichever try takes it out of the list.
+/// Tries the events held in `room` again (those of `sessions` only, if given).
+/// Each is handled once, by whichever try takes it out of the list.
 async fn retry_held(
     room: &Room,
     sessions: Option<&[&str]>,
@@ -374,7 +354,6 @@ async fn retry_held(
             continue;
         };
         if event.get("type").and_then(Value::as_str) == Some(ENCRYPTED_EVENT) {
-            // Still no key.
             continue;
         }
         let taken = {
@@ -390,8 +369,8 @@ async fn retry_held(
     }
 }
 
-/// Tries the held events again: once just after they are held, then
-/// whenever keys arrive for their sessions.
+/// Tries the held events again: once just after they are held, then whenever
+/// keys arrive for their sessions.
 async fn retry_held_events(
     client: Client,
     own: String,
@@ -508,8 +487,8 @@ async fn on_notification(
         return;
     }
     if active.is_empty() {
-        // Sent after the caller's membership, but handled before it reached
-        // our store: `on_members` rings when it does.
+        // Sent after the caller's membership, but handled before it reached our
+        // store: `on_members` rings when it does.
         tracing::debug!(room = %room_id, user = own, "call notification waits for the call's membership");
         let mut st = state.lock().expect("call watch lock");
         st.waiting.insert(room_id.to_owned(), waiting);
@@ -518,7 +497,6 @@ async fn on_notification(
     ring(room_id, waiting, own, state, events).await;
 }
 
-/// Rings for `waiting` in `room_id`.
 async fn ring(
     room_id: &str,
     waiting: Waiting,
@@ -591,8 +569,8 @@ async fn on_decline(
     }
 }
 
-/// Re-counts a room's call, stops its ring if the call ended or we joined
-/// it on any device, and rings for a notification that waited for the call.
+/// Re-counts a room's call, stops its ring if the call ended or we joined it on
+/// any device, and rings for a notification that waited for the call.
 async fn on_members(room: &Room, own: &str, state: &State, events: &mpsc::Sender<CoreEvent>) {
     let active = super::active_memberships(room).await;
     let count = u32::try_from(active.len()).unwrap_or(u32::MAX);
@@ -612,8 +590,8 @@ async fn on_members(room: &Room, own: &str, state: &State, events: &mpsc::Sender
             st.calls.insert(room_id.to_owned(), now.clone());
         }
         let ring_stopped = stop_ring && st.remove_ring(room_id).is_some();
-        // A waiting notification rings once its sender is in the call (not
-        // for someone else's call), unless we joined meanwhile.
+        // A waiting notification rings once its sender is in the call (not for
+        // someone else's call), unless we joined meanwhile.
         let caller_in = |w: &Waiting| active.iter().any(|m| m.user_id == w.caller);
         let settled = joined || st.waiting.get(room_id).is_some_and(caller_in);
         let now_ringing = settled
@@ -645,8 +623,8 @@ async fn on_members(room: &Room, own: &str, state: &State, events: &mpsc::Sender
     }
 }
 
-/// Ends expired rings, and re-counts the calls we know of, whose
-/// memberships can expire without any new event.
+/// Ends expired rings, and re-counts the calls we know of, whose memberships
+/// can expire without any new event.
 async fn recheck(client: Client, own: String, state: State, events: mpsc::Sender<CoreEvent>) {
     let mut ticker = tokio::time::interval(RECHECK);
     loop {

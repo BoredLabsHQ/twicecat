@@ -1,15 +1,11 @@
-//! The microphone processing chain, run once per 10 ms frame on the
-//! processing thread:
+//! The microphone chain, run once per 10 ms frame on the processing thread:
 //!
 //! high-pass → AEC3 → noise suppression (WebRTC NS, RNNoise, or a plugged
-//! [`Enhancer`] such as DeepFilterNet3) → AGC2 → input gain → transmit gate
-//! → limiter → level meter.
+//! [`Enhancer`]) → AGC2 → input gain → limiter → level meter → transmit gate.
 //!
-//! Echo cancellation, high-pass and WebRTC NS run in one sonora instance
-//! ("front"); AGC2 runs in a second one ("back") so that RNNoise, between
-//! the two, sees the signal before gain is added (denoise first, then level).
-//! The front instance also receives every frame that is played (the render
-//! reference AEC3 subtracts).
+//! High-pass, AEC3 and WebRTC NS run in one sonora instance ("front"), AGC2 in
+//! a second ("back"), so that RNNoise, between the two, sees the signal before
+//! gain is added.
 
 use nnnoiseless::DenoiseState;
 use sonora::config::{
@@ -22,7 +18,6 @@ use crate::enhancer::Enhancer;
 use crate::frame::{FRAME_LEN, Frame, SAMPLE_RATE};
 use crate::gate::{Gate, GateMode};
 
-/// Strength of the WebRTC noise suppressor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NsLevel {
     /// About 6 dB.
@@ -35,35 +30,26 @@ pub enum NsLevel {
     VeryHigh,
 }
 
-/// Which noise suppressor runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoiseMode {
-    /// None.
     Off,
-    /// WebRTC's spectral suppressor.
     WebRtc(NsLevel),
-    /// RNNoise.
     RnNoise,
     /// The plugged [`Enhancer`]; RNNoise until one is plugged in.
     Enhancer,
 }
 
-/// Settings of the chain; every field can change while it runs.
+/// Every field can change while the chain runs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChainSettings {
-    /// AEC3.
     pub echo_cancellation: bool,
-    /// High-pass filter.
     pub high_pass: bool,
-    /// AGC2 (adaptive digital gain with its limiter).
     pub auto_gain: bool,
     /// The most AGC2 may boost, dB (more than 0).
     pub auto_gain_max_db: f32,
-    /// Noise suppressor.
     pub noise: NoiseMode,
-    /// Transmit gate.
     pub gate: GateMode,
-    /// Gain after processing, dB.
+    /// Applied after processing.
     pub input_gain_db: f32,
 }
 
@@ -84,29 +70,24 @@ impl Default for ChainSettings {
     }
 }
 
-/// What one processed frame did.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CaptureResult {
-    /// The gate is open: the frame should be sent.
     pub transmit: bool,
-    /// RMS level of the processed frame before the gate, dBFS.
+    /// Levels of the processed frame before the gate, dBFS.
     pub rms_db: f32,
-    /// Peak level of the processed frame before the gate, dBFS.
     pub peak_db: f32,
 }
 
-/// Echo-cancellation diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChainStats {
-    /// Echo return loss enhancement, dB.
+    /// Echo return loss enhancement.
     pub erle_db: Option<f32>,
-    /// Residual echo likelihood, 0..=1.
+    /// 0..=1.
     pub residual_echo_likelihood: Option<f32>,
-    /// Estimated echo delay, ms.
     pub delay_ms: Option<u32>,
 }
 
-/// Lowest level reported, dBFS (digital silence).
+/// Digital silence.
 pub const LEVEL_FLOOR_DB: f32 = -100.0;
 
 fn db(linear: f32) -> f32 {
@@ -147,8 +128,7 @@ fn front_config(s: &ChainSettings) -> Config {
     }
 }
 
-/// The settings `front_config` depends on (sonora's `Config` has no
-/// `PartialEq`).
+/// What `front_config` depends on (sonora's `Config` has no `PartialEq`).
 fn front_key(s: &ChainSettings) -> (bool, bool, Option<NsLevel>) {
     let ns = match s.noise {
         NoiseMode::WebRtc(level) => Some(level),
@@ -210,7 +190,8 @@ impl Limiter {
         } else {
             (self.gain + Self::RELEASE).min(needed)
         };
-        // Interpolate across the frame; a smaller `end` applies at once.
+        // A lower gain applies at once; recovery is interpolated across the
+        // frame.
         let attack = end < start;
         for (i, s) in frame.iter_mut().enumerate() {
             let g = if attack {
@@ -224,7 +205,7 @@ impl Limiter {
     }
 }
 
-/// The microphone chain. Not `Clone`; one per call or mic test.
+/// One per call or mic test.
 pub struct CaptureChain {
     settings: ChainSettings,
     front: AudioProcessing,
@@ -240,7 +221,6 @@ pub struct CaptureChain {
 }
 
 impl CaptureChain {
-    /// A chain with these settings.
     pub fn new(settings: ChainSettings) -> Self {
         Self {
             front: apm(front_config(&settings)),
@@ -257,7 +237,7 @@ impl CaptureChain {
         }
     }
 
-    /// Changes settings in place; processing state is kept where possible.
+    /// Processing state is kept where possible.
     pub fn configure(&mut self, settings: ChainSettings) {
         if front_key(&settings) != front_key(&self.settings) {
             self.front.apply_config(front_config(&settings));
@@ -270,36 +250,34 @@ impl CaptureChain {
         self.gate.set_mode(settings.gate);
     }
 
-    /// Plugs an enhancer in (or out). It runs while the noise mode is
-    /// [`NoiseMode::Enhancer`].
-    /// The one it replaces waits in [`take_retired`](Self::take_retired).
+    /// It runs while the noise mode is [`NoiseMode::Enhancer`]. The one it
+    /// replaces waits in [`take_retired`](Self::take_retired).
     pub fn set_enhancer(&mut self, enhancer: Option<Box<dyn Enhancer>>) {
         let old = std::mem::replace(&mut self.enhancer, enhancer);
         self.retire(old);
         self.update_rnnoise();
     }
 
-    /// Sets the plugged enhancer's attenuation limit, dB.
     pub fn set_enhancer_attenuation(&mut self, db: f32) {
         if let Some(enhancer) = self.enhancer.as_mut() {
             enhancer.set_attenuation_limit(db);
         }
     }
 
-    /// The enhancer last replaced or failed, to be dropped elsewhere.
+    /// The enhancer last replaced or failed, to be dropped off the processing
+    /// thread.
     pub fn take_retired(&mut self) -> Option<Box<dyn Enhancer>> {
         self.retired.take()
     }
 
     fn retire(&mut self, enhancer: Option<Box<dyn Enhancer>>) {
         if enhancer.is_some() {
-            // An older one not yet collected is dropped here (only when two
-            // are replaced within one frame).
+            // Drops one not yet collected: only when two are replaced within
+            // one frame.
             self.retired = enhancer;
         }
     }
 
-    /// Whether an enhancer is plugged in.
     pub fn has_enhancer(&self) -> bool {
         self.enhancer.is_some()
     }
@@ -318,30 +296,27 @@ impl CaptureChain {
         }
     }
 
-    /// The current settings.
     pub fn settings(&self) -> &ChainSettings {
         &self.settings
     }
 
-    /// Push-to-talk key state (any source).
     pub fn set_push_to_talk(&mut self, pressed: bool) {
         self.gate.set_push_to_talk(pressed);
     }
 
-    /// Feeds the frame that is being played (echo reference). Call once per
-    /// frame, before [`capture`](Self::capture).
+    /// Feeds the echo reference: the frame being played. Call once per frame,
+    /// before [`capture`](Self::capture).
     pub fn render(&mut self, played: &Frame) {
         if !self.settings.echo_cancellation {
             return;
         }
-        // The render output is unused; sonora needs somewhere to write it.
+        // sonora needs somewhere to write the unused render output.
         let _ = self
             .front
             .process_render_f32(&[&played[..]], &mut [&mut self.scratch[..]]);
     }
 
-    /// Processes the microphone frame in place: silence when the gate is
-    /// closed.
+    /// Processes the frame in place; silence when the gate is closed.
     pub fn capture(&mut self, frame: &mut Frame) -> CaptureResult {
         let src = *frame;
         let _ = self
@@ -393,7 +368,6 @@ impl CaptureChain {
         }
     }
 
-    /// Echo-cancellation statistics.
     pub fn stats(&self) -> ChainStats {
         let s = self.front.statistics();
         ChainStats {

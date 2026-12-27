@@ -1,12 +1,4 @@
-//! The engine's video commands (Phase 9). The test pattern stands for the
-//! camera and the screen with [`VideoBackend::TestPattern`]; with
-//! [`VideoBackend::System`] the screen is captured (Task 8: the ScreenCast
-//! portal on Wayland, our own picker and MIT-SHM on X11, with the sound of
-//! other applications) and so are cameras (Task 9: PipeWire's camera nodes,
-//! through the Camera portal inside Flatpak, in the mode the settings name
-//! or the best for the quality; a preview without a call; cameras that
-//! come and go are said). Either is encoded by the encoder the settings and
-//! this machine give (Task 6).
+//! The engine's video commands.
 //!
 //! The portal's picker can stay open for as long as the person likes, so it
 //! runs in a task the engine's loop waits on beside its commands
@@ -31,7 +23,6 @@ use crate::call::{Capture, CaptureSink, PreviewSink, PusherSlot, next_serial};
 use crate::call::{CaptureEnded, Captured, Sending, VideoEncodersAvailable, VideoSource};
 use crate::video_settings;
 
-/// The test pattern as a camera: every size and rate the qualities name.
 fn pattern_camera() -> VideoDevice {
     VideoDevice {
         id: VideoDeviceId::from(TEST_PATTERN_ID),
@@ -49,7 +40,6 @@ fn pattern_camera() -> VideoDevice {
     }
 }
 
-/// The test pattern as a screen.
 fn pattern_screen() -> ScreenSource {
     ScreenSource {
         id: TEST_PATTERN_ID.into(),
@@ -61,7 +51,6 @@ fn pattern_screen() -> ScreenSource {
     }
 }
 
-/// What the kind is called in errors.
 fn feature(kind: VideoKind) -> &'static str {
     match kind {
         VideoKind::Camera => "cameras",
@@ -69,8 +58,7 @@ fn feature(kind: VideoKind) -> &'static str {
     }
 }
 
-/// A capture failure as the front end hears it; `None` when the person
-/// cancelled (nothing to say).
+/// `None` when the person cancelled (nothing to say).
 fn capture_error(kind: VideoKind, e: &CaptureError) -> Option<CoreError> {
     let what = match kind {
         VideoKind::Camera => "the camera",
@@ -92,9 +80,7 @@ fn capture_error(kind: VideoKind, e: &CaptureError) -> Option<CoreError> {
     }
 }
 
-/// What the front end hears when a capture stopped by itself: a camera
-/// unplugged or taken away, any capture that failed (a share the person
-/// stopped from the compositor is no news).
+/// `None` for a share the person stopped from the compositor.
 fn ended_error(kind: VideoKind, end: CaptureEnd) -> Option<CoreError> {
     let why = match (kind, end) {
         (VideoKind::Screen, CaptureEnd::Stopped) => return None,
@@ -105,8 +91,7 @@ fn ended_error(kind: VideoKind, end: CaptureEnd) -> Option<CoreError> {
     Some(CoreError::Call(why.into()))
 }
 
-/// A camera for the front end: its modes as sizes and rates (each once,
-/// largest first; the pixel format is a setting of its own).
+/// Each size and rate once; the pixel format is a setting of its own.
 #[cfg(target_os = "linux")]
 fn video_device(camera: &CameraInfo) -> VideoDevice {
     let mut modes: Vec<VideoMode> = Vec::new();
@@ -128,8 +113,8 @@ fn video_device(camera: &CameraInfo) -> VideoDevice {
     }
 }
 
-/// The camera to open: the one asked for, else the one the settings name
-/// when it is here, else the system's default.
+/// The camera asked for, else the one the settings name when it is here, else
+/// the system's default.
 #[cfg(target_os = "linux")]
 fn pick_camera<'a>(
     cameras: &'a [CameraInfo],
@@ -149,8 +134,6 @@ fn pick_camera<'a>(
         .ok_or_else(|| CoreError::Call("no camera was found".into()))
 }
 
-/// The mode to open `camera` in to send `(width, height, fps)`, with the
-/// capture the settings ask.
 #[cfg(target_os = "linux")]
 fn camera_mode(
     camera: &CameraInfo,
@@ -170,18 +153,16 @@ fn camera_mode(
         .ok_or_else(|| CoreError::Call("that camera sends nothing we can read".into()))
 }
 
-/// The camera preview: its camera, and the serial its end comes with.
 #[cfg(target_os = "linux")]
 struct Preview {
     camera: camera::Camera,
     serial: crate::call::CaptureSerial,
 }
 
-/// How big a thumbnail in our own picker is at most.
 #[cfg(target_os = "linux")]
 const THUMBNAIL_MAX: (u32, u32) = (320, 180);
 
-/// An X11 source for the front end; its thumbnail as RGBA.
+/// Converts the thumbnail from BGRA to RGBA.
 #[cfg(target_os = "linux")]
 fn x11_source(source: x11::X11Source) -> ScreenSource {
     let thumbnail = source.thumbnail.as_ref().map(|t| {
@@ -221,8 +202,6 @@ struct PendingShare {
     changes: Vec<VideoAdjustment>,
 }
 
-/// The engine's captures: ends reported by capturers, a portal share
-/// waiting for the picker, the camera preview, and cameras coming and going.
 pub(super) struct Captures {
     #[cfg_attr(
         not(target_os = "linux"),
@@ -237,7 +216,6 @@ pub(super) struct Captures {
     )]
     cameras_tx: mpsc::UnboundedSender<()>,
     cameras_changed: mpsc::UnboundedReceiver<()>,
-    /// Started by the first camera listing.
     #[cfg(target_os = "linux")]
     watcher: Option<CameraWatcher>,
     #[cfg(target_os = "linux")]
@@ -262,18 +240,14 @@ impl Default for Captures {
     }
 }
 
-/// Something a capture has to say.
 pub(super) enum CaptureEvent {
-    /// A capture stopped by itself.
     Ended(CaptureEnded),
-    /// A camera came or went.
     CamerasChanged,
     /// The portal's picker was answered (or its task failed).
     Opened(Result<Result<(Captured, Option<String>), CaptureError>, tokio::task::JoinError>),
 }
 
-/// The next capture event; never resolves while there is nothing to wait
-/// for. Safe to drop and call again.
+/// Never resolves while there is nothing to wait for. Cancellation safe.
 pub(super) async fn next_capture_event(captures: &mut Captures) -> CaptureEvent {
     let pending = async {
         match captures.pending.as_mut() {
@@ -285,8 +259,8 @@ pub(super) async fn next_capture_event(captures: &mut Captures) -> CaptureEvent 
         Some(ended) = captures.ended.recv() => CaptureEvent::Ended(ended),
         opened = pending => CaptureEvent::Opened(opened),
         Some(()) = captures.cameras_changed.recv() => {
-            // A device often adds or removes several nodes at once: one
-            // listing for all.
+            // A device often adds or removes several nodes at once: one listing
+            // for all.
             while captures.cameras_changed.try_recv().is_ok() {}
             CaptureEvent::CamerasChanged
         }
@@ -294,7 +268,6 @@ pub(super) async fn next_capture_event(captures: &mut Captures) -> CaptureEvent 
 }
 
 impl Engine {
-    /// Handles one of the video commands.
     pub(super) async fn video_command(&mut self, command: Command) {
         let pattern = self.config.video == VideoBackend::TestPattern;
         match command {
@@ -334,7 +307,6 @@ impl Engine {
                 audio,
             } if pattern => {
                 if audio {
-                    // The pattern has no sound.
                     self.not_supported("screen-share sound").await;
                     return;
                 }
@@ -352,8 +324,8 @@ impl Engine {
             Command::StopCamera => self.stop_video(VideoKind::Camera).await,
             Command::StopScreenShare => {
                 if let Some(pending) = self.captures.pending.take() {
-                    // The picker is still up: closing the request is the
-                    // answer (the portal session goes with the task).
+                    // The picker is still up: closing the request is the answer
+                    // (the portal session goes with the task).
                     pending.task.abort();
                 }
                 self.stop_video(VideoKind::Screen).await;
@@ -392,8 +364,6 @@ impl Engine {
             .await;
     }
 
-    /// What can be shared: the system's picker on Wayland, our own list
-    /// (with pictures) on X11.
     async fn list_screen_sources(&mut self) {
         #[cfg(target_os = "linux")]
         match ScreenBackend::detect() {
@@ -428,8 +398,6 @@ impl Engine {
         self.not_supported(feature(VideoKind::Screen)).await;
     }
 
-    /// Sends the test pattern as our camera or screen share in the current
-    /// call.
     async fn start_pattern(&mut self, kind: VideoKind, id: Option<&str>, quality: VideoQuality) {
         if self.config.video != VideoBackend::TestPattern {
             self.not_supported(feature(kind)).await;
@@ -453,9 +421,9 @@ impl Engine {
             .await;
     }
 
-    /// How `kind` at `quality` is sent: the encoder the settings and this
-    /// machine give (or `backend`), and what the settings ask, with what the
-    /// encoder could not do.
+    /// How `kind` at `quality` is sent, and which settings the encoder could
+    /// not follow. The encoder is `backend`, else the one the settings and this
+    /// machine give.
     async fn plan_video(
         &mut self,
         kind: VideoKind,
@@ -479,9 +447,6 @@ impl Engine {
         )
     }
 
-    /// Shares the screen: the portal's picker (Wayland) or the source picked
-    /// in our own list (X11), with the sound of other applications when
-    /// `audio`.
     async fn start_screen_share(&mut self, id: Option<String>, quality: VideoQuality, audio: bool) {
         if self.call.is_none() {
             self.emit(CoreEvent::Error(CoreError::NotInCall)).await;
@@ -503,12 +468,11 @@ impl Engine {
         self.not_supported(feature(VideoKind::Screen)).await;
     }
 
-    /// Asks the portal for a screen or window; the share is published when
-    /// the person has picked ([`Engine::on_capture_event`]).
+    /// The share is published when the person has picked
+    /// ([`Engine::on_capture_event`]).
     #[cfg(target_os = "linux")]
     async fn open_portal_share(&mut self, quality: VideoQuality, audio: bool) {
         if self.captures.pending.is_some() {
-            // The picker is up already.
             self.emit(CoreEvent::Error(CoreError::Busy)).await;
             return;
         }
@@ -561,7 +525,7 @@ impl Engine {
         });
     }
 
-    /// Captures the X11 source `id` (from `ListScreenSources`) and shares it.
+    /// `id` comes from `ListScreenSources`.
     #[cfg(target_os = "linux")]
     async fn start_x11_share(&mut self, id: Option<String>, quality: VideoQuality, audio: bool) {
         let Some(id) = id else {
@@ -605,8 +569,7 @@ impl Engine {
             .await;
     }
 
-    /// Publishes a started screen capture as our share (replacing the one
-    /// we send), then its sound when asked.
+    /// Replaces the share we send. The picture goes on when its sound fails.
     async fn publish_share(
         &mut self,
         quality: VideoQuality,
@@ -640,7 +603,6 @@ impl Engine {
                     let local = call.local_video();
                     self.emit(CoreEvent::LocalVideo(local)).await;
                 }
-                // The picture goes on without its sound.
                 Err(e) => self.emit(CoreEvent::Error(e)).await,
             }
         }
@@ -648,8 +610,6 @@ impl Engine {
         self.not_supported("screen-share sound").await;
     }
 
-    /// Reacts to a capture: one that ended by itself stops its share; the
-    /// portal's answer publishes the share (or says why not).
     pub(super) async fn on_capture_event(&mut self, event: CaptureEvent) {
         match event {
             CaptureEvent::Ended((kind, serial, end)) => {
@@ -661,7 +621,6 @@ impl Engine {
                         .as_ref()
                         .is_some_and(|p| p.serial == serial)
                 {
-                    // The preview's camera: its feed ends with it.
                     self.stop_preview().await;
                     if let Some(error) = ended_error(kind, end) {
                         self.emit(CoreEvent::Error(error)).await;
@@ -729,8 +688,6 @@ impl Engine {
         }
     }
 
-    /// The cameras here, with their modes (blocking work off the engine's
-    /// threads).
     #[cfg(target_os = "linux")]
     async fn find_cameras(&mut self) -> Result<Vec<CameraInfo>, CoreError> {
         let remote = camera::remote()
@@ -741,8 +698,8 @@ impl Engine {
             .map_err(|e| capture_error(VideoKind::Camera, &e).unwrap_or(CoreError::Cancelled))
     }
 
-    /// Lists the cameras, and from the first listing on says when one comes
-    /// or goes (`VideoDevices` again).
+    /// From the first listing on, `VideoDevices` is sent again when a camera
+    /// comes or goes.
     async fn list_cameras(&mut self) {
         #[cfg(target_os = "linux")]
         {
@@ -784,9 +741,8 @@ impl Engine {
         self.not_supported(feature(VideoKind::Camera)).await;
     }
 
-    /// Opens the camera `device` (the settings' or the default when `None`)
-    /// in the mode for `quality` (or the settings'), with frames to `sink`
-    /// made from the serial.
+    /// Opens `device` (the settings' or the default when `None`) in the mode
+    /// for `target` (or the settings'). `sink` receives the capture's serial.
     #[cfg(target_os = "linux")]
     async fn open_camera(
         &mut self,
@@ -814,8 +770,8 @@ impl Engine {
         Ok((camera, mode, serial))
     }
 
-    /// Sends a camera as our camera in the current call (replacing the one
-    /// we send, and the preview: a camera streams in one mode at a time).
+    /// Replaces the camera we send, and the preview: a camera streams in one
+    /// mode at a time.
     async fn start_camera(&mut self, device: Option<VideoDeviceId>, quality: VideoQuality) {
         if self.call.is_none() {
             self.emit(CoreEvent::Error(CoreError::NotInCall)).await;
@@ -869,13 +825,11 @@ impl Engine {
         }
     }
 
-    /// Shows a camera without sending it (`CameraPreview`), in the mode
-    /// `quality` would send; replaces a preview already shown.
+    /// Shows a camera without sending it, in the mode `quality` would send.
     async fn start_preview(&mut self, device: Option<VideoDeviceId>, quality: VideoQuality) {
         #[cfg(target_os = "linux")]
         {
             self.stop_preview().await;
-            // The mode the camera would send in at that quality.
             let target = self
                 .plan_video(VideoKind::Camera, quality, None)
                 .await
@@ -907,7 +861,6 @@ impl Engine {
         }
     }
 
-    /// Stops the preview (its feed ends); nothing to do without one.
     async fn stop_preview(&mut self) {
         #[cfg(target_os = "linux")]
         if let Some(preview) = self.captures.preview.take() {
@@ -915,8 +868,8 @@ impl Engine {
         }
     }
 
-    /// The share did not start: says why (nothing when cancelled), and what
-    /// we send now, so the front end stops waiting.
+    /// Says why (nothing when cancelled), and what we send now, so the front
+    /// end stops waiting.
     async fn share_not_started(&mut self, error: Option<CoreError>) {
         if let Some(error) = error {
             self.emit(CoreEvent::Error(error)).await;
@@ -929,8 +882,8 @@ impl Engine {
         self.emit(CoreEvent::LocalVideo(local)).await;
     }
 
-    /// Keeps the portal's restore token while "remember" is on, and forgets
-    /// any otherwise. A failure only means the picker shows next time.
+    /// Keeps the portal's restore token while "remember" is on, and forgets any
+    /// otherwise. A failure only means the picker shows next time.
     async fn keep_restore_token(&mut self, token: Option<String>) {
         let remember = self.video_settings().await.remember_screen_choice;
         let paths = self.config.data.clone();
@@ -942,9 +895,8 @@ impl Engine {
         .await;
     }
 
-    /// Publishes our `kind` from `source` as `sending` says, and says what
-    /// is sent now (and which encoder, when that changed). `true` when it
-    /// is sent.
+    /// Publishes our `kind` from `source` and says what is sent now. Returns
+    /// whether it is sent.
     async fn publish_video(
         &mut self,
         kind: VideoKind,
@@ -967,7 +919,6 @@ impl Engine {
         match result {
             Ok(_) => {
                 self.emit(CoreEvent::LocalVideo(local)).await;
-                // What is sent is not what the settings say: say so.
                 if !changes.is_empty() {
                     self.emit(CoreEvent::VideoSending { kind, changes }).await;
                 }
@@ -979,8 +930,8 @@ impl Engine {
     }
 
     /// Our hardware encoder for `kind` stopped or was replaced: the track is
-    /// sent again on the software path, once (plan Task 6), from the same
-    /// source (a capture keeps running).
+    /// sent again on the software path, once, from the same source (a capture
+    /// keeps running).
     pub(super) async fn video_encoder_lost(&mut self, kind: VideoKind) {
         let Some((quality, backend)) = self.call.as_ref().and_then(|c| c.video_sending(kind))
         else {
@@ -1013,7 +964,7 @@ impl Engine {
         self.report_encoder_change(before).await;
     }
 
-    /// The encoder our video uses now: the camera's, else the screen's.
+    /// The camera's encoder, else the screen's.
     fn video_in_use(&self) -> Option<EncoderBackend> {
         let call = self.call.as_ref()?;
         call.video_sending(VideoKind::Camera)
@@ -1021,7 +972,6 @@ impl Engine {
             .map(|(_, backend)| backend)
     }
 
-    /// Tells the front end when the encoder in use is no longer `before`.
     async fn report_encoder_change(&mut self, before: Option<EncoderBackend>) {
         let now = self.video_in_use();
         if now != before {
@@ -1030,8 +980,7 @@ impl Engine {
         }
     }
 
-    /// What LiveKit can encode with here, found once (off the engine's
-    /// thread: the probe opens the GPU drivers).
+    /// Detected once, off the engine's thread: the probe opens the GPU drivers.
     async fn video_encoders(&mut self) -> &VideoEncodersAvailable {
         if self.video_encoders.is_none() {
             let found = blocking(VideoEncodersAvailable::detect)
@@ -1042,8 +991,8 @@ impl Engine {
         self.video_encoders.as_ref().expect("found above")
     }
 
-    /// The video settings, loaded from disk on first use. A file that cannot
-    /// be used is reported once and replaced by the defaults in memory.
+    /// Loaded from disk on first use. A file that cannot be used is reported
+    /// once and replaced by the defaults in memory.
     async fn video_settings(&mut self) -> &VideoSettings {
         if self.video_settings.is_none() {
             let paths = self.config.data.clone();
@@ -1067,18 +1016,16 @@ impl Engine {
     }
 
     /// Adopts and saves new settings, and echoes them back. A failed save is
-    /// reported; the settings still apply for this run. Tracks being sent
-    /// keep their encoder until they are started again. Turning "remember
-    /// my screen choice" off forgets the remembered choice.
+    /// reported; the settings still apply for this run. Tracks being sent keep
+    /// their encoder until they are started again.
     async fn store_video_settings(&mut self, settings: VideoSettings) {
-        // Out-of-bounds values are brought inside them, and said.
         let (settings, changes) = settings.validated();
         let paths = self.config.data.clone();
         let to_save = settings.clone();
         let saved = blocking(move || {
             if !to_save.remember_screen_choice {
-                // Nothing to report: a token that stays only shows no picker
-                // while "remember" is off, which it is never read for.
+                // A token that stays is harmless: it is never read while
+                // "remember" is off.
                 let _ = paths.remove_screen_restore_token();
             }
             video_settings::save(&paths, &to_save)
@@ -1105,13 +1052,11 @@ impl Engine {
         self.emit(CoreEvent::LocalVideo(local)).await;
     }
 
-    /// After a call with video ended: no tracks, nothing sent, no picker
-    /// waiting.
+    /// After a call with video ended. A preview needs no call: it stays.
     pub(super) async fn video_ended(&mut self, room_id: RoomId, had: (bool, LocalVideo)) {
         if let Some(pending) = self.captures.pending.take() {
             pending.task.abort();
         }
-        // A preview needs no call: it stays.
         let (tracks, local) = had;
         if tracks {
             self.emit(CoreEvent::VideoTracks {

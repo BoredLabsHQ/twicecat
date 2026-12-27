@@ -1,12 +1,8 @@
-//! Rooms in the app (plan Q13, Q14, Task 12): the create, direct message and
-//! join dialogs, the room settings and member panels, the user card, the
-//! join bar and the labels of pills.
+//! Rooms in the app: the create, direct message and join dialogs, the settings
+//! and member panels, the user card, the join bar and the labels of pills.
 //!
-//! The first half is pure and table-tested: form validation, the leave
-//! warning, the pill label rule and the avatar downscale. The second half is
-//! the state and the `App` handlers; they send commands and return tasks,
-//! never block. Names, topics, aliases, member names and the IDs a user types
-//! belong to people: nothing here logs them and every `Debug` shows counts.
+//! Names, topics, aliases, member names and typed IDs belong to people: nothing
+//! here logs them and every `Debug` shows counts.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -15,6 +11,9 @@ use std::sync::LazyLock;
 use iced::Task;
 use iced::widget::operation;
 use twicecat_core::api::AvatarId;
+use twicecat_core::api::input::{
+    MAX_INVITEES, MAX_NAME_CHARS, MAX_TOPIC_CHARS, has_unsafe_char, is_valid_alias_local_part,
+};
 use twicecat_core::api::{
     Command, CoreError, CreateRoomRequest, MediaBytes, MembershipView, MentionTarget, MessageText,
     PowerLevelView, Role, RoomDetailsView, RoomEncryption, RoomId, RoomMemberView, RoomSummary,
@@ -30,46 +29,25 @@ use crate::state::{App, Message};
 use crate::text_safety::{name_or_placeholder, one_line_capped};
 use crate::verification::elide_middle;
 
-/// Characters of an ID kept for a tooltip or the card.
 pub const MAX_ID_CHARS: usize = 256;
 
-/// Longest room name and display name, in characters (the core's limit).
-pub const MAX_NAME_CHARS: usize = 255;
-/// Longest topic, in characters (the core's limit).
-pub const MAX_TOPIC_CHARS: usize = 1000;
-/// Longest alias local part, in characters (the core's limit).
-pub const MAX_ALIAS_CHARS: usize = 64;
-/// Most users a new room invites (the core's limit).
-pub const MAX_INVITEES: usize = 100;
-/// Characters of a pill label before it is cut.
 pub const MAX_PILL_CHARS: usize = 48;
 
-/// Why a form is not sent. The words are fixed; they never repeat the input.
+/// The words are fixed; they never repeat the input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormError {
-    /// The name is empty.
     NameEmpty,
-    /// The name is over 255 characters.
     NameTooLong,
-    /// The name has control or direction characters.
     NameUnsafe,
-    /// The topic is over 1,000 characters.
     TopicTooLong,
-    /// The topic has control or direction characters.
     TopicUnsafe,
-    /// A public room needs an address.
     AliasEmpty,
-    /// The address has characters other than a-z, 0-9 and `._=-`, or is too
-    /// long.
     AliasInvalid,
-    /// More than 100 people to invite.
     TooManyInvitees,
-    /// One of the people to invite is not a user ID.
     BadInvitee,
 }
 
 impl FormError {
-    /// The line under the form.
     pub fn text(self) -> &'static str {
         match self {
             Self::NameEmpty => "Give the room a name.",
@@ -87,20 +65,17 @@ impl FormError {
     }
 }
 
-/// The create-room form. `Debug` shows lengths only.
+/// `Debug` shows lengths only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CreateRoomForm {
-    /// Name.
     pub name: String,
-    /// Topic.
     pub topic: String,
-    /// End-to-end encrypted; on by default and not reversible later.
+    /// On by default, and not reversible later.
     pub encrypted: bool,
-    /// Public (with an address) rather than invite-only.
     pub public: bool,
-    /// The address, without `#` and without the server.
+    /// Without `#` and without the server.
     pub alias: String,
-    /// People to invite: user IDs separated by spaces, commas or lines.
+    /// User IDs separated by spaces, commas or lines.
     pub invitees: String,
 }
 
@@ -131,11 +106,7 @@ impl fmt::Debug for CreateRoomForm {
 }
 
 impl CreateRoomForm {
-    /// Checks the form as the core will and builds the request.
-    ///
-    /// The name is trimmed (1 to 255 characters), the topic may have lines
-    /// (at most 1,000 characters), a public room needs an address of
-    /// a-z, 0-9 and `._=-`, and the invitees are user IDs, each once.
+    /// Checks the form as the core will.
     pub fn validate(&self) -> Result<CreateRoomRequest, FormError> {
         let name = check_name(&self.name)?;
         let topic = check_topic(&self.topic)?;
@@ -144,7 +115,7 @@ impl CreateRoomForm {
             if alias.is_empty() {
                 return Err(FormError::AliasEmpty);
             }
-            if !valid_alias_local_part(alias) {
+            if !is_valid_alias_local_part(alias) {
                 return Err(FormError::AliasInvalid);
             }
             RoomVisibility::Public {
@@ -163,8 +134,6 @@ impl CreateRoomForm {
     }
 }
 
-/// A room name: trimmed, 1 to 255 characters, no control or direction
-/// characters.
 pub fn check_name(name: &str) -> Result<String, FormError> {
     let name = name.trim();
     let count = name.chars().count();
@@ -180,8 +149,7 @@ pub fn check_name(name: &str) -> Result<String, FormError> {
     Ok(name.to_owned())
 }
 
-/// A topic: trimmed, at most 1,000 characters, lines allowed; blank is
-/// `None` (which clears the topic).
+/// Blank is `None`, which clears the topic.
 pub fn check_topic(topic: &str) -> Result<Option<String>, FormError> {
     let topic = topic.trim();
     if topic.chars().count() > MAX_TOPIC_CHARS {
@@ -193,9 +161,7 @@ pub fn check_topic(topic: &str) -> Result<Option<String>, FormError> {
     Ok((!topic.is_empty()).then(|| topic.to_owned()))
 }
 
-/// Splits `text` into user IDs (separated by whitespace, commas or
-/// semicolons), each once, in order. `Err` for a bad ID or for more than
-/// [`MAX_INVITEES`].
+/// Separated by whitespace, commas or semicolons; each once, in order.
 pub fn parse_invitees(text: &str) -> Result<Vec<UserId>, FormError> {
     let mut out: Vec<UserId> = Vec::new();
     for word in text.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
@@ -213,32 +179,9 @@ pub fn parse_invitees(text: &str) -> Result<Vec<UserId>, FormError> {
     Ok(out)
 }
 
-fn is_bidi_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
-}
-
-/// Control or direction characters, as the core refuses them.
-pub(crate) fn has_unsafe_char(text: &str, allow_newline: bool) -> bool {
-    text.chars()
-        .any(|c| (c.is_control() && !(allow_newline && c == '\n')) || is_bidi_control(c))
-}
-
-fn valid_alias_local_part(alias: &str) -> bool {
-    !alias.is_empty()
-        && alias.len() <= MAX_ALIAS_CHARS
-        && alias
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._=-".contains(&b))
-}
-
-/// Characters of a member's name and ID in the member list.
 pub const MAX_MEMBER_CHARS: usize = 48;
 
-/// The badge next to a member: the role, with the level when it is not one
-/// of the usual ones; an invited person is marked too. `None` for a plain
+/// The level is shown when it is not the role's usual one. `None` for a plain
 /// member.
 pub fn role_badge(member: &RoomMemberView) -> Option<String> {
     let role = match (member.role, member.power) {
@@ -257,8 +200,7 @@ pub fn role_badge(member: &RoomMemberView) -> Option<String> {
     }
 }
 
-/// The two lines of a member row: the sanitised name (the ID when there is
-/// none) and the ID, cut in the middle when long.
+/// The sanitised name (the ID when there is none), then the ID.
 pub fn member_lines(member: &RoomMemberView) -> (String, String) {
     let id = elide_middle(member.user_id.as_str(), MAX_MEMBER_CHARS);
     let name = match member
@@ -266,9 +208,8 @@ pub fn member_lines(member: &RoomMemberView) -> (String, String) {
         .as_deref()
         .filter(|n| !n.trim().is_empty())
     {
-        // A display name can be huge (and is searched on every key): only
-        // the head of it is ever cleaned. Four times the cap leaves room for
-        // the characters the cleaning drops.
+        // A display name can be huge and is searched on every key, so only its
+        // head is cleaned, with room for the characters the cleaning drops.
         Some(name) => {
             let head: String = name.chars().take(MAX_MEMBER_CHARS * 4).collect();
             name_or_placeholder(&head, MAX_MEMBER_CHARS)
@@ -278,24 +219,21 @@ pub fn member_lines(member: &RoomMemberView) -> (String, String) {
     (name, id)
 }
 
-/// The groups of the member panel, in the order they are drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemberSection {
     /// The creator and everyone at level 100 or more.
     Admins,
     /// Level 50 or more.
     Moderators,
-    /// Everyone else who has joined.
     Members,
-    /// Invited and not yet joined, whatever their level.
+    /// Whatever their level.
     Invited,
 }
 
 impl MemberSection {
-    /// Every section, in the order they are drawn.
+    /// In the order drawn.
     pub const ALL: [Self; 4] = [Self::Admins, Self::Moderators, Self::Members, Self::Invited];
 
-    /// The section's title.
     pub const fn title(self) -> &'static str {
         match self {
             Self::Admins => "Admins",
@@ -305,8 +243,7 @@ impl MemberSection {
         }
     }
 
-    /// The section a member is listed in, from the core's `role` and
-    /// `membership` (not from the number).
+    /// From the core's `role`, not from the level.
     pub const fn of(member: &RoomMemberView) -> Self {
         match (member.membership, member.role) {
             (MembershipView::Invited, _) => Self::Invited,
@@ -317,37 +254,29 @@ impl MemberSection {
     }
 }
 
-/// One section of a [`MemberPage`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemberGroup {
-    /// Which section.
     pub section: MemberSection,
-    /// How many members the section holds for the search (more than
-    /// `indices` when the page is cut).
+    /// How many the section holds for the search, which can be more than
+    /// `indices`.
     pub total: usize,
-    /// Indices into the member list of the rows to draw.
+    /// The rows to draw, as indices into the member list.
     pub indices: Vec<usize>,
 }
 
-/// The rows of the member panel: sections in order, each with the members
-/// the search matches, cut to `shown` rows in all.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemberPage {
-    /// The sections that have a match.
     pub groups: Vec<MemberGroup>,
-    /// How many members the search matches in all.
     pub matched: usize,
 }
 
 impl MemberPage {
-    /// Indices of every row drawn, in order.
     pub fn shown_indices(&self) -> impl Iterator<Item = usize> + '_ {
         self.groups.iter().flat_map(|g| g.indices.iter().copied())
     }
 }
 
-/// Whether `member` matches the folded `query`: part of the cleaned name or
-/// of the user ID, ignoring case and accents.
+/// Part of the cleaned name or of the user ID. `query` is already folded.
 fn member_matches(member: &RoomMemberView, query: &str) -> bool {
     let (name, _) = member_lines(member);
     // The whole user ID is searched, not the cut one a row draws.
@@ -355,10 +284,8 @@ fn member_matches(member: &RoomMemberView, query: &str) -> bool {
         || crate::switcher::fold(member.user_id.as_str()).contains(query)
 }
 
-/// Sorts `members` into sections for the panel. A blank `query` matches
-/// everyone; the creator comes before the other admins; otherwise the core's
-/// order stays. At most `shown` rows are listed; only those cost anything to
-/// draw.
+/// Sorts `members` into sections, at most `shown` rows in all. A blank `query`
+/// matches everyone, and the creator comes first among the admins.
 pub fn member_page(members: &[RoomMemberView], query: &str, shown: usize) -> MemberPage {
     let query = crate::switcher::fold(query.trim());
     let mut found: [Vec<usize>; 4] = Default::default();
@@ -370,7 +297,7 @@ pub fn member_page(members: &[RoomMemberView], query: &str, shown: usize) -> Mem
         matched += 1;
         found[MemberSection::of(member) as usize].push(at);
     }
-    // Stable: the creator first, the others as the core listed them.
+    // Stable: the others stay as the core listed them.
     found[MemberSection::Admins as usize]
         .sort_by_key(|&at| !matches!(members[at].role, Role::Creator));
     let mut left = shown;
@@ -394,19 +321,15 @@ pub fn member_page(members: &[RoomMemberView], query: &str, shown: usize) -> Mem
 /// What leaving a room costs; each field is a line of the confirmation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LeaveWarning {
-    /// The room is encrypted.
     pub encrypted: bool,
-    /// The user is the room's only admin and others stay.
+    /// The only admin, while others stay.
     pub last_admin: bool,
-    /// The user is the only member.
     pub only_member: bool,
-    /// The room or its members are not known yet, so the checks above are
-    /// incomplete.
+    /// The room or its members are not known yet, so the checks are incomplete.
     pub unknown: bool,
 }
 
 impl LeaveWarning {
-    /// The lines of the confirmation, none for a plain room.
     pub fn lines(&self) -> Vec<&'static str> {
         let mut lines = Vec::new();
         if self.encrypted {
@@ -434,8 +357,7 @@ impl LeaveWarning {
     }
 }
 
-/// The three-state encryption of `room` in the room list; `Unknown` when it
-/// is not there.
+/// `Unknown` when the room is not in the list.
 pub fn room_encryption(rooms: &[RoomSummary], room: &RoomId) -> RoomEncryption {
     rooms
         .iter()
@@ -443,8 +365,6 @@ pub fn room_encryption(rooms: &[RoomSummary], room: &RoomId) -> RoomEncryption {
         .map_or(RoomEncryption::Unknown, |r| r.encryption)
 }
 
-/// The warning for `own` leaving a room: `details` says whether it is
-/// encrypted, `members` who is in it.
 pub fn leave_warning(
     details: Option<&RoomDetailsView>,
     members: Option<&[RoomMemberView]>,
@@ -480,21 +400,16 @@ pub fn leave_warning(
     }
 }
 
-/// A pill ready to draw.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PillLabel {
-    /// The text on the pill.
     pub text: String,
     /// The full ID, for a tooltip or the user card.
     pub id: String,
 }
 
-/// The label of a pill, built from its target and never from the label the
-/// sender wrote (a sender can name anyone).
-///
-/// - A user the app knows shows the current display name; any other user
-///   shows the full ID, cut in the middle when long.
-/// - A room in the list shows its name; any other room shows the alias or ID.
+/// Built from the target, never from the label the sender wrote: a sender can
+/// name anyone. Known users and rooms show their name, others their ID or
+/// alias.
 pub fn pill_label(
     target: &MentionTarget,
     members: &[RoomMemberView],
@@ -532,10 +447,9 @@ pub fn pill_label(
     }
 }
 
-/// Sorts by role (creator first), then name (case-insensitive, nameless
-/// members last by ID), then ID.
+/// By role (creator first), then name ignoring case, with nameless members last
+/// by ID.
 pub fn sort_members(members: &mut [RoomMemberView]) {
-    // Named members first, then the nameless ones by user ID.
     fn key(m: &RoomMemberView) -> (bool, String) {
         match m.display_name.as_deref().filter(|n| !n.trim().is_empty()) {
             Some(name) => (false, name.to_lowercase()),
@@ -550,38 +464,25 @@ pub fn sort_members(members: &mut [RoomMemberView]) {
     });
 }
 
-// ---- State ---------------------------------------------------------------
-
-/// An open dialog of the room list's buttons.
 #[derive(Debug, Clone)]
 pub enum Dialog {
-    /// **New room**.
     Create(CreateDialog),
-    /// **Direct message**.
     Dm(InputDialog),
-    /// **Join a room**.
     Join(InputDialog),
 }
 
-/// The create-room dialog.
 #[derive(Debug, Clone)]
 pub struct CreateDialog {
-    /// The fields.
     pub form: CreateRoomForm,
-    /// The line under the form.
     pub error: Option<&'static str>,
     /// The command was sent and the core has not answered.
     pub busy: bool,
 }
 
-/// A dialog with one text field.
 #[derive(Clone)]
 pub struct InputDialog {
-    /// What was typed.
     pub input: String,
-    /// The line under the field.
     pub error: Option<&'static str>,
-    /// The command was sent and the core has not answered.
     pub busy: bool,
 }
 
@@ -605,27 +506,20 @@ impl InputDialog {
     }
 }
 
-/// The room settings panel.
 #[derive(Clone)]
 pub struct SettingsPanel {
-    /// The room.
     pub room: RoomId,
-    /// The name field.
     pub name: String,
-    /// The topic field.
     pub topic: String,
-    /// The user changed the name field: a new report from the core does not
-    /// overwrite it.
+    /// The user changed it, so a new report from the core does not overwrite
+    /// it.
     pub name_edited: bool,
-    /// The same for the topic.
     pub topic_edited: bool,
-    /// The warning card before **Enable encryption** is showing.
     pub encrypt_ask: bool,
-    /// The leave confirmation is showing.
     pub leave_ask: bool,
     /// A picture is being read or sent.
     pub avatar_busy: bool,
-    /// The line at the bottom: why the last change failed.
+    /// Why the last change failed.
     pub error: Option<&'static str>,
 }
 
@@ -642,21 +536,15 @@ impl fmt::Debug for SettingsPanel {
     }
 }
 
-/// Members shown at first, and added by each **Show more**.
+/// Members shown at first; **Show more** adds twice as many.
 pub const MEMBERS_PAGE: usize = 100;
-/// Longest search the member panel takes, in characters.
 pub const MAX_MEMBER_SEARCH_CHARS: usize = 64;
 
-/// The member list panel.
 #[derive(Clone)]
 pub struct MembersPanel {
-    /// The room.
     pub room: RoomId,
-    /// The invite field.
     pub invite: String,
-    /// How many rows are drawn.
     pub shown: usize,
-    /// The line under the invite field.
     pub status: Option<&'static str>,
 }
 
@@ -673,28 +561,23 @@ impl fmt::Debug for MembersPanel {
 /// The members of the open room, as the core last listed them.
 #[derive(Clone)]
 pub struct KnownMembers {
-    /// The room.
     pub room: RoomId,
     /// Sorted by role, then name.
     pub members: Vec<RoomMemberView>,
     /// The room has more members than the list holds.
     pub truncated: bool,
-    /// The picture of each member that has one, built once with the list so
-    /// a header row or a request looks a sender up without a scan.
+    /// Built once with the list, so looking a sender up needs no scan.
     avatars: MemberAvatars,
 }
 
-/// Member user ID to picture ID.
 pub type MemberAvatars = HashMap<UserId, AvatarId>;
 
-/// The empty index, for when no members are known.
 pub fn no_member_avatars() -> &'static MemberAvatars {
     static EMPTY: LazyLock<MemberAvatars> = LazyLock::new(HashMap::new);
     &EMPTY
 }
 
 impl KnownMembers {
-    /// The list with its picture index.
     pub fn new(room: RoomId, members: Vec<RoomMemberView>, truncated: bool) -> Self {
         // The first row of a user wins, as in the member list itself.
         let mut avatars = MemberAvatars::new();
@@ -713,7 +596,6 @@ impl KnownMembers {
         }
     }
 
-    /// The picture index of the members.
     pub fn avatars(&self) -> &MemberAvatars {
         &self.avatars
     }
@@ -729,25 +611,20 @@ impl fmt::Debug for KnownMembers {
     }
 }
 
-/// The card of a clicked user pill.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserCard {
-    /// The user the pill points at (not what its label said).
+    /// The user the pill points at, not what its label said.
     pub user: UserId,
-    /// **Message** was pressed.
     pub busy: bool,
-    /// Why the last **Message** failed.
     pub error: Option<&'static str>,
 }
 
-/// The bar that asks to join a room named by a pill.
 #[derive(Clone, PartialEq, Eq)]
 pub struct JoinBar {
     /// `!id:server` or `#alias:server`.
     pub id: String,
     /// Servers to try.
     pub via: Vec<String>,
-    /// **Join** was pressed.
     pub busy: bool,
 }
 
@@ -760,28 +637,18 @@ impl fmt::Debug for JoinBar {
     }
 }
 
-/// Everything the room screens remember.
 #[derive(Default)]
 pub struct RoomsModel {
-    /// The open dialog.
     pub dialog: Option<Dialog>,
-    /// The settings panel of the selected room.
     pub settings: Option<SettingsPanel>,
-    /// The member panel of the selected room.
     pub members_panel: Option<MembersPanel>,
-    /// The latest settings the core reported for the panel's room.
     pub details: Option<RoomDetailsView>,
-    /// The members of the selected room, once listed.
     pub known: Option<KnownMembers>,
-    /// The room whose members were asked for (once per room selection).
+    /// Asked for once per room selection.
     pub members_requested: Option<RoomId>,
-    /// What the member panel's search field holds. View state only: it
-    /// narrows the list on screen and is sent nowhere. Cleared when the panel
-    /// opens.
+    /// View state only: it is sent nowhere.
     pub member_search: String,
-    /// The user card.
     pub card: Option<UserCard>,
-    /// The bar asking to join a room.
     pub join_bar: Option<JoinBar>,
     /// A room just created or joined, to select once the list has it.
     pub select_when_listed: Option<RoomId>,
@@ -789,7 +656,6 @@ pub struct RoomsModel {
     pub invite_busy: HashSet<RoomId>,
 }
 
-// Manual impl: counts and flags only.
 impl fmt::Debug for RoomsModel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RoomsModel")
@@ -808,8 +674,7 @@ impl fmt::Debug for RoomsModel {
 }
 
 impl RoomsModel {
-    /// Forgets what belongs to the room that was open: the panels, the card,
-    /// the bar and the member list. Dialogs stay.
+    /// Dialogs stay.
     pub fn reset_room(&mut self) {
         self.settings = None;
         self.members_panel = None;
@@ -820,8 +685,7 @@ impl RoomsModel {
         self.join_bar = None;
     }
 
-    /// Forgets the Members tab's state (the tab is not shown any more). The
-    /// room's details stay while the Info tab still needs them.
+    /// The room's details stay while the Info tab needs them.
     pub fn close_members(&mut self) {
         self.members_panel = None;
         if self.settings.is_none() {
@@ -829,8 +693,7 @@ impl RoomsModel {
         }
     }
 
-    /// Forgets the Info tab's state (the tab is not shown any more). The
-    /// room's details stay while the Members tab still needs them.
+    /// The room's details stay while the Members tab needs them.
     pub fn close_info(&mut self) {
         self.settings = None;
         if self.members_panel.is_none() {
@@ -838,14 +701,13 @@ impl RoomsModel {
         }
     }
 
-    /// Whether anything of this model covers the main view. The Members and
-    /// Info tabs are side panels and cover nothing.
+    /// The Members and Info tabs are side panels and cover nothing.
     pub fn overlay_open(&self) -> bool {
         self.dialog.is_some() || self.card.is_some()
     }
 
-    /// Whether the Info tab shows a question that cannot be undone (turn
-    /// encryption on, leave). Esc cancels it before it closes the panel.
+    /// A question about something that cannot be undone (turn encryption on,
+    /// leave). Esc cancels it before it closes the panel.
     pub fn question_open(&self) -> bool {
         self.settings
             .as_ref()
@@ -853,103 +715,59 @@ impl RoomsModel {
     }
 }
 
-/// A message of the room dialogs, panels, card and bar. Text typed by the
-/// user is `MessageText`, which hides it from `Debug`.
+/// Typed text is `MessageText`, which hides it from `Debug`.
 #[derive(Debug, Clone)]
 pub enum RoomsMessage {
-    /// **New room**.
     OpenCreate,
-    /// **Direct message**.
     OpenDm,
-    /// **Join a room**.
     OpenJoin,
-    /// The dialog was closed (**Cancel**, Esc).
     CloseDialog,
-    /// The new room's name changed.
     CreateName(MessageText),
-    /// The new room's topic changed.
     CreateTopic(MessageText),
-    /// The **Encrypted** box was toggled.
     CreateEncrypted(bool),
-    /// Public rather than private.
     CreatePublic(bool),
-    /// The address changed.
     CreateAlias(MessageText),
-    /// The people to invite changed.
     CreateInvitees(MessageText),
-    /// **Create**.
     CreateSubmit,
-    /// The direct message field changed.
     DmInput(MessageText),
-    /// **Start**.
     DmSubmit,
-    /// The join field changed.
     JoinInput(MessageText),
-    /// **Join**.
     JoinSubmit,
-    /// **Accept** on an invitation.
     Accept(RoomId),
-    /// **Decline** on an invitation.
     Decline(RoomId),
-    /// **Settings** in the room header: the room panel on Info.
     OpenSettings,
-    /// The name field changed.
     NameInput(MessageText),
-    /// The topic field changed.
     TopicInput(MessageText),
-    /// **Save** the name.
     SaveName,
-    /// **Save** the topic.
     SaveTopic,
-    /// **Change picture...**.
     ChooseAvatar,
-    /// The picture dialog answered; the path is redacted in `Debug`.
+    /// The path is redacted in `Debug`.
     AvatarPicked(Option<SavePath>),
-    /// The picture was read and scaled (or refused).
     AvatarReady {
         /// The room it was meant for.
         room: RoomId,
-        /// The picture, or why not.
         result: Result<Box<AvatarUpload>, AvatarRefusal>,
     },
-    /// **Enable encryption** (opens the warning card).
     EncryptAsk,
-    /// **Enable encryption** on the warning card.
     EncryptConfirm,
-    /// **Cancel** on the warning card.
     EncryptCancel,
-    /// **Leave room** (opens the confirmation).
     LeaveAsk,
-    /// **Leave** on the confirmation.
     LeaveConfirm,
-    /// **Cancel** on the confirmation.
     LeaveCancel,
-    /// **Members** in the room header.
     OpenMembers,
-    /// The member panel was closed.
     CloseMembers,
-    /// The member panel's search field changed.
     MemberSearch(MessageText),
-    /// The invite field changed.
     InviteInput(MessageText),
-    /// **Invite**.
     InviteSubmit,
-    /// **Show more** under the member list.
     ShowMoreMembers,
-    /// **Message** on the user card.
     CardMessage,
-    /// The user card was closed.
     CardClose,
-    /// **Join** on the join bar.
     JoinBarJoin,
-    /// **Cancel** on the join bar.
     JoinBarCancel,
-    /// Esc: closes the topmost dialog, panel or card.
     Escape,
 }
 
-/// The words for a failed room action. The core's text is never shown: it
-/// can name rooms and users.
+/// The core's text is never shown: it can name rooms and users.
 pub fn failure_text(error: &CoreError) -> &'static str {
     match error {
         CoreError::NotAllowed => "Not allowed: check the details and your permissions.",
@@ -961,7 +779,6 @@ pub fn failure_text(error: &CoreError) -> &'static str {
 }
 
 impl App {
-    /// A message of the room screens.
     pub(crate) fn on_rooms(&mut self, message: RoomsMessage) -> Task<Message> {
         use RoomsMessage as R;
         match message {
@@ -1066,12 +883,10 @@ impl App {
                         .chars()
                         .take(MAX_MEMBER_SEARCH_CHARS)
                         .collect();
-                    // The first page of the new list, so a narrower search is
-                    // not drawn from the middle of an earlier page.
+                    // A narrower search starts from its first page.
                     if let Some(panel) = &mut self.rooms_ui.members_panel {
                         panel.shown = MEMBERS_PAGE;
                     }
-                    // The rows the search brings into view need their pictures.
                     return self.fetch_member_avatars();
                 }
                 Task::none()
@@ -1108,7 +923,6 @@ impl App {
         }
     }
 
-    /// Edits the create form, if that dialog is open.
     fn edit_create(&mut self, edit: impl FnOnce(&mut CreateRoomForm)) -> Task<Message> {
         if let Some(Dialog::Create(dialog)) = &mut self.rooms_ui.dialog {
             edit(&mut dialog.form);
@@ -1117,7 +931,6 @@ impl App {
         Task::none()
     }
 
-    /// Sets the field of a one-field dialog that `is_open`.
     fn edit_input(&mut self, is_open: fn(&Dialog) -> bool, text: MessageText) -> Task<Message> {
         if let Some(dialog) = &mut self.rooms_ui.dialog
             && is_open(dialog)
@@ -1200,7 +1013,7 @@ impl App {
         }
     }
 
-    /// **Accept** or **Decline** on an invitation, once until answered.
+    /// Sent once until answered.
     fn answer_invite(&mut self, room: RoomId, accept: bool) -> Task<Message> {
         let invited = self.rooms.iter().any(|r| r.id == room && r.is_invite);
         if !invited || !self.rooms_ui.invite_busy.insert(room.clone()) {
@@ -1213,9 +1026,7 @@ impl App {
         })
     }
 
-    /// The details the core reported for the open room's panel.
-    /// The three-state encryption of the settings panel's room as the room
-    /// list has it; `Unknown` when the room is not in the list.
+    /// As the room list has it; `Unknown` when the room is not in the list.
     pub fn settings_encryption(&self) -> RoomEncryption {
         self.rooms_ui
             .settings
@@ -1225,8 +1036,7 @@ impl App {
             })
     }
 
-    /// Turning encryption on is asked and confirmed only for a room known to
-    /// be unencrypted, and only with the permission.
+    /// Only for a room known to be unencrypted, and only with the permission.
     fn encryption_allowed(&self) -> bool {
         self.settings_encryption() == RoomEncryption::NotEncrypted
             && self
@@ -1242,7 +1052,7 @@ impl App {
             .filter(|d| d.room_id == panel.room)
     }
 
-    /// The open room, when it is a joined room (not an invitation).
+    /// The open room, unless it is an invitation.
     pub(crate) fn panel_room(&self) -> Option<RoomId> {
         let id = self.selected.as_ref()?;
         self.rooms
@@ -1251,8 +1061,7 @@ impl App {
             .map(|r| r.id.clone())
     }
 
-    /// **Settings** in the room header: opens the room panel on Info, or
-    /// closes it when Info is already shown.
+    /// Closes the panel when Info is already shown.
     fn toggle_settings(&mut self) -> Task<Message> {
         if self.panel_room().is_none() {
             return Task::none();
@@ -1266,7 +1075,6 @@ impl App {
         self.on_room_panel(RoomPanelMessage::Open(RoomPanelTab::Info))
     }
 
-    /// Starts the Info tab for the selected room.
     pub(crate) fn open_info(&mut self) -> Task<Message> {
         let Some(room) = self.panel_room() else {
             return Task::none();
@@ -1364,7 +1172,7 @@ impl App {
             .map(|path| Message::Rooms(RoomsMessage::AvatarPicked(path.map(SavePath::from))))
     }
 
-    /// The dialog answered: read and scale the picture off the UI thread.
+    /// Reads and scales the picture off the UI thread.
     fn avatar_picked(&mut self, path: Option<SavePath>) -> Task<Message> {
         let Some(panel) = &mut self.rooms_ui.settings else {
             return Task::none();
@@ -1427,8 +1235,7 @@ impl App {
         self.send(Command::EnableRoomEncryption { room_id })
     }
 
-    /// **Leave**: one command, then the room's screens close. The room stays
-    /// in the list until the next sync says it is left.
+    /// The room stays in the list until the next sync says it is left.
     fn leave_confirm(&mut self) -> Task<Message> {
         let Some(panel) = &self.rooms_ui.settings else {
             return Task::none();
@@ -1447,8 +1254,7 @@ impl App {
         task
     }
 
-    /// **Members** in the room header: opens the room panel on Members, or
-    /// closes it when Members is already shown.
+    /// Closes the panel when Members is already shown.
     fn toggle_members(&mut self) -> Task<Message> {
         if self.panel_room().is_none() {
             return Task::none();
@@ -1462,7 +1268,6 @@ impl App {
         self.on_room_panel(RoomPanelMessage::Open(RoomPanelTab::Members))
     }
 
-    /// Starts the Members tab for the selected room.
     pub(crate) fn open_members(&mut self) -> Task<Message> {
         let Some(room) = self.panel_room() else {
             return Task::none();
@@ -1549,9 +1354,8 @@ impl App {
         self.send(Command::JoinRoom { target, via })
     }
 
-    /// Esc closes the topmost screen: the dialog, the card, the warning
-    /// cards of the Info tab, then the join bar. The panel itself closes
-    /// through the room panel's own Esc turn.
+    /// Closes the topmost: the dialog, the card, the questions of the Info tab,
+    /// then the join bar. The panel has its own Esc turn.
     fn escape(&mut self) {
         let ui = &mut self.rooms_ui;
         if ui.dialog.is_some() {
@@ -1568,7 +1372,6 @@ impl App {
         }
     }
 
-    /// `RoomCreated`: the dialog is over; select the room once listed.
     pub(crate) fn on_room_created(&mut self, room: RoomId) -> Task<Message> {
         if matches!(
             self.rooms_ui.dialog,
@@ -1580,7 +1383,6 @@ impl App {
         self.select_when_listed(room)
     }
 
-    /// `RoomJoined`: as `RoomCreated`, and the join bar and dialog are over.
     pub(crate) fn on_room_joined(&mut self, room: RoomId) -> Task<Message> {
         if matches!(self.rooms_ui.dialog, Some(Dialog::Join(_))) {
             self.rooms_ui.dialog = None;
@@ -1600,7 +1402,6 @@ impl App {
         }
     }
 
-    /// `RoomDetails` for the settings or member panel.
     pub(crate) fn on_room_details(&mut self, details: RoomDetailsView) -> Task<Message> {
         let wanted = self
             .rooms_ui
@@ -1630,15 +1431,14 @@ impl App {
         }
     }
 
-    /// `RoomMembers`: kept for pills, the leave warning and the panel, and
-    /// for the participants panel when it is the call's room.
+    /// Kept for pills, the leave warning and the panel, and for the
+    /// participants panel when it is the call's room.
     pub(crate) fn on_room_members(
         &mut self,
         room: RoomId,
         mut members: Vec<RoomMemberView>,
         truncated: bool,
     ) -> Task<Message> {
-        // The call's room may not be the open one (participants panel).
         let call = self.on_call_members(&room, &members);
         if self.selected.as_ref() != Some(&room) {
             return call;
@@ -1648,9 +1448,9 @@ impl App {
         Task::batch([call, self.fetch_member_avatars()])
     }
 
-    /// Asks for the avatars of the member rows on screen, of the card's user and
-    /// of the senders of the timeline rows that are built. Each ID is asked
-    /// for once and a request holds at most `MAX_REQUEST_BATCH` of them.
+    /// For the member rows on screen, the card's user and the senders of the
+    /// timeline rows that are built. Each ID is asked for once, at most
+    /// `MAX_REQUEST_BATCH` at a time.
     pub(crate) fn fetch_member_avatars(&mut self) -> Task<Message> {
         let Some(known) = &self.rooms_ui.known else {
             return Task::none();
@@ -1661,8 +1461,6 @@ impl App {
             .as_ref()
             .map_or(0, |panel| panel.shown);
         let card = self.rooms_ui.card.as_ref().map(|card| &card.user);
-        // The senders of the rows the timeline builds: the window is bounded
-        // by `MAX_BUILT_ROWS`, so far-away rows ask for nothing.
         let senders: HashSet<&UserId> = self
             .timeline
             .items
@@ -1676,7 +1474,7 @@ impl App {
             })
             .collect();
         // The rows on screen are the sections of the search, not the first
-        // `shown` members of the core's list.
+        // `shown` members.
         let page = member_page(&known.members, &self.rooms_ui.member_search, shown);
         let mut wanted: Vec<AvatarId> = page
             .shown_indices()
@@ -1695,7 +1493,7 @@ impl App {
         }
     }
 
-    /// `ActionFailed { Rooms }`: the words go to the screen that asked.
+    /// The words go to the screen that asked.
     pub(crate) fn on_rooms_failed(&mut self, room: &RoomId, error: &CoreError) -> Task<Message> {
         let text = failure_text(error);
         self.rooms_ui.invite_busy.remove(room);
@@ -1738,8 +1536,7 @@ impl App {
         self.show_notice_text(text.to_owned())
     }
 
-    /// After a room list update: select a room just created or joined, and
-    /// forget answered invitations.
+    /// Selects a room just created or joined, and forgets answered invitations.
     pub(crate) fn rooms_after_list_change(&mut self) -> Task<Message> {
         let rooms = &self.rooms;
         self.rooms_ui
@@ -1754,8 +1551,7 @@ impl App {
         }
     }
 
-    /// A click on a user pill: the card for the pill's target, but not for
-    /// the user themselves.
+    /// Nothing for the user's own pill.
     pub(crate) fn user_pill_clicked(&mut self, user: UserId) -> Task<Message> {
         if self.user_id.as_ref() == Some(&user) {
             return Task::none();
@@ -1768,7 +1564,7 @@ impl App {
         self.fetch_member_avatars()
     }
 
-    /// A click on a room pill that is not in the list: the join bar.
+    /// For a room that is not in the list.
     pub(crate) fn room_pill_clicked(&mut self, target: &str) -> Task<Message> {
         if let Some(target) = parse_room_target(target) {
             self.rooms_ui.join_bar = Some(JoinBar {
@@ -1780,8 +1576,8 @@ impl App {
         Task::none()
     }
 
-    /// Asks for the open room's members once, when its timeline holds a message
-    /// (their names label the pills, their pictures sit on group headers).
+    /// Asks once, when the timeline holds a message: the names label the pills
+    /// and the pictures sit on group headers.
     pub(crate) fn members_for_timeline(&mut self) -> Task<Message> {
         let Some(room) = self.selected.clone() else {
             return Task::none();
@@ -1789,8 +1585,6 @@ impl App {
         if self.rooms_ui.members_requested.as_ref() == Some(&room) {
             return Task::none();
         }
-        // Any message wants the list: a group header draws its sender's
-        // picture from it, besides the names on pills.
         let has_message = self
             .timeline
             .items
@@ -1803,7 +1597,6 @@ impl App {
         self.send(Command::ListRoomMembers { room_id: room })
     }
 
-    /// The pictures of the open room's members, when they are listed.
     pub fn known_member_avatars(&self) -> &MemberAvatars {
         match (&self.rooms_ui.known, &self.selected) {
             (Some(known), Some(room)) if known.room == *room => &known.avatars,
@@ -1811,7 +1604,6 @@ impl App {
         }
     }
 
-    /// The members of the open room, when they are listed.
     pub fn known_members(&self) -> &[RoomMemberView] {
         match (&self.rooms_ui.known, &self.selected) {
             (Some(known), Some(room)) if known.room == *room => &known.members,
@@ -1819,7 +1611,6 @@ impl App {
         }
     }
 
-    /// What leaving the open room would cost, from what is known.
     pub fn leave_warning_now(&self) -> LeaveWarning {
         let room = self.selected.as_ref();
         let details = self
@@ -1837,26 +1628,21 @@ impl App {
     }
 }
 
-/// The line under a field that wants a user ID.
 const USER_ID_HELP: &str = "Enter a full user ID, such as @name:server.";
 
-/// Longest side of a room picture after the downscale, in pixels.
+/// In pixels, after the downscale.
 pub const AVATAR_SIDE: u32 = 512;
-/// Most bytes of an encoded room picture (the core's limit too).
+/// The core's limit too.
 pub const AVATAR_MAX_BYTES: usize = 1024 * 1024;
-/// JPEG quality steps tried when a PNG is too big.
+/// Tried in turn when a PNG is too big.
 const AVATAR_JPEG_QUALITIES: [u8; 3] = [90, 75, 55];
 
-/// A room picture ready to send. `Debug` shows the size only.
+/// `Debug` shows the size only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AvatarUpload {
-    /// The encoded picture, at most [`AVATAR_MAX_BYTES`].
     pub data: Vec<u8>,
-    /// `image/png` or `image/jpeg`, matching the bytes.
     pub mimetype: &'static str,
-    /// Width in pixels.
     pub width: u32,
-    /// Height in pixels.
     pub height: u32,
 }
 
@@ -1872,23 +1658,16 @@ impl fmt::Debug for AvatarUpload {
     }
 }
 
-/// Why a picture was not used as a room picture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AvatarRefusal {
-    /// The file could not be opened or read.
     Unreadable,
-    /// It is a folder or another thing that is not a file.
     NotAFile,
-    /// The file is bigger than the app reads.
     TooLarge,
-    /// Not a PNG, JPEG, WebP or GIF the decoder accepts within its limits.
     NotAPicture,
-    /// Even scaled down, the picture did not fit in 1 MiB.
     StillTooBig,
 }
 
 impl AvatarRefusal {
-    /// The line under the picture button.
     pub fn text(self) -> &'static str {
         match self {
             Self::Unreadable => "The picture could not be read.",
@@ -1900,11 +1679,9 @@ impl AvatarRefusal {
     }
 }
 
-/// Decodes untrusted picture bytes (format allow-list and size limits of
-/// [`crate::media::decode_rgba`], first frame of a GIF), scales the picture
-/// down to fit [`AVATAR_SIDE`] x [`AVATAR_SIDE`] (never up) and encodes it:
-/// a PNG, or a JPEG when the PNG is over 1 MiB or the picture would not fit.
-/// Blocking: run it with [`crate::blocking::run`].
+/// Decodes untrusted bytes within the limits of [`crate::media::decode_rgba`]
+/// (first frame of a GIF), scales the picture down to [`AVATAR_SIDE`], never
+/// up, and encodes it. Blocking: run it with [`crate::blocking::run`].
 pub fn downscale_avatar(bytes: &[u8]) -> Result<AvatarUpload, AvatarRefusal> {
     let rgba = crate::media::decode_rgba(bytes, crate::media::decode_limits())
         .ok_or(AvatarRefusal::NotAPicture)?;
@@ -1913,8 +1690,8 @@ pub fn downscale_avatar(bytes: &[u8]) -> Result<AvatarUpload, AvatarRefusal> {
         return Err(AvatarRefusal::NotAPicture);
     }
     let mut side = AVATAR_SIDE;
-    // The second round halves the side: a picture of fine noise can stay over
-    // 1 MiB as a 512 pixel JPEG at the lowest quality.
+    // The second round halves the side: fine noise can stay over 1 MiB as a 512
+    // pixel JPEG at the lowest quality.
     for _ in 0..2 {
         if picture.width() > side || picture.height() > side {
             picture = picture.resize(side, side, image::imageops::FilterType::Lanczos3);
@@ -1978,8 +1755,7 @@ fn encode_avatar(picture: &image::DynamicImage) -> Option<AvatarUpload> {
     None
 }
 
-/// Reads the picture at `path` (a regular file, at most
-/// [`crate::upload::MAX_INSPECT_BYTES`]) and runs [`downscale_avatar`] on it.
+/// Reads a regular file of at most [`crate::upload::MAX_INSPECT_BYTES`].
 /// Blocking.
 pub fn read_avatar_file(path: &std::path::Path) -> Result<AvatarUpload, AvatarRefusal> {
     use std::io::Read as _;

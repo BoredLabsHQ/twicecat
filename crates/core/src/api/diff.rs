@@ -1,58 +1,18 @@
-//! SDK-free mirror of the 11 `VectorDiff` variants.
+//! SDK-free mirror of the SDK's `VectorDiff`.
 
-/// A change to an ordered list, mirroring the SDK's vector diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListDiff<T> {
-    /// Add items at the end.
-    Append {
-        /// Items to add.
-        values: Vec<T>,
-    },
-    /// Remove everything.
+    Append { values: Vec<T> },
     Clear,
-    /// Add an item at the front.
-    PushFront {
-        /// Item to add.
-        value: T,
-    },
-    /// Add an item at the end.
-    PushBack {
-        /// Item to add.
-        value: T,
-    },
-    /// Remove the first item.
+    PushFront { value: T },
+    PushBack { value: T },
     PopFront,
-    /// Remove the last item.
     PopBack,
-    /// Insert an item at `index`.
-    Insert {
-        /// Position.
-        index: usize,
-        /// Item to insert.
-        value: T,
-    },
-    /// Replace the item at `index`.
-    Set {
-        /// Position.
-        index: usize,
-        /// New item.
-        value: T,
-    },
-    /// Remove the item at `index`.
-    Remove {
-        /// Position.
-        index: usize,
-    },
-    /// Keep only the first `length` items.
-    Truncate {
-        /// New length.
-        length: usize,
-    },
-    /// Replace the whole list.
-    Reset {
-        /// New contents.
-        values: Vec<T>,
-    },
+    Insert { index: usize, value: T },
+    Set { index: usize, value: T },
+    Remove { index: usize },
+    Truncate { length: usize },
+    Reset { values: Vec<T> },
 }
 
 impl<T: Clone> ListDiff<T> {
@@ -68,11 +28,18 @@ impl<T: Clone> ListDiff<T> {
     /// assert_eq!(v, [1, 2, 3]);
     /// ```
     pub fn apply(&self, list: &mut Vec<T>) {
+        self.clone().apply_owned(list);
+    }
+}
+
+impl<T> ListDiff<T> {
+    /// [`ListDiff::apply`] without cloning the values.
+    pub fn apply_owned(self, list: &mut Vec<T>) {
         match self {
-            Self::Append { values } => list.extend(values.iter().cloned()),
+            Self::Append { mut values } => list.append(&mut values),
             Self::Clear => list.clear(),
-            Self::PushFront { value } => list.insert(0, value.clone()),
-            Self::PushBack { value } => list.push(value.clone()),
+            Self::PushFront { value } => list.insert(0, value),
+            Self::PushBack { value } => list.push(value),
             Self::PopFront => {
                 if !list.is_empty() {
                     list.remove(0);
@@ -82,25 +49,22 @@ impl<T: Clone> ListDiff<T> {
                 list.pop();
             }
             Self::Insert { index, value } => {
-                if *index <= list.len() {
-                    list.insert(*index, value.clone());
+                if index <= list.len() {
+                    list.insert(index, value);
                 }
             }
             Self::Set { index, value } => {
-                if let Some(slot) = list.get_mut(*index) {
-                    *slot = value.clone();
+                if let Some(slot) = list.get_mut(index) {
+                    *slot = value;
                 }
             }
             Self::Remove { index } => {
-                if *index < list.len() {
-                    list.remove(*index);
+                if index < list.len() {
+                    list.remove(index);
                 }
             }
-            Self::Truncate { length } => list.truncate(*length),
-            Self::Reset { values } => {
-                list.clear();
-                list.extend(values.iter().cloned());
-            }
+            Self::Truncate { length } => list.truncate(length),
+            Self::Reset { values } => *list = values,
         }
     }
 }

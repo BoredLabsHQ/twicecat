@@ -1,34 +1,28 @@
-//! Push-to-talk bindings: a keyboard shortcut, a mouse button and a gamepad
-//! button. All are kept as strings in the audio settings
-//! (`ctrl+shift+KeyT`, `back`, `left_thumb`), so the core stores them
-//! without knowing this crate.
+//! Push-to-talk bindings: a key, a mouse button and a gamepad button, each kept
+//! as a string in the audio settings (`ctrl+shift+KeyT`, `back`, `left_thumb`).
 
 use std::fmt;
 use std::str::FromStr;
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 
-/// Why a binding string was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BindingError {
-    /// Not a key combination (modifiers first, then one key).
     #[error("not a key combination: {0}")]
     Key(String),
-    /// Not a gamepad button name.
     #[error("not a gamepad button: {0}")]
     Button(String),
-    /// Not a mouse button this system has, or the left or right one.
+    /// Also the left and right buttons, which are never bindings.
     #[error("not a mouse button: {0}")]
     Mouse(String),
 }
 
-/// A keyboard shortcut: optional modifiers and one key, written as
-/// global-hotkey writes it (`shift+control+KeyT`, `F13`).
+/// Optional modifiers and one key, written as global-hotkey writes it
+/// (`shift+control+KeyT`, `F13`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyBinding(HotKey);
 
-/// The modifier keys held with a key pressed in Twicecat's window. `logo`
-/// is the Windows key, or Command on macOS.
+/// `logo` is the Windows key, or Command on macOS.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Held {
     pub ctrl: bool,
@@ -59,30 +53,27 @@ impl KeyBinding {
         self.0
     }
 
-    /// The binding for the key `code` pressed with `held`, from a window's
-    /// key event. `code` is the key's W3C code name (`KeyT`, `Digit5`,
-    /// `F13`), as winit and Iced name physical keys. A modifier key alone,
-    /// or a key global-hotkey has no name for, is refused.
+    /// `code` is a W3C code name (`KeyT`, `Digit5`, `F13`), as winit and Iced
+    /// name physical keys. Refuses a modifier alone and keys global-hotkey
+    /// cannot name.
     pub fn from_key(code: &str, held: Held) -> Result<Self, BindingError> {
         let key = Self::key_code(code).ok_or_else(|| BindingError::Key(code.to_owned()))?;
         Ok(Self(HotKey::new(Some(held.modifiers()), key)))
     }
 
-    /// Whether `code` (a W3C code name) is this binding's key, whatever the
-    /// modifiers: a release counts even when a modifier was let go first.
+    /// Ignores the modifiers: a release counts even when a modifier was let
+    /// go first.
     pub fn is_key(self, code: &str) -> bool {
         Self::key_code(code) == Some(self.0.key)
     }
 
-    /// Whether `held` are exactly this binding's modifiers: a press counts
-    /// only then, as for the global shortcut.
+    /// Exactly these modifiers, as for the global shortcut.
     pub fn has_modifiers(self, held: Held) -> bool {
         self.0.mods == held.modifiers()
     }
 
-    /// The key a W3C code name stands for, if global-hotkey can bind it.
+    /// `+` is refused, so `code` is read as one key and never as a modifier.
     fn key_code(code: &str) -> Option<Code> {
-        // One token: no `+`, so it is read as a key, never as a modifier.
         if code.is_empty() || code.contains('+') {
             return None;
         }
@@ -94,8 +85,7 @@ impl KeyBinding {
 
     /// The trigger suggested to the GlobalShortcuts portal, in the XDG
     /// shortcuts format (`CTRL+SHIFT+t`). `None` for a key without a known
-    /// keysym name: the user then picks a key in the portal's dialog. The
-    /// compositor decides in any case; this is only a suggestion.
+    /// keysym name: the user then picks a key in the portal's dialog.
     pub fn portal_trigger(self) -> Option<String> {
         let key = keysym_name(self.0.key)?;
         let mut out = String::new();
@@ -131,11 +121,9 @@ impl fmt::Display for KeyBinding {
     }
 }
 
-/// The xkb keysym name of a key, for the portal.
-/// Modifier keys, and keys the system keeps to itself (`Fn`). global-hotkey
-/// 0.9 names them, but alone they are no binding: Shift pressed on the way
-/// to Shift+T must not become the push-to-talk key. `Super` and `Hyper` are
-/// legacy names, but `SUPER` and `HYPER` still parse to them.
+/// Modifier keys and `Fn` alone are no binding: Shift pressed on the way to
+/// Shift+T must not become the push-to-talk key. `SUPER` and `HYPER` still parse
+/// to the legacy `Super` and `Hyper`.
 #[allow(deprecated)]
 fn is_modifier_key(code: Code) -> bool {
     matches!(
@@ -155,6 +143,7 @@ fn is_modifier_key(code: Code) -> bool {
     )
 }
 
+/// The xkb keysym name of a key, for the portal.
 fn keysym_name(code: Code) -> Option<String> {
     let name = code.to_string();
     if let Some(letter) = name.strip_prefix("Key") {
@@ -212,10 +201,9 @@ fn keysym_name(code: Code) -> Option<String> {
     Some(named.to_owned())
 }
 
-/// A mouse button: the middle one (the wheel's click), the two side buttons
-/// (`back` and `forward`, "mouse 4" and "mouse 5"), or another one by the
-/// system's own number (`button12`), which only X11, Wayland and macOS
-/// report. Left and right click, so they are never bindings.
+/// The middle button, a side button (`back` and `forward`, "mouse 4" and
+/// "mouse 5"), or another one by the system's own number (`button12`; none on
+/// Windows). Left and right click, so they are never bindings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MouseButton(Mouse);
 
@@ -227,11 +215,9 @@ enum Mouse {
     Other(u16),
 }
 
-/// The lowest number of another button, as winit numbers them: on X11 1 to
-/// 9 are the left, middle and right buttons, the wheel's four directions,
-/// back and forward (Wayland numbers others by their evdev code, from 0x110);
-/// on macOS 0 to 4 are left, right, middle, back and forward. Windows has no
-/// other buttons.
+/// The lowest number of another button, as winit numbers them. X11: 1 to 9 are
+/// left, middle, right, the wheel, back and forward (Wayland uses evdev codes,
+/// from 0x110). macOS: 0 to 4 are left, right, middle, back and forward.
 const FIRST_OTHER: Option<u16> = if cfg!(target_os = "macos") {
     Some(5)
 } else if cfg!(target_os = "windows") {
@@ -241,29 +227,25 @@ const FIRST_OTHER: Option<u16> = if cfg!(target_os = "macos") {
 };
 
 impl MouseButton {
-    /// The middle button (the wheel's click).
     pub const MIDDLE: Self = Self(Mouse::Middle);
-    /// The back side button ("mouse 4").
     pub const BACK: Self = Self(Mouse::Back);
-    /// The forward side button ("mouse 5").
     pub const FORWARD: Self = Self(Mouse::Forward);
 
-    /// Another button by the number winit gives it (`Other(n)`), when this
-    /// system has such a button.
+    /// `number` is winit's `Other(n)`; `None` when this system has no such
+    /// button.
     pub fn other(number: u16) -> Option<Self> {
         FIRST_OTHER
             .is_some_and(|first| number >= first)
             .then_some(Self(Mouse::Other(number)))
     }
 
-    /// Another button by the number the system gives it, unchecked: the
-    /// global sources decode their own system's numbers.
+    /// Unchecked: the global sources decode their own system's numbers.
     #[cfg(any(test, target_os = "linux", target_os = "macos"))]
     pub(crate) const fn numbered(number: u16) -> Self {
         Self(Mouse::Other(number))
     }
 
-    /// The number of another button; `None` for the middle and side ones.
+    /// `None` for the middle and side buttons.
     pub fn number(self) -> Option<u16> {
         match self.0 {
             Mouse::Other(number) => Some(number),
@@ -302,12 +284,11 @@ impl fmt::Display for MouseButton {
     }
 }
 
-/// A gamepad button, by its position (`south` is A on an Xbox pad, cross on
-/// a PlayStation pad).
+/// Named by position: `south` is A on an Xbox pad, cross on a PlayStation pad.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GamepadButton(gilrs::Button);
 
-/// Button names in the settings, and the gilrs buttons they stand for.
+/// The names stored in the settings.
 const BUTTONS: [(&str, gilrs::Button); 19] = [
     ("south", gilrs::Button::South),
     ("east", gilrs::Button::East),
@@ -335,7 +316,6 @@ impl GamepadButton {
         self.0
     }
 
-    /// Every button name the settings accept.
     pub fn names() -> impl Iterator<Item = &'static str> {
         BUTTONS.iter().map(|(name, _)| *name)
     }

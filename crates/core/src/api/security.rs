@@ -1,5 +1,4 @@
-//! Types of the Phase 4 encryption API: recovery, cross-signing, verification,
-//! devices and trust. None of them names an SDK type.
+//! Recovery, cross-signing, verification, devices and trust.
 
 use std::fmt;
 
@@ -22,12 +21,11 @@ use super::{DeviceId, UserId};
 pub struct RecoveryKey(Zeroizing<String>);
 
 impl RecoveryKey {
-    /// Returns the secret. Call only where the key is actually needed.
+    /// Call only where the key is actually needed.
     pub fn expose(&self) -> &str {
         &self.0
     }
 
-    /// The zeroizing wrapper itself; lets tests check the wrapper type.
     #[cfg(test)]
     pub(crate) fn zeroizing(&self) -> &Zeroizing<String> {
         &self.0
@@ -52,59 +50,39 @@ impl fmt::Debug for RecoveryKey {
     }
 }
 
-/// State of the account's recovery (key backup plus secret storage).
+/// The account's recovery: key backup plus secret storage.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RecoveryStatus {
-    /// Not known yet.
     #[default]
     Unknown,
-    /// Set up, and this device has the secrets.
     Enabled,
-    /// Not set up.
     Disabled,
     /// Set up, but this device lacks the secrets.
     Incomplete,
 }
 
-/// Progress of setting recovery up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecoveryProgress {
-    /// Started.
     Starting,
-    /// Creating the key backup.
     CreatingBackup,
-    /// Creating the recovery key.
     CreatingKey,
-    /// Uploading room keys to the backup.
-    BackingUp {
-        /// Keys uploaded so far.
-        done: u64,
-        /// Keys to upload in all.
-        total: u64,
-    },
-    /// An upload failed.
+    BackingUp { done: u64, total: u64 },
     UploadFailed,
 }
 
-/// Whether this device is verified.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DeviceVerification {
-    /// Not known yet.
     #[default]
     Unknown,
     /// Signed by the account's identity.
     Verified,
-    /// Not signed by the account's identity.
     Unverified,
 }
 
-/// State of the account's cross-signing keys.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CrossSigning {
-    /// Not known yet.
     #[default]
     Unknown,
-    /// The account has no cross-signing identity.
     NotSetUp,
     /// The identity exists and this device holds its private keys.
     Complete,
@@ -112,27 +90,21 @@ pub enum CrossSigning {
     MissingKeys,
 }
 
-/// The security state of the logged-in account on this device.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SecurityStatus {
-    /// Recovery state.
     pub recovery: RecoveryStatus,
-    /// Whether this device is verified.
     pub device: DeviceVerification,
-    /// Cross-signing state.
     pub cross_signing: CrossSigning,
     /// Another device of this account could verify this one.
     pub has_devices_to_verify_against: bool,
-    /// The account has a cross-signing identity.
     pub identity_exists: bool,
 }
 
-/// Identifies one verification flow. Not secret.
+/// Not secret.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct VerificationId(String);
 
 impl VerificationId {
-    /// Borrows the inner string.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -156,37 +128,32 @@ impl fmt::Display for VerificationId {
     }
 }
 
-/// Who a verification is with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerificationPeer {
-    /// The user.
     pub user_id: UserId,
-    /// The device, when the request came from one.
+    /// `None` when the request came from no particular device.
     pub device_id: Option<DeviceId>,
-    /// The device's display name, when known. User-chosen text.
+    /// User-chosen text.
     pub device_name: Option<String>,
     /// The peer is another device of the logged-in account.
     pub own_account: bool,
 }
 
-/// One of the seven emoji of a short-authentication-string comparison.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SasEmoji {
-    /// The emoji.
     pub symbol: String,
-    /// Its English name.
+    /// In English.
     pub description: String,
 }
 
 /// The module grid of a verification QR code, without the quiet zone.
 ///
-/// The grid encodes the flow's one-time shared secret, so `Debug` prints the
-/// size only and the grid must never be logged.
+/// It encodes the flow's one-time shared secret, so it must never be logged;
+/// `Debug` prints the size only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct QrImage {
-    /// Modules per side.
     pub size: u16,
-    /// Row-major modules, `true` for dark; `size * size` of them.
+    /// Row-major, `size * size` modules, `true` for dark.
     pub dark: Vec<bool>,
 }
 
@@ -198,87 +165,65 @@ impl fmt::Debug for QrImage {
     }
 }
 
-/// Where a verification flow stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VerificationPhase {
-    /// A request exists.
     Requested {
         /// The other side asked.
         incoming: bool,
     },
     /// Both sides agreed to verify.
     Ready,
-    /// Waiting for the other side.
+    /// For the other side.
     Waiting,
-    /// Show this QR code for the other device to scan.
+    /// For the other device to scan.
     ShowQr(QrImage),
     /// The other device scanned the code; the user must confirm.
     QrScanned,
-    /// Compare these seven emoji. Boxed to keep `VerificationPhase` and
-    /// `CoreEvent` small (clippy `large_enum_variant`).
+    /// Boxed to keep `CoreEvent` small (clippy `large_enum_variant`).
     Emojis(Box<[SasEmoji; 7]>),
-    /// Compare these three numbers (when emoji are unsupported).
+    /// Used when emoji are unsupported.
     Decimals([u16; 3]),
-    /// The user confirmed; waiting for the other side.
+    /// By the user; waiting for the other side.
     Confirmed,
-    /// Verified.
     Done,
-    /// The flow ended without success.
     Cancelled {
-        /// Why.
         reason: CancelReason,
     },
 }
 
-/// Why a verification ended without success.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CancelReason {
-    /// The user cancelled.
     ByUs,
-    /// The other side cancelled.
     ByThem,
-    /// The codes did not match.
     Mismatch,
-    /// The flow timed out.
     Timeout,
     /// Another device accepted the request.
     AcceptedElsewhere,
-    /// Anything else.
     Other,
 }
 
-/// Trust in one device of the account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceTrust {
-    /// Verified.
     Verified,
-    /// Not verified.
     Unverified,
     /// The device has no encryption keys.
     NoKeys,
 }
 
-/// One device of the logged-in account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceSummary {
-    /// Device ID.
     pub device_id: DeviceId,
-    /// Display name, when set. User-chosen text.
+    /// User-chosen text.
     pub display_name: Option<String>,
-    /// Last activity, milliseconds since the Unix epoch, when known.
+    /// Milliseconds since the Unix epoch.
     pub last_seen_ms: Option<u64>,
-    /// This is the device the core runs on.
     pub current: bool,
-    /// Trust in the device.
     pub trust: DeviceTrust,
 }
 
-/// Trust in another user's identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserTrust {
-    /// Verified by the logged-in user.
     Verified,
-    /// Not verified.
     Unverified,
     /// The user has no cross-signing identity.
     NoIdentity,
@@ -286,16 +231,13 @@ pub enum UserTrust {
     IdentityChanged,
 }
 
-/// Why a message's authenticity is in doubt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShieldCode {
-    /// Cannot be guaranteed on this device.
     AuthenticityNotGuaranteed,
-    /// Sent from an unknown or deleted device.
+    /// The device is unknown or deleted.
     UnknownDevice,
     /// Sent from a device its owner has not verified.
     UnsignedDevice,
-    /// The sender's identity is not verified.
     UnverifiedIdentity,
     /// The sender's verified identity was reset.
     VerificationViolation,
@@ -305,46 +247,36 @@ pub enum ShieldCode {
     SentInClear,
 }
 
-/// The authenticity shield of an encrypted message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shield {
-    /// A warning.
     Red(ShieldCode),
-    /// A caution.
     Grey(ShieldCode),
 }
 
-/// Why a message could not be decrypted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UtdReason {
-    /// No known cause (also used for non-Megolm messages).
+    /// Also used for non-Megolm messages.
     Unknown,
-    /// Sent before this device's user joined the room.
     SentBeforeWeJoined,
     /// The sender's verified identity was reset.
     VerificationViolation,
     /// The sending device is not signed by its owner.
     UnsignedDevice,
-    /// The sending device is unknown.
     UnknownDevice,
-    /// Historical message and the key backup is disabled.
+    /// Sent before this device existed, and there is no key backup.
     HistoricalMessageAndBackupIsDisabled,
-    /// The key was withheld because this device is unverified or insecure.
+    /// The sender withheld the key because this device is unverified or
+    /// insecure.
     WithheldForUnverifiedOrInsecureDevice,
-    /// The sender withheld the key.
     WithheldBySender,
-    /// Historical message and this device is unverified.
     HistoricalMessageAndDeviceIsUnverified,
 }
 
-/// An action that needs the account password (or an OAuth approval).
+/// An action that needs the account password, or an OAuth approval.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReauthAction {
-    /// Sign out other devices.
     DeleteDevices,
-    /// Reset the cross-signing identity.
     ResetIdentity,
-    /// Create the cross-signing identity.
     BootstrapCrossSigning,
 }
 

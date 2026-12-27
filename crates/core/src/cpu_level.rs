@@ -1,19 +1,13 @@
-//! The CPU check for builds that target x86-64-v3 or v4 (`.cargo/config.toml`
-//! builds x86_64 Linux and Windows for x86-64-v3: AVX2, FMA, BMI2 and the rest
-//! of the level; a build for v4 adds AVX-512).
+//! The CPU check for builds that target x86-64-v3 or v4 (`.cargo/config.toml`).
 //!
-//! A CPU without them would die on the first such instruction with SIGILL,
-//! somewhere at random. Instead, before any Rust code runs, a constructor
-//! checks the level with CPUID and, if anything is missing, says why and exits
-//! with status 1: on Linux from `.init_array`, printing to stderr; on Windows
-//! from the C runtime's initializer table (`.CRT$XCT`), in a message box,
-//! since the app has no console there. It is written in assembly because the
-//! compiler is free to use the new instructions in any Rust function,
-//! including the one that would do the check.
+//! A CPU below that level would die at some random instruction with SIGILL.
+//! Instead a constructor checks the level with CPUID before any Rust code runs,
+//! says what is missing and exits with status 1: on Linux from `.init_array`,
+//! on stderr; on Windows from the C runtime's initializer table, in a message
+//! box, since the app has no console there.
 //!
-//! The check covers the level the build targets: v4's AVX-512 bits only in a
-//! build that targets them. Compiled only when the build targets at least v3,
-//! so a baseline build carries no check.
+//! It is written in assembly because the compiler may use the new instructions
+//! in any Rust function, including one that would do the check.
 
 /// CPUID and XCR0 bits each level needs (v2 is inside v3).
 #[cfg(any(
@@ -56,8 +50,6 @@ mod bits {
 mod check {
     use super::bits;
 
-    // The level this build targets: v4 when it targets all of AVX-512 F, BW,
-    // CD, DQ and VL, else v3.
     #[cfg(not(all(
         target_feature = "avx512f",
         target_feature = "avx512bw",
@@ -94,7 +86,7 @@ mod check {
         pub(super) use needs;
     }
 
-    /// What a refused CPU is told, with the version so a bug report can name it.
+    /// Carries the version so a bug report can name it.
     macro_rules! message {
         () => {
             concat!(
@@ -107,9 +99,9 @@ mod check {
         };
     }
 
-    /// The checks, the same on both systems: each jumps to the local label
-    /// `2` when something is missing; all present, it pops rbx and returns.
-    /// XCR0 is read only after leaf 1 confirmed OSXSAVE.
+    /// Each check jumps to the local label `2` when something is missing; with
+    /// all present it pops rbx and returns. XCR0 may be read only after leaf 1
+    /// confirmed OSXSAVE.
     macro_rules! cpuid_checks {
         () => {
             concat!(
@@ -225,7 +217,6 @@ mod check {
         xcr0 = const level::XCR0,
     );
 
-    // The import libraries for MessageBoxA and ExitProcess.
     #[cfg(target_os = "windows")]
     #[link(name = "user32")]
     unsafe extern "system" {}
@@ -245,8 +236,7 @@ mod check {
     }
 }
 
-/// Checks again that the CPU has what this build was compiled for (the
-/// constructor already did, before `main`). Binaries call it first thing:
+/// The constructor already checked before `main`, but binaries must call this:
 /// the call is what links the constructor into them.
 pub fn require_cpu_level() {
     #[cfg(all(

@@ -1,12 +1,11 @@
-//! The model's `config.ini`: only the values the runtime needs, checked
-//! against what our pipeline is built for.
+//! The values we need from the model's `config.ini`, checked against what our
+//! pipeline is built for.
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::AudioError;
 
-/// The values we use from `config.ini`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Config {
     pub nb_erb: usize,
@@ -37,14 +36,13 @@ fn parse_ini(text: &str) -> HashMap<String, String> {
 }
 
 impl Config {
-    /// Reads and checks `config.ini` in the model directory `dir`.
     pub(crate) fn load(dir: &Path) -> Result<Self, AudioError> {
         let text =
             std::fs::read_to_string(dir.join("config.ini")).map_err(|_| AudioError::Model)?;
         Self::parse(&text)
     }
 
-    /// Parses and checks a DeepFilterNet3 config for 48 kHz, 960/480 STFT.
+    /// Accepts only a DeepFilterNet3 config for 48 kHz with a 960/480 STFT.
     pub(crate) fn parse(text: &str) -> Result<Self, AudioError> {
         let ini = parse_ini(text);
         let get = |key: &str| ini.get(key).map(String::as_str).ok_or(AudioError::Model);

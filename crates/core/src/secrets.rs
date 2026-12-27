@@ -1,7 +1,5 @@
-//! Secret storage behind a small trait, with an OS keychain backend and an
-//! in-memory backend for tests and `--ephemeral` runs.
-//!
-//! All calls are blocking. The engine must call them through
+//! Secret storage: the OS keychain, or memory for tests and `--ephemeral` runs.
+//! All calls block, so the engine makes them through
 //! `tokio::task::spawn_blocking`.
 
 use std::collections::HashMap;
@@ -10,47 +8,42 @@ use std::sync::Mutex;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-/// Keychain service name used in production (plan Decision 5).
+/// Changing this name would orphan every stored session.
 pub const KEYCHAIN_SERVICE: &str = "io.github.ga_lep.Twicecat";
 
-/// Keychain service name used only by the ignored real-keychain test, so it
-/// can never collide with a production entry (plan Decision 7).
+/// Only for the ignored real-keychain test, so it can never collide with a
+/// production entry.
 pub const TEST_KEYCHAIN_SERVICE: &str = "io.github.ga_lep.Twicecat.test";
 
-/// A failure of the secret store. Messages never contain secret values.
+/// Messages never contain secret values.
 #[derive(Debug, Error)]
 pub enum SecretError {
-    /// The backend failed (keychain locked, no Secret Service, ...).
+    /// The keychain is locked, there is no Secret Service, ...
     #[error("secret store backend error: {0}")]
     Backend(String),
-    /// The in-memory store's lock was poisoned by a panicking thread.
     #[error("secret store lock poisoned")]
     Poisoned,
 }
 
-/// A place to keep small secrets, keyed by account name. Returned secrets are
-/// zeroized when dropped.
+/// Small secrets, keyed by account name.
 pub trait SecretStore: Send + Sync {
-    /// Returns the secret for `account`, or `None` if there is none.
     fn get(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, SecretError>;
-    /// Stores `secret` for `account`, replacing any previous value.
+    /// Replaces any previous value.
     fn set(&self, account: &str, secret: &[u8]) -> Result<(), SecretError>;
-    /// Removes the secret for `account`. A missing entry is `Ok`.
+    /// A missing entry is `Ok`.
     fn delete(&self, account: &str) -> Result<(), SecretError>;
 }
 
 type Entries = HashMap<String, Zeroizing<Vec<u8>>>;
 
-/// A [`SecretStore`] that keeps everything in process memory.
-///
-/// Debug output shows only the number of entries.
+/// Keeps everything in process memory. Its `Debug` shows only the number of
+/// entries.
 #[derive(Default)]
 pub struct InMemorySecretStore {
     entries: Mutex<Entries>,
 }
 
 impl InMemorySecretStore {
-    /// Creates an empty store.
     pub fn new() -> Self {
         Self::default()
     }
@@ -88,16 +81,15 @@ impl SecretStore for InMemorySecretStore {
     }
 }
 
-/// A [`SecretStore`] backed by the OS keychain (Keychain, Credential Manager,
-/// or Secret Service) through the `keyring` crate.
+/// Keychain, Credential Manager or Secret Service, through the `keyring` crate.
 #[derive(Debug, Clone)]
 pub struct KeyringSecretStore {
     service: String,
 }
 
 impl KeyringSecretStore {
-    /// Creates a store that files entries under `service`. Production code
-    /// passes [`KEYCHAIN_SERVICE`].
+    /// Entries are filed under `service`; production code passes
+    /// [`KEYCHAIN_SERVICE`].
     pub fn new(service: impl Into<String>) -> Self {
         Self {
             service: service.into(),

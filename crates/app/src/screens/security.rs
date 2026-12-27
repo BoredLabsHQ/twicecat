@@ -1,20 +1,7 @@
-//! The security banner and the security screens: Confirm your identity, the
-//! recovery key (shown once), the restore field, the reset and change-key
-//! warnings and the password prompt (restyled in UI/UX rework Task 16).
-//!
-//! The screens are a layer of a fixed `stack` over the main view, and the
-//! banner sits in a fixed slot at its top, so opening or closing them keeps
-//! the widget state under them (timeline scroll, editor focus).
-//!
-//! Every screen is a [`kit::dialog`]: a header (with a close button that only
-//! ever backs out), a body that scrolls in a short window, and a footer with
-//! the way back at the left and the main action at the right. A question
-//! that cannot be undone (reset the identity, change the recovery key) puts
-//! its red button at the far end of the footer, apart from Cancel and from
-//! the button that asked, which is somewhere else. The recovery key is hidden
-//! until **Show key** and is drawn in the monospace face in groups of four.
-//! Esc backs out of a screen or is swallowed; it never confirms (see
-//! [`crate::security`]).
+//! The security banner and the security screens. A question that cannot be
+//! undone has its red button at the far end of the footer, apart from Cancel
+//! and from the button that asked. The recovery key is hidden until **Show
+//! key**.
 
 use iced::widget::{
     Column, checkbox, column, container, responsive, row, space, stack, text_input,
@@ -34,37 +21,28 @@ use crate::ui::kit::{
 };
 use crate::ui::tokens;
 
-/// Width of the card of a security screen.
 pub const CARD_WIDTH: f32 = 520.0;
 
-/// The key screen's warning (plan Q5).
 pub const KEY_WARNING: &str = "Store this key somewhere safe, like a password manager. Without it you can't read your encrypted messages on a new device if you're signed out everywhere.";
 
-/// What the reset warning says.
 pub const RESET_WARNING: &str = "Resetting your identity makes your other devices and your contacts see you as a new user, and deletes your key backup: older encrypted messages may become unreadable. Only reset if you can't use another device or your recovery key.";
 
-/// What the warning before changing the recovery key says (plan Task 15).
 pub const CHANGE_KEY_WARNING: &str = "Your current recovery key will stop working. Twicecat will show you a new one, once. Other apps and devices that ask for your recovery key will need the new one. Anything another app saved in your secure storage that this device doesn't have will be lost.";
 
-/// Said while the recovery key is being changed.
 pub const CHANGE_KEY_WAIT: &str = "Changing your recovery key\u{2026}";
 
-/// Said while a reset runs.
 pub const RESET_WAIT: &str = "Resetting\u{2026} Syncing is paused and no messages arrive until this ends. With a browser approval it can take up to two minutes.";
 
-/// What the key screen says about the clipboard.
 pub const CLIPBOARD_NOTE: &str =
     "Copy puts the key on the clipboard; it is cleared after 60 seconds.";
 
-/// What the hidden key shows in its place (the real key is never drawn).
+/// Shown in place of the hidden key, which is never drawn.
 pub const HIDDEN_KEY: &str = "****  ****  ****  ****";
 
-/// A message of the security screens.
 fn msg(message: SecurityMessage) -> Message {
     Message::Security(message)
 }
 
-/// The progress line of setting recovery up.
 pub fn progress_text(progress: Option<RecoveryProgress>) -> String {
     match progress {
         None | Some(RecoveryProgress::Starting) => "Setting up recovery\u{2026}".to_owned(),
@@ -79,8 +57,8 @@ pub fn progress_text(progress: Option<RecoveryProgress>) -> String {
     }
 }
 
-/// The base view with the security screen as the layer above it. Always a
-/// stack with the base first, so a screen opening keeps the base's state.
+/// Always a stack with the base first, so opening a screen keeps the base's
+/// state.
 pub fn layer<'a>(
     base: Element<'a, Message>,
     screen: Option<Element<'a, Message>>,
@@ -88,8 +66,7 @@ pub fn layer<'a>(
     stack([base, screen.unwrap_or_else(|| space().into())]).into()
 }
 
-/// How serious a banner is. Every banner here needs care, so none is
-/// reduced to a neutral note: the words, the icon and the colour say so.
+/// Every banner here needs care, so none is a neutral note.
 pub fn banner_severity(banner: Banner) -> Severity {
     match banner {
         Banner::DeviceUnverified | Banner::RecoveryDisabled | Banner::RecoveryIncomplete => {
@@ -98,7 +75,6 @@ pub fn banner_severity(banner: Banner) -> Severity {
     }
 }
 
-/// The label of the banner's one main action.
 pub fn banner_action(banner: Banner) -> &'static str {
     match banner {
         Banner::DeviceUnverified => "Verify",
@@ -107,10 +83,9 @@ pub fn banner_action(banner: Banner) -> &'static str {
     }
 }
 
-/// The banner slot at the top of the main view: always a column, empty (and
-/// without padding) when there is nothing to say. `more` (the update bars)
-/// goes below the security banner, in the same column, so the panes keep
-/// their place in the widget tree.
+/// Always a column, empty when there is nothing to say, so the panes keep their
+/// place in the widget tree. `more` (the update bars) goes below the security
+/// banner.
 pub fn banner_slot<'a>(
     model: &'a SecurityModel,
     more: Vec<Element<'a, Message>>,
@@ -133,8 +108,7 @@ pub fn banner_slot<'a>(
         .into()
 }
 
-/// One banner: the words, then (below them, so no word runs under a button)
-/// the way to dismiss it where that is allowed, and the one main action last.
+/// The buttons are below the words, so no word runs under them.
 fn banner_bar(banner: Banner) -> Element<'static, Message> {
     let primary = match banner {
         Banner::DeviceUnverified => SecurityMessage::OpenConfirmIdentity,
@@ -151,7 +125,6 @@ fn banner_bar(banner: Banner) -> Element<'static, Message> {
     banner_with(banner_severity(banner), banner.text(), actions)
 }
 
-/// A failure or outcome, as a Danger banner with a way to dismiss it.
 fn notice_bar(notice: &str) -> Element<'_, Message> {
     banner_with(
         Severity::Danger,
@@ -160,7 +133,6 @@ fn notice_bar(notice: &str) -> Element<'_, Message> {
     )
 }
 
-/// The security screen on top, when there is one.
 pub fn screen(model: &SecurityModel) -> Option<Element<'_, Message>> {
     if model.visible() == Visible::Nothing {
         return None;
@@ -168,7 +140,6 @@ pub fn screen(model: &SecurityModel) -> Option<Element<'_, Message>> {
     Some(responsive(move |size| content(model, size.height)).into())
 }
 
-/// The card of the screen that is on top, for a window `height` high.
 fn content(model: &SecurityModel, height: f32) -> Element<'_, Message> {
     let (header, body, footer) = match model.visible() {
         Visible::Nothing => return space().into(),
@@ -182,15 +153,14 @@ fn content(model: &SecurityModel, height: f32) -> Element<'_, Message> {
     dialog(header, body, Some(footer), CARD_WIDTH, height)
 }
 
-/// The parts of a screen: header, body, footer.
 type Parts<'a> = (
     Element<'a, Message>,
     Element<'a, Message>,
     Element<'a, Message>,
 );
 
-/// The title with a close button that sends `close`, or the title alone where
-/// there is nothing to back out to (the key, a running job).
+/// No close button without `close`: where there is nothing to back out to (the
+/// key, a running job).
 fn header<'a>(title: &'a str, close: Option<SecurityMessage>) -> Element<'a, Message> {
     match close {
         Some(close) => dialog_header(title, msg(close)),
@@ -198,9 +168,8 @@ fn header<'a>(title: &'a str, close: Option<SecurityMessage>) -> Element<'a, Mes
     }
 }
 
-/// A footer of two slots at the two ends of the card: the way back at the
-/// left, the main action at the right, and free room between them. A slot
-/// with nothing is an empty space, so the other keeps its place.
+/// The way back at the left, the main action at the right. A slot with nothing
+/// is an empty space, so the other keeps its place.
 pub(crate) fn split_footer<'a>(
     left: Option<Element<'a, Message>>,
     right: Option<Element<'a, Message>>,
@@ -215,7 +184,7 @@ pub(crate) fn split_footer<'a>(
     .into()
 }
 
-/// The last failure, as a Danger banner in a slot that is always there.
+/// The last failure, in a slot that is always there.
 fn notice_slot(model: &SecurityModel) -> Element<'_, Message> {
     let mut slot = Column::new();
     if let Some(notice) = &model.notice {
@@ -233,7 +202,7 @@ fn status_slot<'a>(line: Option<&'a str>) -> Element<'a, Message> {
     slot.into()
 }
 
-/// A full-width choice: its words wrap (never clipped) and are centred.
+/// A full-width choice whose words wrap.
 fn choice<'a>(
     label: &'a str,
     press: Option<Message>,
@@ -271,9 +240,8 @@ fn identity_screen(model: &SecurityModel) -> Parts<'_> {
         choices,
         status_slot(restoring.then_some("Restoring\u{2026}")),
         kit::divider(),
-        // The question that leads to the reset: quiet, at the left of the
-        // body. Its red button is on the next screen, at the right of the
-        // footer.
+        // The question that leads to the reset. Its red button is on the next
+        // screen, in another place.
         words("Lost your other devices and your recovery key?")
             .size(tokens::CAPTION)
             .style(muted)
@@ -347,8 +315,7 @@ fn reset_screen(model: &SecurityModel) -> Parts<'_> {
             ));
         }
     }
-    // Cancel at the left, the red button alone at the far right; while the
-    // reset runs only the way out of an approval is offered.
+    // While the reset runs only the way out of an approval is offered.
     let (left, right): (Option<Element<'_, Message>>, Option<Element<'_, Message>>) = if resetting {
         (
             model.waiting_approval.then(|| {
@@ -442,15 +409,13 @@ fn reauth_screen(model: &SecurityModel) -> Parts<'_> {
     )
 }
 
-/// The key as lines of groups of four in the monospace face on the surface
-/// colour, or the hidden stand-in. Always a column of three lines, so showing
-/// the key moves nothing.
+/// The key as lines of groups of four, or the hidden stand-in. The usual key is
+/// three lines, like the stand-in, so showing it moves nothing.
 fn key_block(setup: &RecoverySetup) -> Element<'_, Message> {
     let mut lines = Column::new().spacing(tokens::S);
     if setup.revealed {
-        // The lines are borrowed from the setup: no copy of the key is made
-        // per frame. A key of other lengths still shows whole; the usual one
-        // is 3 lines.
+        // The lines are borrowed from the setup, so no copy of the key is made
+        // per frame.
         for line in setup.lines() {
             lines = lines.push(words(line.expose()).font(fonts::MONO).size(tokens::TITLE));
         }
@@ -471,7 +436,6 @@ fn key_block(setup: &RecoverySetup) -> Element<'_, Message> {
         .into()
 }
 
-/// The surface colour with a border, for a block of text to copy from.
 fn surface_style_boxed(theme: &iced::Theme) -> container::Style {
     container::Style {
         border: iced::Border {
@@ -488,8 +452,8 @@ fn key_screen(model: &SecurityModel) -> Parts<'_> {
         return (space().into(), space().into(), space().into());
     };
     let done = crate::security::can_finish_setup(setup).then_some(msg(SecurityMessage::Done));
-    // Ticking is for a key that has been seen, so the box is off until it
-    // was shown (Copy alone does not count: the key must be read once).
+    // Off until the key was shown: Copy alone does not count, the key must be
+    // read once.
     let toggle = setup
         .revealed
         .then_some(|ticked| msg(SecurityMessage::SavedToggled(ticked)));
@@ -519,14 +483,12 @@ fn key_screen(model: &SecurityModel) -> Parts<'_> {
     (
         header(crate::security::key_title(setup), None),
         body.into(),
-        // Done alone at the far right, a whole card away from the box above
-        // it.
+        // Done is a whole card away from the box above it.
         split_footer(None, Some(primary_button("Done", done).into())),
     )
 }
 
-/// The text over the whole window while the core sets recovery up: used by
-/// the banner's busy state. Kept here so the wording lives in one file.
+/// Covers the whole window while the core sets recovery up.
 pub fn setting_up_overlay(model: &SecurityModel) -> Option<Element<'_, Message>> {
     (model.busy == Some(Busy::SettingUp) && model.visible() == Visible::Nothing).then(|| {
         modal(
@@ -541,7 +503,6 @@ pub fn setting_up_overlay(model: &SecurityModel) -> Option<Element<'_, Message>>
     })
 }
 
-/// The screen or busy card on top of `app`, if any.
 pub fn top_layer(app: &App) -> Option<Element<'_, Message>> {
     screen(&app.security).or_else(|| setting_up_overlay(&app.security))
 }

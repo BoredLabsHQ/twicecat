@@ -1,12 +1,11 @@
-//! `call_settings.json`: the persisted [`AudioSettings`], in a versioned
-//! wrapper. No secrets live here.
+//! `call_settings.json`: the persisted [`AudioSettings`], versioned. No secrets
+//! live here.
 
 use serde::{Deserialize, Serialize};
 
 use crate::api::{AudioSettings, CoreError};
 use crate::paths::DataPaths;
 
-/// Current file format version.
 const VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
@@ -15,18 +14,16 @@ struct SettingsFile {
     settings: AudioSettings,
 }
 
-/// The outcome of loading: the settings to use, and an error to report when
-/// the file existed but could not be used.
+/// `problem` is set when the file existed but could not be used.
 pub(crate) struct Loaded {
     pub settings: AudioSettings,
     pub problem: Option<CoreError>,
 }
 
-/// Parses a settings file. Unknown fields are ignored and missing ones take
-/// their defaults; the result is validated.
+/// Lenient: unknown fields are ignored and missing ones take their defaults.
+/// serde's error is not forwarded, since it can quote file content.
 fn from_bytes(bytes: &[u8]) -> Result<AudioSettings, CoreError> {
     let file: SettingsFile = serde_json::from_slice(bytes)
-        // serde's message can quote file content; it is not forwarded.
         .map_err(|_| CoreError::Storage("call settings file is not valid".into()))?;
     if file.version != VERSION {
         return Err(CoreError::Storage(
@@ -36,18 +33,17 @@ fn from_bytes(bytes: &[u8]) -> Result<AudioSettings, CoreError> {
     Ok(file.settings.validated())
 }
 
+/// Cannot fail: plain data with string map keys.
 fn to_bytes(settings: &AudioSettings) -> Vec<u8> {
     let file = SettingsFile {
         version: VERSION,
         settings: settings.clone(),
     };
-    // Plain data with string map keys: serialisation cannot fail.
     serde_json::to_vec_pretty(&file).expect("audio settings serialise")
 }
 
-/// Loads the settings (blocking file I/O). A missing file gives the
-/// defaults; an unreadable or invalid one gives the defaults plus a problem
-/// to report, and is left untouched until the next save.
+/// Blocking. An unreadable or invalid file gives the defaults plus a problem to
+/// report, and is left untouched until the next save.
 pub(crate) fn load(paths: &DataPaths) -> Loaded {
     match paths.read_call_settings() {
         Ok(None) => Loaded {
@@ -73,7 +69,7 @@ pub(crate) fn load(paths: &DataPaths) -> Loaded {
     }
 }
 
-/// Saves the settings (blocking file I/O).
+/// Blocking.
 pub(crate) fn save(paths: &DataPaths, settings: &AudioSettings) -> Result<(), CoreError> {
     paths
         .write_call_settings(&to_bytes(settings))

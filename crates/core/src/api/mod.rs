@@ -1,7 +1,5 @@
-//! The commands-in / events-out API of the core.
-//!
-//! Everything here is SDK-free: no type of the Matrix SDK or its helper crates
-//! appears in it (enforced by `scripts/check-core-api.sh`).
+//! The commands-in / events-out API of the core. SDK-free, enforced by
+//! `scripts/check-core-api.sh`.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -9,6 +7,7 @@ use std::path::PathBuf;
 mod audio;
 mod call;
 mod diff;
+pub mod input;
 mod media;
 mod rooms;
 mod security;
@@ -21,7 +20,7 @@ pub use audio::{
     AUDIO_FRAME_LEN, AudioBackend, AudioDevice, AudioDeviceId, AudioDevices, AudioProcessing,
     AudioSettings, AudioStats, CallSounds, CleaningAnnouncement, EnhancerBackend, GpuBackend,
     GpuEnhancement, InputLevel, InputMode, NoiseSuppression, NsLevel, PushToTalkBindings,
-    RemoteCleaning, SkipCleaned, VirtualAudio, VoiceCleaning, limits,
+    RemoteCleaning, SkipCleaned, VirtualAudio, VoiceCleaning, defaults, limits,
 };
 pub use call::{
     CallEndReason, CallIntent, CallMemberView, CallState, CleaningStatus, MAX_CALL_MEMBERS,
@@ -69,93 +68,62 @@ pub use video::{
     video_limits,
 };
 
-/// A request from the front end to the engine.
-///
-/// `Debug` hides message text, reaction keys, redaction reasons and search
-/// queries.
+/// `Debug` hides user content, so a command can be logged. An `item_id` is a
+/// `TimelineItem::id`. An optional `password` is needed only after
+/// [`CoreEvent::ReauthRequired`].
 #[derive(Clone)]
 pub enum Command {
-    /// Restore the last session from the secret store.
     RestoreSession,
-    /// Log in with a password.
     LoginPassword {
         /// Localpart or full MXID.
         username: String,
-        /// The password.
         password: Password,
         /// Server name or homeserver URL; taken from the MXID when `None`.
         server: Option<String>,
     },
-    /// Start an OAuth 2.0 login against `server`.
     LoginOAuth {
         /// Server name or homeserver URL.
         server: String,
     },
-    /// Abort a pending OAuth login.
     CancelOAuth,
-    /// Open a room's timeline.
     SelectRoom(RoomId),
-    /// Send a text message to the selected room.
+    /// Plain text to the selected room; see also [`Command::Send`].
     SendMessage {
-        /// Message text.
         text: MessageText,
     },
-    /// Change the room list's tab and search filter.
     SetRoomListQuery(RoomListQuery),
-    /// List one more page of rooms.
     LoadMoreRooms,
-    /// Request avatar thumbnails; each ID is answered by one
-    /// [`CoreEvent::Avatar`].
+    /// Each ID is answered by one [`CoreEvent::Avatar`].
     FetchAvatars(Vec<AvatarId>),
-    /// Send a message (markdown, mentions, reply) to the selected room.
     Send(OutgoingMessage),
-    /// Replace the content of one of the user's own messages.
     Edit {
-        /// `TimelineItem::id` of the message.
         item_id: String,
         /// The new content; its `room_id` names the room.
         message: OutgoingMessage,
     },
-    /// Redact a message.
     Redact {
-        /// Room.
         room_id: RoomId,
-        /// `TimelineItem::id` of the message.
         item_id: String,
-        /// Why, when given.
         reason: Option<MessageText>,
     },
-    /// Add the user's reaction to a message, or remove it if present.
     ToggleReaction {
-        /// Room.
         room_id: RoomId,
-        /// `TimelineItem::id` of the message.
         item_id: String,
-        /// The reaction, usually an emoji.
         key: String,
     },
-    /// Send a failed local echo again.
     RetrySend {
-        /// Room.
         room_id: RoomId,
-        /// `TimelineItem::id` of the local echo.
         item_id: String,
     },
-    /// Drop a failed local echo.
     DiscardSend {
-        /// Room.
         room_id: RoomId,
-        /// `TimelineItem::id` of the local echo.
         item_id: String,
     },
-    /// Load older events into the selected room's timeline.
     PaginateBackwards {
-        /// Room.
         room_id: RoomId,
     },
     /// Send a read receipt for the newest event.
     MarkRead {
-        /// Room.
         room_id: RoomId,
         /// Also move the read marker.
         fully_read: bool,
@@ -163,442 +131,297 @@ pub enum Command {
     /// Move only the private fully-read marker to the newest event, without
     /// sending a public read receipt.
     MoveReadMarker {
-        /// Room.
         room_id: RoomId,
     },
-    /// Tell the room whether the user is typing.
     SetTyping {
-        /// Room.
         room_id: RoomId,
-        /// Typing now.
         typing: bool,
     },
-    /// Look up room members whose name or ID matches `query`.
     SearchMembers {
-        /// Room.
         room_id: RoomId,
-        /// Text to match.
         query: String,
     },
-    /// Keep `draft` as the room's composer draft in the session store, or
-    /// remove it (`None`).
     SaveDraft {
-        /// Room.
         room_id: RoomId,
-        /// The draft; `None` clears it.
+        /// `None` clears it.
         draft: Option<Draft>,
     },
-    /// Set up recovery; the new key comes back once as
-    /// [`CoreEvent::RecoveryKeyReady`].
+    /// The new key comes back once as [`CoreEvent::RecoveryKeyReady`].
     EnableRecovery,
-    /// Restore secrets with a recovery key or passphrase.
     Recover {
-        /// The key or passphrase.
+        /// The recovery key or the passphrase.
         key: RecoveryKey,
     },
-    /// Replace the recovery key; the new key comes back once as
-    /// [`CoreEvent::RecoveryKeyReady`].
+    /// The new key comes back once as [`CoreEvent::RecoveryKeyReady`].
     ChangeRecoveryKey,
-    /// Create the cross-signing identity.
     BootstrapCrossSigning {
-        /// The account password, when the server asks for it.
         password: Option<Password>,
     },
-    /// Replace the cross-signing identity.
     ResetIdentity {
-        /// The account password, when the server asks for it.
         password: Option<Password>,
     },
-    /// Abort a pending identity reset (OAuth approval).
+    /// Abort a reset that waits for approval in the browser.
     CancelIdentityReset,
-    /// Verify this device against the account's other devices.
     RequestSelfVerification,
-    /// Verify another device of this account.
     RequestDeviceVerification {
-        /// The device.
         device_id: DeviceId,
     },
-    /// Verify another user (in a direct message).
+    /// Runs in a direct message with the user.
     RequestUserVerification {
-        /// The user.
         user_id: UserId,
     },
-    /// Accept an incoming verification request.
     AcceptVerification {
-        /// The flow.
         id: VerificationId,
     },
-    /// Compare emoji instead of scanning (while a QR code is shown).
+    /// Switch from the shown QR code to comparing emoji.
     StartSas {
-        /// The flow.
         id: VerificationId,
     },
     /// The user confirms that the other device shows success after scanning.
     ConfirmQrScanned {
-        /// The flow.
         id: VerificationId,
     },
-    /// The emoji or numbers match.
     ConfirmSas {
-        /// The flow.
         id: VerificationId,
     },
-    /// The emoji or numbers do not match.
     SasMismatch {
-        /// The flow.
         id: VerificationId,
     },
-    /// Cancel a verification, or decline an incoming request.
+    /// Also declines an incoming request.
     CancelVerification {
-        /// The flow.
         id: VerificationId,
     },
-    /// List the account's devices; answered by [`CoreEvent::Devices`].
     ListDevices,
-    /// Rename a device.
     RenameDevice {
-        /// The device.
         device_id: DeviceId,
-        /// The new display name.
         name: String,
     },
-    /// Sign out other devices.
     SignOutDevices {
-        /// The devices.
         device_ids: Vec<DeviceId>,
-        /// The account password, when the server asks for it.
         password: Option<Password>,
     },
     /// Report [`CoreEvent::UserTrust`] for a user now and on every change.
     WatchUserTrust {
-        /// The user.
         user_id: UserId,
     },
-    /// Fetch a media message's thumbnail or file; answered by
-    /// [`CoreEvent::Media`].
     FetchMedia {
-        /// Room.
         room_id: RoomId,
-        /// `TimelineItem::id` of the media message.
         item_id: String,
-        /// Which rendition.
         size: MediaSize,
     },
-    /// Save a media message's file to `path`; answered by
-    /// [`CoreEvent::MediaSaved`] or an [`ActionKind::Media`] failure.
+    /// Answered by [`CoreEvent::MediaSaved`] or an [`ActionKind::Media`]
+    /// failure.
     SaveMedia {
-        /// Room.
         room_id: RoomId,
-        /// `TimelineItem::id` of the media message.
         item_id: String,
-        /// Where to write the file.
         path: PathBuf,
     },
-    /// Send a file as a media message into the selected room (a room that is
-    /// joined but not selected fails with `NoRoomSelected`). With a
-    /// `thread_root` the thread must be open (`OpenThread`), or the upload is
-    /// refused with `NotAllowed`. Failures are `ActionFailed { Upload, .. }`.
+    /// The room must be selected (else `NoRoomSelected`) and a `thread_root`
+    /// open (else `NotAllowed`). Failures are `ActionFailed { Upload, .. }`.
     SendAttachment(OutgoingAttachment),
-    /// Set a room's own notification mode; `None` goes back to the account
-    /// default.
+    /// `None` goes back to the account default.
     SetRoomNotificationMode {
-        /// Room.
         room_id: RoomId,
-        /// The mode, or `None` for the default.
         mode: Option<RoomNotificationModeView>,
     },
-    /// Tag a joined room as a favourite or as low priority, or remove its
-    /// tag (`None` removes whichever is set). A room has one of the two at
-    /// most, so setting one replaces the other. Failures are
-    /// `ActionFailed { RoomTag, .. }`; the room list reports the new tag.
+    /// `None` removes the tag. A room has at most one, so setting one replaces
+    /// the other.
     SetRoomTag {
-        /// Room.
         room_id: RoomId,
-        /// The tag, or `None` to remove it.
         tag: Option<RoomTagView>,
     },
-    /// Set the account default for group rooms or direct messages.
     SetDefaultNotificationMode {
-        /// Direct messages (true) or group rooms (false).
+        /// Direct messages, else group rooms.
         one_to_one: bool,
-        /// The mode.
         mode: RoomNotificationModeView,
     },
-    /// Add a notification keyword.
     AddKeyword {
-        /// The keyword, 1-64 characters.
+        /// 1-64 characters.
         keyword: String,
     },
-    /// Remove a notification keyword.
     RemoveKeyword {
-        /// The keyword.
         keyword: String,
     },
-    /// Create a room; answered by [`CoreEvent::RoomCreated`].
     CreateRoom(CreateRoomRequest),
-    /// Open a direct message with a user, reusing an existing one; answered
-    /// by [`CoreEvent::RoomCreated`].
+    /// Reuses an existing direct message; answered by
+    /// [`CoreEvent::RoomCreated`].
     CreateDm {
-        /// The other user.
         user_id: UserId,
     },
-    /// Join a room by alias, ID or `matrix.to` link; answered by
-    /// [`CoreEvent::RoomJoined`].
     JoinRoom {
         /// `#alias:server`, `!id:server` or a `matrix.to` link.
         target: String,
         /// Servers to try when joining by ID.
         via: Vec<String>,
     },
-    /// Accept an invitation.
     AcceptInvite {
-        /// Room.
         room_id: RoomId,
     },
-    /// Decline an invitation.
     DeclineInvite {
-        /// Room.
         room_id: RoomId,
     },
-    /// Invite a user to a room.
     InviteUser {
-        /// Room.
         room_id: RoomId,
-        /// The user.
         user_id: UserId,
     },
-    /// Leave a room.
     LeaveRoom {
-        /// Room.
         room_id: RoomId,
     },
     /// Report [`CoreEvent::RoomDetails`] for a room now and on every change.
     OpenRoomDetails {
-        /// Room.
         room_id: RoomId,
     },
-    /// Change a room's name.
     SetRoomName {
-        /// Room.
         room_id: RoomId,
-        /// The new name.
         name: String,
     },
-    /// Change a room's topic; `None` clears it.
     SetRoomTopic {
-        /// Room.
         room_id: RoomId,
-        /// The new topic.
+        /// `None` clears it.
         topic: Option<String>,
     },
-    /// Change a room's avatar.
     SetRoomAvatar {
-        /// Room.
         room_id: RoomId,
-        /// The encoded image.
         data: MediaBytes,
-        /// Its MIME type.
         mimetype: String,
     },
-    /// Turn on encryption in a room. This cannot be undone.
+    /// This cannot be undone.
     EnableRoomEncryption {
-        /// Room.
         room_id: RoomId,
     },
-    /// List a room's members; answered by [`CoreEvent::RoomMembers`].
     ListRoomMembers {
-        /// Room.
         room_id: RoomId,
     },
-    /// Change the user's display name.
     SetDisplayName {
-        /// The new name.
         name: String,
     },
-    /// Change the user's avatar.
     SetAvatar {
-        /// The encoded image.
         data: MediaBytes,
-        /// Its MIME type.
         mimetype: String,
     },
-    /// Remove the user's avatar.
     RemoveAvatar,
-    /// Open a thread in a second timeline, closing any other one.
+    /// Opens a second timeline, closing any other thread.
     ///
-    /// The thread's items have IDs of the form `thread:{root}:{n}`: an item
-    /// command (react, redact, edit, fetch, save, retry, discard) with an ID of
-    /// another thread, or of a thread that is not open, fails with
-    /// `ItemNotFound`.
+    /// The thread's items have IDs of the form `thread:{root}:{n}`; an item
+    /// command for a thread that is not open fails with `ItemNotFound`.
     OpenThread {
-        /// Room.
         room_id: RoomId,
-        /// The thread's root event.
         root: EventId,
     },
-    /// Close the open thread.
     CloseThread,
-    /// Load older events of the open thread.
     PaginateThread {
-        /// Room.
         room_id: RoomId,
-        /// The thread's root event.
         root: EventId,
     },
-    /// Log out and delete the local session.
+    /// Also deletes the local session.
     Logout,
-    /// Stop the engine.
     Shutdown,
 
-    // Calls (Phase 6). One call at a time; joining another room leaves the
-    // current call first.
-    /// Join (or start) the MatrixRTC session of a room.
+    /// Join or start the room's MatrixRTC session, leaving the current call
+    /// first.
     JoinCall {
-        /// Room of the call.
         room_id: RoomId,
-        /// Voice or video; written to our membership and ring.
         intent: CallIntent,
     },
-    /// Leave the current call.
     LeaveCall,
-    /// Decline the ringing call in `room_id` (on every device of this user).
+    /// For every device of this user.
     DeclineCall {
-        /// Room that rings.
         room_id: RoomId,
     },
-    /// Stop the ringtone of the rooms ringing now, and keep their rings
-    /// (they can still be answered or declined). A later ring sounds again.
+    /// Stops the ringtone, not the rings; a later ring sounds again.
     SilenceRinging,
-    /// Mute or unmute the microphone in the current call.
     SetMicMuted(bool),
-    /// Deafen: play nothing and mute the microphone (Discord semantics).
+    /// Plays nothing and mutes the microphone.
     SetDeafened(bool),
-    /// Push-to-talk key or button state, from any source (hotkey, gamepad,
-    /// window key). Ignored unless the input mode is push-to-talk.
+    /// From any source (hotkey, gamepad, window key). Ignored unless the input
+    /// mode is push-to-talk.
     PushToTalk {
-        /// Held down.
         pressed: bool,
     },
-    /// Playback volume for one user's voice or screen-share sound,
-    /// percent (0..=200); remembered.
+    /// Remembered across calls.
     SetUserVolume {
-        /// Account.
         user_id: UserId,
-        /// Their voice, or their screen share's sound.
         source: SoundSource,
-        /// Percent; 100 is unchanged.
+        /// 0 to 200; 100 is unchanged.
         percent: u16,
     },
-    /// Whether to clean one user's voice ([`RemoteCleaning`]); remembered.
+    /// Remembered across calls.
     SetUserCleaning {
-        /// Account.
         user_id: UserId,
-        /// Automatic follows the global switch.
         cleaning: VoiceCleaning,
     },
-    /// Re-enumerate audio devices; answered by `AudioDevices`.
     ListAudioDevices,
-    /// Ask for the current settings; answered by `AudioSettings`.
     GetAudioSettings,
-    /// Find which GPU backends can run speech enhancement here (the first
-    /// time takes about a second); answered by `GpuEnhancement`.
+    /// Answered by [`CoreEvent::GpuEnhancement`]; the first probe takes about a
+    /// second.
     ProbeGpuEnhancement,
 
-    // Updates (Phase 7).
-    /// Ask GitHub for the latest release of Twicecat now; answered by
-    /// `UpdateAvailable` or `UpToDate`, or by nothing when GitHub gives no
-    /// answer. Nothing is downloaded.
+    /// Answered by [`CoreEvent::UpdateAvailable`] or [`CoreEvent::UpToDate`],
+    /// or by nothing when GitHub gives no answer. Downloads nothing.
     CheckForUpdates,
-    /// Check once a day from now on (the user turned the check on): the
-    /// first check when one is due after `last_checked_at` (seconds since
-    /// the Unix epoch, 0 for never; see `update_check_due`), each announced
-    /// by `UpdateChecked` before its answer. Replaces an earlier schedule.
+    /// Check once a day from now on, first when one is due after
+    /// `last_checked_at` (seconds since the Unix epoch, 0 for never). Each
+    /// check is announced by [`CoreEvent::UpdateChecked`]. Replaces an earlier
+    /// schedule.
     ScheduleUpdateChecks {
-        /// When the last check was sent.
         last_checked_at: u64,
     },
-    /// No more scheduled checks (the user turned the check off).
     StopUpdateChecks,
-    /// Download, verify and swap in the newer AppImage that an
-    /// `UpdateAvailable { installable: true, .. }` announced; answered by
-    /// `UpdateInstalled` or `UpdateInstallFailed`. The app restarts into it.
+    /// Download, verify and swap in the AppImage announced as `installable`;
+    /// answered by [`CoreEvent::UpdateInstalled`] or
+    /// [`CoreEvent::UpdateInstallFailed`].
     InstallUpdate,
-    /// Replace all audio settings. They are validated, applied (to a running
-    /// call too), saved, and echoed back as `AudioSettings`.
+    /// Replaces all of them: validated, applied (also to a running call), saved
+    /// and echoed as [`CoreEvent::AudioSettings`].
     UpdateAudioSettings(AudioSettings),
-    /// Open the microphone without a call: level meter and, when `loopback`
-    /// is set, hear yourself through the processing chain.
+    /// Opens the microphone without a call, for the level meter.
     StartMicTest {
         /// Play the processed microphone back.
         loopback: bool,
     },
-    /// Close the mic test.
     StopMicTest,
 
-    // Video (Phase 9). Until the video tasks land, the ones that need real
-    // cameras, screens, settings or encoders answer
-    // `CoreError::NotSupported`; with `CoreConfig::video` set to
-    // `VideoBackend::TestPattern` the cameras and screens are a test
-    // pattern.
-    /// Re-enumerate cameras; answered by `VideoDevices`.
     ListVideoDevices,
-    /// List the monitors and windows for our own picker; answered by
-    /// `ScreenSources` (empty with `system_picker` where the system picks).
+    /// For our own picker; empty with `system_picker` where the system shows
+    /// its own.
     ListScreenSources,
-    /// Turn the camera on in the current call.
     StartCamera {
-        /// The camera; the one in the settings (or the default) when `None`.
+        /// `None` uses the camera in the settings, else the default.
         device: Option<VideoDeviceId>,
-        /// Quality.
         quality: VideoQuality,
     },
-    /// Turn the camera off.
     StopCamera,
-    /// Share a screen or window in the current call (one share at a time).
+    /// One share at a time.
     StartScreenShare {
-        /// From `ListScreenSources`; `None` where the system shows its own
-        /// picker.
+        /// `None` where the system shows its own picker.
         source: Option<ScreenSourceId>,
-        /// Quality.
         quality: VideoQuality,
-        /// Send the shared sound too (without our own call's sound).
+        /// Also send the shared sound, without our own call's.
         audio: bool,
     },
-    /// Stop sharing.
     StopScreenShare,
-    /// How a track is shown, so the call server sends the right layer:
-    /// its size on screen in physical pixels, or hidden.
+    /// The size on screen in physical pixels, so the call server sends the
+    /// right layer.
     SetVideoView {
-        /// The track.
         track: VideoTrackId,
-        /// Width on screen, physical pixels.
         width: u32,
-        /// Height on screen, physical pixels.
         height: u32,
-        /// Shown at all.
         visible: bool,
     },
-    /// Ask for the current video settings; answered by `VideoSettings`.
     GetVideoSettings,
-    /// Replace the video settings; validated, applied, saved, and echoed as
-    /// `VideoSettings`.
+    /// Validated, applied, saved and echoed as [`CoreEvent::VideoSettings`].
     UpdateVideoSettings(VideoSettings),
-    /// Find the encoders this machine has; answered by `VideoEncoders`.
     ProbeVideoEncoders,
-    /// Open a camera without a call, for a preview; answered by
-    /// `CameraPreview`.
+    /// Opens the camera without a call.
     StartCameraPreview {
-        /// The camera; the one in the settings (or the default) when `None`.
+        /// `None` uses the camera in the settings, else the default.
         device: Option<VideoDeviceId>,
-        /// Quality.
         quality: VideoQuality,
     },
-    /// Close the preview.
     StopCameraPreview,
 }
 
-// Manual impl: message text, reaction keys, reasons and queries are user
-// content and must not reach logs.
+// Manual impl: user content must not reach logs.
 impl fmt::Debug for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -980,373 +803,266 @@ impl fmt::Debug for Command {
     }
 }
 
-/// A notification from the engine to the front end.
 #[derive(Clone, Debug)]
 pub enum CoreEvent {
-    /// No stored session exists.
     NoSession,
-    /// A session is active.
     LoggedIn {
-        /// Account.
         user_id: UserId,
-        /// This device.
         device_id: DeviceId,
-        /// True when restored rather than freshly logged in.
         restored: bool,
     },
-    /// Login failed.
     LoginFailed(CoreError),
-    /// Open this URL in a browser to continue OAuth login.
     OAuthUrl(AuthUrl),
-    /// The session was ended by logout.
     LoggedOut,
     /// The server rejected the session token.
     SessionExpired,
-    /// Sync state changed.
     SyncState(SyncState),
-    /// Room list changed.
     RoomListChanged(Vec<ListDiff<RoomSummary>>),
-    /// The room list finished its initial load.
     RoomListLoaded {
-        /// Number of rooms the server reported, when known.
+        /// As the server reported it, when known.
         total_rooms: Option<u32>,
     },
     /// Answer to [`Command::FetchAvatars`] for one avatar.
     Avatar {
-        /// The requested avatar.
         id: AvatarId,
-        /// The image bytes, or `None` when it is unavailable.
+        /// `None` when it is unavailable.
         image: Option<AvatarImage>,
     },
     /// Selected room's timeline changed.
     TimelineDiff {
-        /// Room.
         room_id: RoomId,
-        /// Changes, in order.
         diffs: Vec<ListDiff<TimelineItem>>,
     },
-    /// A message could not be sent.
     SendFailed {
-        /// Room.
         room_id: RoomId,
-        /// Why.
         error: CoreError,
     },
-    /// Back-pagination of a room changed state.
     Pagination {
-        /// Room.
         room_id: RoomId,
-        /// The new state.
         state: PaginationState,
     },
-    /// Who is typing in a room (other users only).
+    /// Other users only; replaces the previous list.
     Typing {
-        /// Room.
         room_id: RoomId,
-        /// The users, replacing the previous list.
         users: Vec<TypingUser>,
     },
     /// Answer to [`Command::SearchMembers`].
     Members {
-        /// Room.
         room_id: RoomId,
-        /// The query this answers. A [`MessageText`], so that `Debug` does
-        /// not print what the user typed.
+        /// The query this answers; a [`MessageText`], so that `Debug` hides it.
         query: MessageText,
-        /// Matching members.
         members: Vec<Member>,
     },
-    /// The stored composer draft of a room just opened; sent after the
-    /// room's first timeline items, only when there is one.
+    /// Sent after the opened room's first timeline items, only when it has a
+    /// draft.
     DraftLoaded {
-        /// Room.
         room_id: RoomId,
-        /// The draft.
         draft: Draft,
     },
-    /// An action on a room or item failed. Actions that belong to no room
-    /// (recovery, cross-signing, verification, devices) carry an empty
-    /// `room_id`.
+    /// `room_id` is empty for actions that belong to no room (recovery,
+    /// devices).
     ActionFailed {
-        /// Room.
         room_id: RoomId,
-        /// Which action.
         action: ActionKind,
-        /// Why.
         error: CoreError,
     },
-    /// The account's security state, sent after login or restore and on every
-    /// change.
+    /// Sent after login or restore and on every change.
     Security(SecurityStatus),
-    /// Progress of setting recovery up.
     RecoveryProgress(RecoveryProgress),
-    /// A new recovery key. Show it once; the core never stores it.
+    /// Show it once; the core never stores it.
     RecoveryKeyReady(RecoveryKey),
-    /// [`Command::Recover`] succeeded.
     Recovered,
-    /// [`Command::ResetIdentity`] succeeded. The [`CoreEvent::Security`]
-    /// status after the reset was sent before it, and the next security
-    /// command may start. A status alone cannot mark the end: on a new
-    /// account the status before the reset can equal the one after it.
+    /// The reset succeeded and the next security command may start. Sent after
+    /// the new [`CoreEvent::Security`] status, which cannot mark the end
+    /// itself: on a new account it can equal the old one.
     IdentityReset,
     /// The action needs the account password; resend the command with it.
     ReauthRequired {
-        /// The action that was refused.
         action: ReauthAction,
     },
-    /// Open this account-management URL in a browser to approve the action
-    /// (OAuth sessions).
+    /// Open it in a browser to approve the action (OAuth sessions).
     OpenAccountManagement(AuthUrl),
-    /// A verification request arrived or was started.
     VerificationRequested {
-        /// The flow.
         id: VerificationId,
-        /// The other side.
         peer: VerificationPeer,
     },
-    /// A verification flow moved to a new phase.
     Verification {
-        /// The flow.
         id: VerificationId,
-        /// The new phase.
         phase: VerificationPhase,
     },
     /// Answer to [`Command::ListDevices`].
     Devices(Vec<DeviceSummary>),
-    /// A watched user's trust, now or after a change.
     UserTrust {
-        /// The user.
         user_id: UserId,
-        /// Their trust.
         trust: UserTrust,
     },
     /// Answer to [`Command::FetchMedia`].
     Media {
-        /// Room.
         room_id: RoomId,
-        /// `TimelineItem::id` of the media message.
         item_id: String,
-        /// Which rendition was asked for.
         size: MediaSize,
-        /// The bytes, or why there are none.
         result: Result<MediaBytes, CoreError>,
     },
-    /// [`Command::SaveMedia`] wrote the file.
     MediaSaved {
-        /// Room.
         room_id: RoomId,
-        /// `TimelineItem::id` of the media message.
         item_id: String,
     },
-    /// The server's upload limit, sent after login or restore.
+    /// Sent after login or restore.
     MediaLimits {
-        /// Largest upload in bytes, when the server says.
+        /// `None` when the server gives no limit.
         max_upload_bytes: Option<u64>,
     },
-    /// A notification to show; the front end decides whether to.
+    /// The front end decides whether to show it.
     Notification(NotificationView),
-    /// The account's notification defaults and keywords, sent after login or
-    /// restore and on every change.
+    /// Sent after login or restore and on every change.
     NotificationSettings(NotificationSettingsView),
-    /// Unread totals over all joined, non-muted rooms, for the tray badge.
+    /// Over all joined, non-muted rooms, for the tray badge.
     UnreadTotals {
-        /// Unread notifications.
         notifications: u64,
-        /// Unread highlights.
         highlights: u64,
     },
-    /// Unread counts per space and for the rooms in no space (the Home
-    /// badge), over all joined rooms, muted ones left out. Sent by the
-    /// rules of `UnreadTotals`: at most once a second, only on a change.
+    /// Over all joined rooms, muted ones left out. Sent at most once a second,
+    /// only on a change.
     SpaceUnread {
-        /// One entry per known space (top-level and sub-space), by ID.
+        /// Top-level spaces and sub-spaces.
         spaces: Vec<SpaceUnreadView>,
         /// Rooms in no space, direct messages included.
         outside: UnreadCountsView,
     },
-    /// A room was created.
+    /// Answer to [`Command::CreateRoom`] and [`Command::CreateDm`], also when
+    /// the direct message existed.
     RoomCreated {
-        /// The new room.
         room_id: RoomId,
     },
-    /// A room was joined.
+    /// Answer to [`Command::JoinRoom`] and [`Command::AcceptInvite`].
     RoomJoined {
-        /// The room.
         room_id: RoomId,
     },
-    /// A room's settings, after [`Command::OpenRoomDetails`] and on every
-    /// change.
+    /// Answers [`Command::OpenRoomDetails`]; sent again on every change.
     RoomDetails(RoomDetailsView),
     /// Answer to [`Command::ListRoomMembers`].
     RoomMembers {
-        /// Room.
         room_id: RoomId,
-        /// Members, sorted by role then name; at most 5,000.
+        /// Sorted by role, then name; at most 5,000.
         members: Vec<RoomMemberView>,
-        /// There were more members than the list holds.
         truncated: bool,
     },
-    /// The user's own profile, sent after login or restore and on change.
+    /// Sent after login or restore and on every change.
     OwnProfile(OwnProfileView),
-    /// The spaces the user has joined.
     Spaces(Vec<SpaceView>),
-    /// The open thread's timeline changed.
     ThreadDiff {
-        /// Room.
         room_id: RoomId,
-        /// The thread's root event.
         root: EventId,
-        /// Changes, in order.
         diffs: Vec<ListDiff<TimelineItem>>,
     },
-    /// Back-pagination of the open thread changed state.
     ThreadPagination {
-        /// Room.
         room_id: RoomId,
-        /// The thread's root event.
         root: EventId,
-        /// The new state.
         state: PaginationState,
     },
-    /// Any other error.
     Error(CoreError),
 
-    // Calls (Phase 6).
-    /// The local call state changed.
     CallState(CallState),
-    /// Participants of the current call changed (including this device).
+    /// Including this device.
     CallParticipants {
-        /// Room of the call.
         room_id: RoomId,
-        /// Changes, in order.
         diffs: Vec<ListDiff<Participant>>,
     },
-    /// Who is in a room's call; sent when the device count or the set of
-    /// people changes, for the room list (voice rooms). Zero means the call
-    /// ended.
+    /// Sent when the device count or the set of people changes. Zero
+    /// `participants` means the call ended.
     ActiveCall {
-        /// Room.
         room_id: RoomId,
-        /// Devices in the call.
+        /// Devices, not people.
         participants: u32,
-        /// The distinct users in the call, in join order, at most
-        /// [`MAX_CALL_MEMBERS`]. Not who speaks or is muted: that is known
-        /// only for the call this device is in ([`CoreEvent::CallParticipants`]).
+        /// Distinct users in join order, at most [`MAX_CALL_MEMBERS`]. Who
+        /// speaks or is muted is known only for our own call
+        /// ([`CoreEvent::CallParticipants`]).
         members: Vec<CallMemberView>,
     },
-    /// Someone rings this user, or (with `ring: false`) lets them know a
-    /// call started in a group room.
-    ///
-    /// A ring also plays a ringtone on the output device
-    /// ([`AudioSettings::ringtone`]) until the ringing stops
-    /// ([`CoreEvent::RingingStopped`]), the user joins a call, or
+    /// A `ring` plays a ringtone ([`AudioSettings::ringtone`]) until
+    /// [`CoreEvent::RingingStopped`], a joined call or
     /// [`Command::SilenceRinging`]; never while this device is in a call.
+    ///
+    /// Without `ring`, a call merely started in a group room.
     IncomingCall {
-        /// Room that rings.
         room_id: RoomId,
-        /// Who started the call.
         caller: UserId,
-        /// Voice or (later) video.
         intent: CallIntent,
-        /// A ring (a DM call); `false` for a quiet notification.
         ring: bool,
     },
-    /// Someone declined the ring of the call we started.
+    /// Someone declined our ring.
     CallDeclined {
-        /// Room of the call.
         room_id: RoomId,
-        /// Who declined.
         user_id: UserId,
     },
-    /// The ringing in a room stopped: declined (maybe on another device),
-    /// answered, or timed out.
+    /// Declined (maybe on another device), answered or timed out.
     RingingStopped {
-        /// Room.
         room_id: RoomId,
     },
-    /// Audio devices, answering `ListAudioDevices` or after a hot-plug.
+    /// Answers [`Command::ListAudioDevices`]; also sent after a hot-plug.
     AudioDevices(AudioDevices),
-    /// The effective audio settings.
+    /// The effective settings, after validation.
     AudioSettings(AudioSettings),
-    /// Microphone level (about 20 Hz while the microphone is open).
+    /// About 20 Hz while the microphone is open.
     InputLevel(InputLevel),
-    /// Processing statistics (about 1 Hz while the microphone is open).
+    /// About 1 Hz while the microphone is open.
     AudioStats(AudioStats),
-    /// GPU speech enhancement: answering `ProbeGpuEnhancement`, and when
-    /// where DeepFilterNet3 runs changes.
+    /// Answers [`Command::ProbeGpuEnhancement`]; also sent when where
+    /// DeepFilterNet3 runs changes.
     GpuEnhancement(GpuEnhancement),
 
-    // Updates (Phase 7).
-    /// A newer release exists, answering `CheckForUpdates`.
     UpdateAvailable {
-        /// Its version, such as `0.2.0`.
+        /// Such as `0.2.0`.
         version: String,
-        /// Its page: `<repository>/releases/tag/v<version>` on github.com.
+        /// `<repository>/releases/tag/v<version>` on github.com.
         url: String,
-        /// This AppImage can install it itself (`InstallUpdate`).
+        /// This AppImage can install it itself ([`Command::InstallUpdate`]).
         installable: bool,
     },
-    /// No newer release, answering `CheckForUpdates`.
     UpToDate,
-    /// The newer AppImage is in place of this one; it runs after a restart.
+    /// The new version runs after a restart.
     UpdateInstalled {
-        /// Its version.
         version: String,
     },
-    /// The newer AppImage could not be downloaded, verified or put in place;
-    /// the running one is unchanged.
+    /// The running AppImage is unchanged.
     UpdateInstallFailed,
-    /// A scheduled check is being sent now (seconds since the Unix epoch),
-    /// for the app to keep with its settings.
+    /// A scheduled check is being sent now; the app stores the time.
     UpdateChecked {
-        /// When.
+        /// Seconds since the Unix epoch.
         at: u64,
     },
 
-    // Video (Phase 9).
-    /// Cameras, answering `ListVideoDevices` or after a hot-plug.
+    /// Answers [`Command::ListVideoDevices`]; also sent after a hot-plug.
     VideoDevices(VideoDevices),
-    /// What can be shared, answering `ListScreenSources`.
     ScreenSources(ScreenSources),
-    /// The effective video settings.
+    /// The effective settings, after validation.
     VideoSettings(VideoSettings),
-    /// What the core changed in video settings it was given (a value out of
-    /// bounds, a pair with half missing), after the `VideoSettings` that
+    /// What validation changed, after the [`CoreEvent::VideoSettings`] that
     /// holds the result. Not sent when nothing changed.
     VideoSettingsAdjusted(Vec<VideoAdjustment>),
-    /// What our video is really sent as, after a camera or share started: the
-    /// settings asked for more than the encoder takes, or a codec the
-    /// encoder lacks. Not sent when it is as asked.
+    /// What our video is really sent as, when the encoder cannot do what the
+    /// settings ask. Not sent when it is as asked.
     VideoSending {
-        /// Which track.
         kind: VideoKind,
-        /// What differs from the settings.
         changes: Vec<VideoAdjustment>,
     },
-    /// The video tracks of the current call changed (ours included); the
-    /// whole list.
+    /// The whole list, ours included.
     VideoTracks {
-        /// Room of the call.
         room_id: RoomId,
-        /// Every video track.
         tracks: Vec<VideoTrackView>,
     },
-    /// Frames for a track listed in `VideoTracks`; sent once per track. The
-    /// feed ends when the track does.
+    /// Sent once per track listed in `VideoTracks`; the feed ends when the
+    /// track does.
     VideoFeed {
-        /// The track.
         track: VideoTrackId,
-        /// Its frames.
         feed: VideoFeed,
     },
-    /// Frames of the camera preview (`StartCameraPreview`).
     CameraPreview(VideoFeed),
-    /// Our own camera and share in the current call.
     LocalVideo(LocalVideo),
-    /// The encoders, answering `ProbeVideoEncoders` and when the one in use
+    /// Answers [`Command::ProbeVideoEncoders`]; also sent when the one in use
     /// changes.
     VideoEncoders(VideoEncoders),
-    /// Video statistics (about 1 Hz during a call with video).
+    /// About 1 Hz during a call with video.
     VideoStats(VideoStats),
 }
 

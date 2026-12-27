@@ -1,18 +1,12 @@
 //! Ringing (MSC4075 call notifications, MSC4310 declines) in matrix-js-sdk
-//! v43's format, as Element Call 0.26.1 sends them:
+//! v43's format, as Element Call 0.26.1 sends them. The first member to join
+//! sends the notification, referencing its membership event; a callee's decline
+//! references the notification.
 //!
-//! - the first member to join sends `org.matrix.msc4075.rtc.notification`
-//!   (`ring` in a DM, `notification` elsewhere), mentioning the room and
-//!   referencing its membership event, valid for 90 s;
-//! - a callee declines with `org.matrix.msc4310.rtc.decline`, referencing
-//!   the notification.
-//!
-//! Receiving follows js-sdk's `parseCallNotificationContent` rules: not our
-//! own, not expired, mentioning us (or the room, if the sender may notify
-//! it), and we are not already in the call. One difference: js-sdk also
-//! requires an open `org.matrix.msc4143.rtc.slot` state event, which
-//! Element Call 0.26.1 never creates for `m.call.member` calls, so a missing
-//! slot event counts as open here (a closed one still stops the ring).
+//! Receiving follows js-sdk's `parseCallNotificationContent`, with one
+//! difference: js-sdk also requires an open `org.matrix.msc4143.rtc.slot` state
+//! event, which Element Call never creates for `m.call.member` calls, so a
+//! missing slot event counts as open here (a closed one still stops the ring).
 //! Sticky events (MSC4354) are not used: notifications go out as regular
 //! events, js-sdk's fallback.
 
@@ -20,13 +14,11 @@ use serde_json::{Value, json};
 
 use crate::api::CallIntent;
 
-/// The notification event type.
 pub(crate) const NOTIFICATION_EVENT: &str = "org.matrix.msc4075.rtc.notification";
-/// The decline event type.
 pub(crate) const DECLINE_EVENT: &str = "org.matrix.msc4310.rtc.decline";
-/// The slot state event type (MSC4143).
+/// MSC4143.
 pub(crate) const SLOT_EVENT: &str = "org.matrix.msc4143.rtc.slot";
-/// The room call's slot ID (`m.call` application, `ROOM` id).
+/// The room's call: application `m.call`, ID `ROOM`.
 pub(crate) const SLOT_ID: &str = "m.call#ROOM";
 /// How long our notification rings (js-sdk `notificationLifetimeMs`).
 const LIFETIME_MS: u64 = 90_000;
@@ -36,7 +28,7 @@ pub(crate) const MAX_LIFETIME_MS: u64 = 120_000;
 /// server's counts instead.
 const MAX_SENDER_TS_AHEAD_MS: u64 = 20_000;
 
-/// Our notification for a call we started, referencing our membership.
+/// `ring` rings, otherwise the notification is quiet.
 pub(crate) fn notification_content(
     membership_event_id: &str,
     ring: bool,
@@ -55,7 +47,6 @@ pub(crate) fn notification_content(
     })
 }
 
-/// Our decline of `notification_event_id`.
 pub(crate) fn decline_content(notification_event_id: &str) -> Value {
     json!({
         "m.relates_to": { "event_id": notification_event_id, "rel_type": "m.reference" },
@@ -81,28 +72,24 @@ pub(crate) fn expiry_ms(
         .min(now_ms.saturating_add(MAX_LIFETIME_MS))
 }
 
-/// A valid incoming notification.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Incoming {
     /// `ring` rather than a quiet `notification`.
     pub ring: bool,
-    /// When it stops ringing, ms since the epoch.
+    /// Since the epoch.
     pub expires_ms: u64,
-    /// A voice or a video call (`m.call.intent`).
     pub intent: CallIntent,
 }
 
-/// What the receiving rules need besides the event.
 pub(crate) struct Callee<'a> {
     pub own_user: &'a str,
     pub now_ms: u64,
-    /// The sender may notify the whole room (power levels).
+    /// By the room's power levels.
     pub sender_may_notify_room: bool,
 }
 
-/// Checks a notification against the receiving rules that need no room
-/// state beyond the sender's power. Being in the call already, a decline,
-/// and the slot are checked by the caller.
+/// Checks the receiving rules that need no room state beyond the sender's
+/// power. The caller checks the rest: already in the call, declined, slot open.
 pub(crate) fn parse_notification(
     sender: &str,
     origin_server_ts: u64,
@@ -163,8 +150,7 @@ pub(crate) fn parse_notification(
     })
 }
 
-/// Whether a slot event's content leaves the call slot open. `None` (no
-/// slot event) counts as open, unlike js-sdk; see the module docs.
+/// `None` (no slot event) counts as open, unlike js-sdk; see the module docs.
 pub(crate) fn slot_open(content: Option<&Value>) -> bool {
     let Some(content) = content else {
         return true;
@@ -177,7 +163,6 @@ pub(crate) fn slot_open(content: Option<&Value>) -> bool {
             == Some("m.call")
 }
 
-/// The notification a decline answers, if it is one.
 pub(crate) fn declined_notification(content: &Value) -> Option<&str> {
     let relation = content.get("m.relates_to")?;
     if relation.get("rel_type")?.as_str()? != "m.reference" {

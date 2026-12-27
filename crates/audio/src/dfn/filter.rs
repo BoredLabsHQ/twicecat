@@ -1,7 +1,5 @@
-//! One voice's DeepFilterNet3: the networks on the CPU (tract), or, with
-//! the `onnxruntime` feature, as one stateful graph on a GPU, the CPU
-//! graphs staying loaded to take over if the GPU fails or falls behind. A
-//! GPU that fell behind is tried again later (see `super::gpu::Retry`); one
+//! One voice's DeepFilterNet3, on the CPU (tract) or on a GPU with the CPU
+//! graphs ready to take over. A GPU that fell behind is tried again later; one
 //! that failed is not.
 
 use std::path::Path;
@@ -14,8 +12,8 @@ use super::{DeepFilterBackend, DeepFilterStatus};
 use crate::AudioError;
 use crate::frame::Frame;
 
-/// DeepFilterNet3's networks, compiled once: every [`DeepFilter`] made from
-/// it (one per voice) shares them and keeps only its own state.
+/// The networks, compiled once: every [`DeepFilter`] made from it shares them
+/// and keeps only its own state.
 #[derive(Clone)]
 pub struct DeepFilterModel {
     cfg: Config,
@@ -23,18 +21,15 @@ pub struct DeepFilterModel {
 }
 
 impl DeepFilterModel {
-    /// Loads and compiles the models from `dir`. Slow (seconds in a debug
-    /// build): call it off the audio thread.
+    /// Slow (seconds in a debug build): call it off the audio thread.
     pub fn load(dir: &Path) -> Result<Self, AudioError> {
         let cfg = Config::load(dir)?;
         let plans = Arc::new(model::load(dir, &cfg)?);
         Ok(Self { cfg, plans })
     }
 
-    /// A filter with its own state, on the CPU. Cheap next to [`load`]
-    /// (no compilation), but it allocates: not on the audio thread.
-    ///
-    /// [`load`]: Self::load
+    /// A CPU filter with its own state. Cheap next to [`load`](Self::load), but
+    /// it allocates: not on the audio thread.
     pub fn filter(&self, attenuation_limit_db: f32) -> Result<DeepFilter, AudioError> {
         Ok(DeepFilter {
             dsp: Dsp::new(&self.cfg, attenuation_limit_db),
@@ -47,20 +42,16 @@ impl DeepFilterModel {
     }
 }
 
-/// The GPU side of a [`DeepFilter`].
 #[cfg(feature = "onnxruntime")]
 struct OnGpu {
     graph: super::stateful::StatefulGraph,
     deadline: super::gpu::Deadline,
-    /// Given up on: kept until the filter is dropped (off the processing
-    /// thread, see `crate::Enhancer`), as tearing down a GPU session there
-    /// would stall the audio.
+    /// Given up on, but kept until the filter is dropped off the processing
+    /// thread: tearing down a GPU session there would stall the audio.
     abandoned: bool,
-    /// When to try it again after it fell behind.
     retry: super::gpu::Retry,
 }
 
-/// DeepFilterNet3 on 48 kHz mono 10 ms frames.
 pub struct DeepFilter {
     cfg: Config,
     dsp: Dsp,
@@ -71,22 +62,16 @@ pub struct DeepFilter {
 }
 
 impl DeepFilter {
-    /// Loads the models from `dir` for one filter (see [`DeepFilterModel`]
-    /// to make several). Slow (seconds in a debug build): call it off the
-    /// audio thread.
+    /// For one filter; [`DeepFilterModel`] makes several. Slow (seconds in a
+    /// debug build): call it off the audio thread.
     pub fn load(dir: &Path, attenuation_limit_db: f32) -> Result<Self, AudioError> {
         DeepFilterModel::load(dir)?.filter(attenuation_limit_db)
     }
 
-    /// Loads the models from `dir` (as [`load`]) and the stateful graph
-    /// `stateful_model` on the first of `prefer` that starts, then warms it
-    /// up. Returns the filter and the accelerator it runs on; `None` when
-    /// none started or the warmed-up GPU is still too slow (the
-    /// [`status`] says which), and the CPU graphs run. Slower than [`load`]
-    /// (seconds the first time on a machine): call it off the audio thread.
-    ///
-    /// [`load`]: Self::load
-    /// [`status`]: Self::status
+    /// Also opens the stateful graph on the first of `prefer` that starts, and
+    /// warms it up. No accelerator is returned when none started or it is too
+    /// slow ([`status`](Self::status) says which); the CPU graphs run then.
+    /// Slower than [`load`](Self::load): call it off the audio thread.
     #[cfg(feature = "onnxruntime")]
     pub fn load_gpu(
         dir: &Path,
@@ -132,8 +117,7 @@ impl DeepFilter {
         Ok((filter, Some(accelerator)))
     }
 
-    /// Which of `candidates` run the stateful graph here: each is opened
-    /// and runs one frame. Slow (a second or so with CUDA); call it off the
+    /// Which of `candidates` run the stateful graph here. Slow: call it off the
     /// audio thread, and not while a GPU filter runs (a CUDA graph capture
     /// forbids other threads' CUDA calls).
     #[cfg(feature = "onnxruntime")]
@@ -166,15 +150,14 @@ impl DeepFilter {
             .collect()
     }
 
-    /// Where the networks run; the handle follows a fallback to the CPU,
-    /// and a return to the GPU, while the filter runs.
+    /// The handle follows a fallback to the CPU, and a return to the GPU, while
+    /// the filter runs.
     pub fn status(&self) -> DeepFilterStatus {
         self.status.clone()
     }
 
-    /// Hands the frames to the CPU as if the GPU had fallen behind, with
-    /// its next try due at once. Only with the `test-fakes` feature, for
-    /// the GPU tests; not part of the audio crate's API.
+    /// For the GPU tests: gives up on the GPU as too slow, its next try due at
+    /// once.
     #[cfg(all(feature = "onnxruntime", feature = "test-fakes"))]
     pub fn fall_behind(&mut self) {
         if let Some(gpu) = self.gpu.as_mut() {
@@ -185,20 +168,18 @@ impl DeepFilter {
         }
     }
 
-    /// How late the output is, in samples: one hop for the STFT, plus the
-    /// networks' lookahead.
+    /// One hop for the STFT, plus the networks' lookahead.
     pub fn latency_samples(&self) -> usize {
         self.dsp.latency_samples()
     }
 
-    /// Most attenuation applied, dB (100 or more: no limit).
+    /// dB (100 or more: no limit).
     pub fn set_attenuation_limit(&mut self, db: f32) {
         self.dsp.set_attenuation_limit(db);
     }
 
-    /// Cleans one frame in place (it comes out [`latency_samples`] late).
-    ///
-    /// [`latency_samples`]: Self::latency_samples
+    /// In place; the output comes [`latency_samples`](Self::latency_samples)
+    /// late.
     pub fn process(&mut self, frame: &mut Frame) -> Result<(), AudioError> {
         self.dsp.analyse(&self.cfg, frame);
         self.infer()?;
@@ -206,16 +187,15 @@ impl DeepFilter {
         Ok(())
     }
 
-    /// Runs the networks on the current features, on the GPU while it
-    /// keeps up, else on the CPU.
+    /// On the GPU while it keeps up, else on the CPU.
     fn infer(&mut self) -> Result<(), AudioError> {
         #[cfg(feature = "onnxruntime")]
         if let Some(gpu) = self.gpu.as_mut() {
             use super::gpu::{GPU_LATE_LIMIT, GPU_WINDOW};
             let now = std::time::Instant::now();
             if gpu.abandoned && gpu.retry.due(now) {
-                // From a clean state: the GPU's is as old as when it was
-                // given up on. A failed reset waits for the next try.
+                // The GPU's state is as old as when it was given up on. A
+                // failed reset waits for the next try.
                 if gpu.graph.reset().is_ok() {
                     tracing::info!("DeepFilterNet tries the GPU again");
                     gpu.deadline.reset();

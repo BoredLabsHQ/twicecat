@@ -1,22 +1,10 @@
-//! Video in calls (plan Phase 9 Task 5): the call's video tracks, ours and
-//! everyone else's on every SFU connection, reported as `VideoTracks` with
-//! a [`VideoFeed`] per track, and their statistics about once a second.
+//! Video in calls: the call's video tracks, ours and everyone else's on every
+//! SFU connection, reported with a [`VideoFeed`] per track and statistics.
 //!
-//! We send raw frames into LiveKit's video source ([`FramePusher`]);
-//! LiveKit encodes them with the encoder [`super::encoder`] picks (NVENC or
-//! VideoToolbox H.264, else libwebrtc's VP8) and makes the simulcast layers.
-//! The frames come from the test pattern
-//! ([`VideoBackend::TestPattern`](crate::api::VideoBackend)) or from a
-//! screen capture ([`super::capture`], Task 8). A hardware encoder that
-//! stops, or that LiveKit replaced, is reported to the engine
-//! ([`MediaNotice::EncoderLost`]), which sends the track again on the
-//! software path.
-//!
-//! A remote track is shown only while its sender is an active member of the
-//! call, as for audio (`media`): the call services hand out tokens to any
-//! Matrix user. Received frames are copied out of libwebrtc as I420 on
-//! their own thread, then wait in the feed for the front end, which takes
-//! the newest when it draws.
+//! We send raw frames into LiveKit's video source ([`FramePusher`]); LiveKit
+//! encodes them with the encoder [`super::encoder`] picks and makes the
+//! simulcast layers. A remote track is shown only while its sender is an active
+//! member of the call, as for audio (`media`).
 //!
 //! Frames are never logged.
 
@@ -50,21 +38,18 @@ use crate::api::{
     VideoTrackView,
 };
 
-/// How often statistics are read and sent.
 const STATS_EVERY: Duration = Duration::from_secs(1);
-/// Reports in a row in which the source delivered frames and a hardware
-/// encoder encoded none, before it counts as lost.
+/// Reports in a row in which the source delivered frames and a hardware encoder
+/// encoded none, before it counts as lost.
 const STALLED_REPORTS: u8 = 3;
-/// Microseconds on the core's video clock: monotonic, from the first time
-/// anything in this process asks for it. Frame timestamps and the test
-/// pattern's send times use it.
+/// Microseconds on the core's video clock: monotonic, from its first use in
+/// this process. Frame timestamps and the test pattern's send times use it.
 pub(crate) fn clock_us() -> i64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
     let epoch = *EPOCH.get_or_init(Instant::now);
     i64::try_from(epoch.elapsed().as_micros()).unwrap_or(i64::MAX)
 }
 
-/// The LiveKit source of a kind of track.
 pub(crate) fn source_of(kind: VideoKind) -> TrackSource {
     match kind {
         VideoKind::Camera => TrackSource::Camera,
@@ -72,8 +57,6 @@ pub(crate) fn source_of(kind: VideoKind) -> TrackSource {
     }
 }
 
-/// A video track's kind from its LiveKit source; `None` for anything that
-/// is neither a camera nor a share.
 fn kind_of(source: TrackSource) -> Option<VideoKind> {
     match source {
         TrackSource::Camera => Some(VideoKind::Camera),
@@ -82,7 +65,7 @@ fn kind_of(source: TrackSource) -> Option<VideoKind> {
     }
 }
 
-/// The codec of a MIME type such as `video/VP8`.
+/// Takes a MIME type such as `video/VP8`.
 fn codec_of(mime: &str) -> Option<VideoCodec> {
     let name = mime.rsplit('/').next()?.to_ascii_lowercase();
     match name.as_str() {
@@ -95,9 +78,8 @@ fn codec_of(mime: &str) -> Option<VideoCodec> {
     }
 }
 
-/// Runs a task that moves video frames on its own thread, not the core's
-/// runtime (see `media::spawn_audio_task` for why). One thread serves every
-/// received track; it copies frames out of libwebrtc.
+/// Runs a task that copies received frames out of libwebrtc on its own thread,
+/// one for every track (see `media::spawn_audio_task` for why).
 fn spawn_video_task(task: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
     static VIDEO: OnceLock<Option<tokio::runtime::Handle>> = OnceLock::new();
     let handle = VIDEO.get_or_init(|| {
@@ -121,7 +103,6 @@ fn spawn_video_task(task: impl Future<Output = ()> + Send + 'static) -> JoinHand
     }
 }
 
-/// The member a LiveKit identity belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Member {
     participant: ParticipantId,
@@ -129,7 +110,6 @@ struct Member {
     device_id: DeviceId,
 }
 
-/// Where a track's numbers come from.
 #[derive(Clone)]
 enum Rtc {
     Local(LocalVideoTrack),
@@ -162,7 +142,6 @@ struct Track {
     rtc: Rtc,
     /// To pick the layer of a received track.
     publication: Option<RemoteTrackPublication>,
-    /// Copies received frames into the feed.
     reader: Option<JoinHandle<()>>,
     totals: Totals,
     /// Ours: the hardware encoder we asked LiveKit for, watched.
@@ -185,7 +164,7 @@ struct State {
 }
 
 impl State {
-    /// The tracks to show, with their members.
+    /// Only the tracks of active members.
     fn shown(&self) -> impl Iterator<Item = (&VideoTrackId, &Track, &Member)> {
         self.tracks
             .iter()
@@ -205,8 +184,6 @@ pub(crate) struct Videos {
 }
 
 impl Videos {
-    /// The registry of a call we take part in as `user_id` on `device_id`;
-    /// a hardware encoder that is lost is reported to `notices`.
     pub(crate) fn new(
         user_id: &str,
         device_id: &str,
@@ -234,7 +211,6 @@ impl Videos {
         self.changed.notify_one();
     }
 
-    /// The call's active members (and us).
     pub(crate) fn set_members(&self, active: &[Membership]) {
         let mut members: HashMap<String, Member> = active
             .iter()
@@ -258,8 +234,8 @@ impl Videos {
         }
     }
 
-    /// A remote track we are now subscribed to: its frames go to a feed.
-    /// Tracks that are neither a camera nor a screen share are ignored.
+    /// Tracks that are neither a camera nor a screen share are ignored. A track
+    /// of the same ID (resubscribed) replaces the old one.
     pub(crate) fn add_remote(
         &self,
         sfu: &str,
@@ -291,13 +267,11 @@ impl Videos {
             totals: Totals::default(),
             encoder: None,
         };
-        // A track of the same ID (resubscribed) replaces the old one.
         self.change(|s| {
             s.tracks.insert(id, entry);
         });
     }
 
-    /// One of our own tracks, published on `sfu`.
     pub(crate) fn add_local(&self, sfu: &str, id: VideoTrackId, local: LocalSend) {
         let entry = Track {
             sfu: sfu.to_owned(),
@@ -322,14 +296,13 @@ impl Videos {
         });
     }
 
-    /// Forgets a track (unsubscribed or unpublished): its feed ends.
+    /// The track's feed ends.
     pub(crate) fn remove(&self, id: &VideoTrackId) {
         self.change(|s| {
             s.tracks.remove(id);
         });
     }
 
-    /// Forgets every track `identity` sent on `sfu` (it left).
     pub(crate) fn remove_identity(&self, sfu: &str, identity: &str) {
         self.change(|s| {
             s.tracks
@@ -337,12 +310,10 @@ impl Videos {
         });
     }
 
-    /// Forgets every track of an SFU connection (closed).
     pub(crate) fn remove_sfu(&self, sfu: &str) {
         self.change(|s| s.tracks.retain(|_, t| t.sfu != sfu));
     }
 
-    /// Its sender turned a track off or on.
     pub(crate) fn set_muted(&self, id: &VideoTrackId, muted: bool) {
         self.change(|s| {
             if let Some(t) = s.tracks.get_mut(id) {
@@ -351,8 +322,7 @@ impl Videos {
         });
     }
 
-    /// A received track's picture size changed (a different simulcast
-    /// layer, or the sender's own change).
+    /// The size changes with the simulcast layer received, or by the sender.
     fn set_size(&self, id: &VideoTrackId, width: u32, height: u32) {
         self.change(|s| {
             if let Some(t) = s.tracks.get_mut(id) {
@@ -362,10 +332,9 @@ impl Videos {
         });
     }
 
-    /// How the front end shows a received track: its size on screen in
-    /// physical pixels (the SFU picks the smallest layer that covers it),
-    /// or hidden (the SFU stops sending it). `false` when there is no such
-    /// received track.
+    /// `width` and `height` are the track's size on screen in physical pixels:
+    /// the SFU picks the smallest layer that covers it, and stops sending a
+    /// hidden one. `false` when there is no such received track.
     pub(crate) fn set_view(
         &self,
         id: &VideoTrackId,
@@ -417,8 +386,8 @@ impl Videos {
     }
 
     /// Reports the tracks whenever they change (`VideoTracks`, then a
-    /// `VideoFeed` for each new one) and their statistics every second
-    /// while there are any. Runs for the length of the call.
+    /// `VideoFeed` for each new one) and their statistics while there are any.
+    /// Runs for the length of the call.
     pub(crate) async fn report(self, room_id: RoomId, events: mpsc::Sender<CoreEvent>) {
         let mut last: Option<Vec<VideoTrackView>> = None;
         let mut ticker = tokio::time::interval(STATS_EVERY);
@@ -469,8 +438,8 @@ impl Videos {
             .is_some()
     }
 
-    /// The numbers of every shown track since the last call; `None` when
-    /// there is no track.
+    /// The numbers of every shown track since the last call; `None` when there
+    /// is no track.
     async fn stats(&self) -> Option<VideoStats> {
         let tracks: Vec<(VideoTrackId, Rtc)> = {
             let state = self.state.lock().expect("videos lock");
@@ -526,8 +495,8 @@ impl Videos {
     }
 }
 
-/// What one track's report says, summed over its RTP streams (a sent
-/// track has one per simulcast layer).
+/// What one track's report says, summed over its RTP streams (a sent track has
+/// one per simulcast layer).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Reading {
     width: u32,
@@ -608,8 +577,8 @@ impl Reading {
         }
     }
 
-    /// The rates since `before` (nothing the first time; a counter that
-    /// went back, as when the top layer changes, counts from zero).
+    /// The rates since `before` (nothing the first time; a counter that went
+    /// back, as when the top layer changes, counts from zero).
     fn stats(
         self,
         track: VideoTrackId,
@@ -655,8 +624,8 @@ impl Reading {
     }
 }
 
-/// The encoder (sent) or decoder (received) a report names, and whether it
-/// runs in hardware: the first video stream that names one.
+/// The encoder (sent) or decoder (received) a report names, and whether it runs
+/// in hardware: the first video stream that names one.
 fn implementation(report: &[RtcStats], direction: VideoDirection) -> (Option<String>, bool) {
     for stats in report {
         let found = match (stats, direction) {
@@ -679,8 +648,8 @@ fn implementation(report: &[RtcStats], direction: VideoDirection) -> (Option<Str
 
 /// Watches one of our tracks sent on a hardware encoder: it is lost when
 /// LiveKit names another encoder (it fell back), or when the source keeps
-/// delivering frames and no active layer encodes any for
-/// [`STALLED_REPORTS`] reports (the encoder failed to start or stopped).
+/// delivering frames and no active layer encodes any for [`STALLED_REPORTS`]
+/// reports.
 #[derive(Clone, Copy, Debug)]
 struct EncoderWatch {
     backend: EncoderBackend,
@@ -699,7 +668,7 @@ impl EncoderWatch {
         }
     }
 
-    /// Takes a report; true the one time the encoder counts as lost.
+    /// True the one time the encoder counts as lost.
     fn update(&mut self, reading: &Reading, implementation: Option<&str>) -> bool {
         if self.lost {
             return false;
@@ -718,8 +687,6 @@ impl EncoderWatch {
     }
 }
 
-/// Copies one received track's frames into its feed, and tells the
-/// registry when the picture's size changes.
 async fn read_video(
     mut stream: NativeVideoStream,
     feed: VideoFeedSender,
@@ -737,9 +704,8 @@ async fn read_video(
     }
 }
 
-/// A decoded frame as I420 planes the front end can keep. libwebrtc does
-/// not tell its colour space; frames that do not say are BT.601 limited
-/// range in WebRTC (what browsers assume too).
+/// libwebrtc does not tell a frame's colour space; frames that do not say are
+/// BT.601 limited range in WebRTC (what browsers assume too).
 fn to_feed_frame(frame: &BoxVideoFrame) -> VideoFrame {
     let buffer = frame.buffer.as_ref();
     let converted;
@@ -776,12 +742,10 @@ fn to_feed_frame(frame: &BoxVideoFrame) -> VideoFrame {
     }
 }
 
-/// One of our tracks being sent, for the registry.
 pub(crate) struct LocalSend {
     pub kind: VideoKind,
     pub track: LocalVideoTrack,
     pub codec: VideoCodec,
-    /// Watched when it is a hardware encoder.
     pub backend: EncoderBackend,
     pub width: u32,
     pub height: u32,
@@ -790,10 +754,9 @@ pub(crate) struct LocalSend {
     pub feed: VideoFeed,
 }
 
-/// Puts our frames into a LiveKit source and the self-view: NV12 frames
-/// of any size, scaled down (by libwebrtc's libyuv) to fit the size the
-/// track was published at when they are larger. Called on the thread that
-/// makes the frames.
+/// Puts our frames into a LiveKit source and the self-view, scaled down to the
+/// size the track was published at when they are larger. Called on the thread
+/// that makes the frames.
 pub(crate) struct FramePusher {
     source: NativeVideoSource,
     feed: VideoFeedSender,
@@ -806,8 +769,8 @@ impl FramePusher {
         Self { source, feed, size }
     }
 
-    /// Sends one frame now. A frame that is not NV12 in BT.709 limited range
-    /// is converted first; one that cannot be is dropped.
+    /// A frame that is not NV12 in BT.709 limited range is converted first; one
+    /// that cannot be is dropped.
     pub(crate) fn push(&mut self, frame: &CpuFrame) {
         let converted;
         let frame = if is_sent_as_is(frame) {
@@ -841,14 +804,14 @@ impl FramePusher {
     }
 }
 
-/// Whether `frame` is what we send: NV12, BT.709 limited range (the track
-/// says nothing of its colours, and receivers take ours as that).
+/// NV12, BT.709 limited range: the track says nothing of its colours, and
+/// receivers take ours as that.
 pub(crate) fn is_sent_as_is(frame: &CpuFrame) -> bool {
     frame.format() == PixelFormat::Nv12 && frame.color() == ColorSpace::default()
 }
 
-/// `frame` as NV12 in BT.709 limited range: a camera's BT.601 or full-range
-/// YUV goes through BGRA. `None` when the converter refuses it.
+/// A camera's BT.601 or full-range YUV goes through BGRA. `None` when the
+/// converter refuses the frame.
 pub(crate) fn to_sent(frame: &CpuFrame) -> Option<CpuFrame> {
     use twicecat_video::convert::{to_bgra, to_nv12};
     let sent = ColorSpace::default();
@@ -867,8 +830,7 @@ pub(crate) struct PatternSender {
 }
 
 impl PatternSender {
-    /// Starts sending `width` × `height` at `fps` into `source`, and the same
-    /// frames to `feed` (the self-view).
+    /// `feed` gets the same frames (the self-view).
     pub(crate) fn start(
         source: NativeVideoSource,
         feed: VideoFeedSender,
@@ -886,8 +848,8 @@ impl PatternSender {
         })
     }
 
-    /// Stops the frames and waits until the last one is handed over (within
-    /// a frame), off the async runtime's threads.
+    /// Waits until the last frame is handed over (within a frame), off the
+    /// async runtime's threads.
     pub(crate) async fn stop(mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(thread) = self.thread.take() {
@@ -909,7 +871,6 @@ fn send_pattern(mut pusher: FramePusher, (width, height, fps): (u32, u32, u32), 
     let mut next = Instant::now();
     let mut counter = 0_u32;
     while !stop.load(Ordering::Relaxed) {
-        // The stamp's send time is the core's video clock, as the pusher's.
         let now_us = clock_us();
         let frame = pattern.frame(counter, Duration::from_micros(now_us.unsigned_abs()));
         pusher.push(&frame);
@@ -925,7 +886,6 @@ fn send_pattern(mut pusher: FramePusher, (width, height, fps): (u32, u32, u32), 
     }
 }
 
-/// An NV12 frame of ours in a libwebrtc buffer.
 fn to_nv12_buffer(frame: &CpuFrame) -> NV12Buffer {
     let (w, h) = (frame.width() as usize, frame.height() as usize);
     let mut buffer = NV12Buffer::new(frame.width(), frame.height());
@@ -944,8 +904,7 @@ fn to_nv12_buffer(frame: &CpuFrame) -> NV12Buffer {
     buffer
 }
 
-/// An NV12 frame of ours, BT.709 limited range, as the API's frame (the
-/// planes are shared).
+/// Shares the frame's planes.
 pub(crate) fn to_api_frame(frame: &CpuFrame, timestamp_us: i64) -> VideoFrame {
     VideoFrame {
         format: VideoPixelFormat::Nv12,
@@ -965,7 +924,7 @@ pub(crate) fn to_api_frame(frame: &CpuFrame, timestamp_us: i64) -> VideoFrame {
     }
 }
 
-/// A libwebrtc NV12 buffer as the API's frame (copied out).
+/// Copies the buffer out.
 fn buffer_to_api_frame(buffer: &NV12Buffer, timestamp_us: i64) -> VideoFrame {
     let (w, h) = (buffer.width() as usize, buffer.height() as usize);
     let (stride_y, stride_uv) = buffer.strides();

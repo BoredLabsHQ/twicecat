@@ -1,19 +1,13 @@
-//! The media fetcher the client uses: it reads a body in chunks and stops at
-//! a cap, where the SDK's default fetcher buffers whatever the server sends.
+//! The client's media fetcher: it reads a body in chunks and stops at a cap,
+//! where the SDK's default fetcher buffers whatever the server sends.
 //!
-//! A media message declares its size in `info.size`, but the sender writes it
-//! and the server serves what it likes, so a declared size only helps if the
-//! download itself is bounded. The caller says how much it accepts for one
-//! request with [`with_cap`]; a response that announces more (`Content-Length`)
-//! is refused before its body is read, and one that streams more is dropped at
-//! the cap, so the memory used never passes the cap (an encrypted file is
-//! decrypted into a second buffer, so up to twice that while decrypting).
-//! The request, the URL building and the endpoint choice follow the SDK's
-//! `DefaultMediaFetcher` (matrix-sdk 0.21.0, `src/media.rs`); the SDK media
-//! cache still sits in front of this (`Media::get_media_content`).
+//! A message's declared size is only the sender's word, so the download itself
+//! must be bounded: the caller sets the limit with [`with_cap`]. An encrypted
+//! file is decrypted into a second buffer, so memory can reach twice the cap.
+//! The request and the endpoint choice follow the SDK's `DefaultMediaFetcher`;
+//! the SDK media cache still sits in front of this.
 //!
-//! Nothing here logs, and the errors carry no server text: they can quote
-//! server data.
+//! Nothing here logs, and the errors carry no server text.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -37,27 +31,24 @@ tokio::task_local! {
     static CAP: u64;
 }
 
-/// Runs `work` (a `Media::get_media_content` call) with every download in it
-/// limited to `cap` bytes. Without it a download is limited to
-/// [`MAX_THUMBNAIL_BYTES`], so a caller that forgets fails closed.
+/// Runs `work` (a `Media::get_media_content` call) with its downloads limited
+/// to `cap` bytes. Without it the limit is [`MAX_THUMBNAIL_BYTES`], so a caller
+/// that forgets fails closed.
 pub(crate) fn with_cap<F: Future>(cap: u64, work: F) -> impl Future<Output = F::Output> {
     CAP.scope(cap, work)
 }
 
-/// Why a download did not give its bytes. Fixed texts only.
+/// Fixed texts only.
 #[derive(Debug, PartialEq, Eq)]
 enum Fail {
-    /// The request could not be built.
     Request,
-    /// The server could not be reached or the body broke off.
+    /// Unreachable, or the body broke off.
     Network,
     /// The server refused the token.
     Unauthorized,
-    /// Any other non-success status.
     Status,
     /// The body is, or says it is, over the cap.
     TooBig,
-    /// The file did not decrypt.
     Decrypt,
 }
 
@@ -82,7 +73,6 @@ impl From<Fail> for Error {
     }
 }
 
-/// Reads a response body in chunks, giving up past `cap` bytes.
 async fn read_capped(mut response: reqwest::Response, cap: u64) -> Result<Vec<u8>, Fail> {
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED {
@@ -94,7 +84,7 @@ async fn read_capped(mut response: reqwest::Response, cap: u64) -> Result<Vec<u8
     if response.content_length().is_some_and(|len| len > cap) {
         return Err(Fail::TooBig);
     }
-    // Starts small: a lying Content-Length must not reserve memory either.
+    // A lying Content-Length must not reserve memory.
     let mut body = Vec::with_capacity(usize::try_from(cap.min(256 * 1024)).unwrap_or(0));
     while let Some(chunk) = response.chunk().await.map_err(|_| Fail::Network)? {
         let total = u64::try_from(body.len()).unwrap_or(u64::MAX);
@@ -107,9 +97,8 @@ async fn read_capped(mut response: reqwest::Response, cap: u64) -> Result<Vec<u8
     Ok(body)
 }
 
-/// Builds one `reqwest` request from a ruma request, with the access token.
-/// A macro, not a function: the media endpoints have different request types
-/// and the bounds that would unify them are the SDK's private ones.
+/// A macro, not a function: the media endpoints have different request types,
+/// and the bounds that would unify them are private to the SDK.
 macro_rules! build {
     ($request:expr, $base:expr, $token:expr, $versions:expr) => {
         $request
@@ -124,8 +113,8 @@ macro_rules! build {
     };
 }
 
-/// The HTTP request for `request`, on the authenticated media endpoints when
-/// the server has them (as the SDK chooses).
+/// Uses the authenticated media endpoints when the server has them, as the SDK
+/// does.
 fn http_request(
     request: &MediaRequestParameters,
     base: &str,
@@ -204,8 +193,8 @@ fn http_request(
     }
 }
 
-/// Downloads `request`, within `cap` bytes, and decrypts it when it is an
-/// encrypted file. A refused token is refreshed once and the request resent.
+/// Downloads and, for an encrypted file, decrypts. A refused token is refreshed
+/// once and the request resent.
 async fn download(
     client: &Client,
     request: &MediaRequestParameters,
@@ -241,7 +230,7 @@ async fn download(
         return Ok(body);
     };
     let info = MediaEncryptionInfo::from(file.as_ref().clone());
-    // Decrypting is CPU work on up to the cap: off the async threads.
+    // Up to the cap in size: CPU work for a blocking thread.
     tokio::task::spawn_blocking(move || {
         let mut cursor = Cursor::new(body);
         let mut reader = AttachmentDecryptor::new(&mut cursor, info).map_err(|_| Fail::Decrypt)?;
@@ -253,7 +242,6 @@ async fn download(
     .map_err(|_| Fail::Decrypt)?
 }
 
-/// The fetcher to give `ClientBuilder::media_fetcher`.
 #[derive(Debug)]
 pub(crate) struct CappedMediaFetcher;
 
@@ -270,9 +258,8 @@ impl MediaFetcher for CappedMediaFetcher {
         })
     }
 
-    /// The SDK's request config (timeouts, retries) is not used: the cap
-    /// and the token refresh above are this fetcher's own limits, and they
-    /// were the same before the config variant existed.
+    /// The SDK's request config (timeouts, retries) is not used: the cap and
+    /// the token refresh are this fetcher's own limits.
     fn fetch_media_content_with_config<'a>(
         &'a self,
         client: &'a Client,

@@ -1,6 +1,5 @@
-//! Message actions: which buttons a message offers, the quote above the
-//! composer, and the small state around hover, delete confirmation, the
-//! reaction picker and the failure notice (plan Q18, Task 12).
+//! Message actions: the buttons a message offers, the reply bar's quote, and the
+//! state around hover, delete, the reaction picker and the failure notice.
 
 use std::time::Duration;
 
@@ -9,46 +8,32 @@ use twicecat_core::api::{ActionKind, MessageDetails, TimelineItem, TimelineItemK
 use crate::screens::timeline_pane::sender_label;
 use crate::text_safety::one_line_capped;
 
-/// How many characters of the quoted message the reply bar shows.
 pub const MAX_QUOTE_CHARS: usize = 120;
 
-/// How many characters of a sender name the reply bar shows.
 pub const MAX_QUOTE_NAME_CHARS: usize = 48;
 
-/// Widget ID of the picker's search field, focused when the picker opens.
 pub const PICKER_INPUT_ID: &str = "reaction-picker-search";
 
-/// How long a failure notice stays in the room pane.
 pub const NOTICE_DURATION: Duration = Duration::from_secs(5);
 
-/// How many characters of a reaction key a chip shows.
 pub const MAX_KEY_CHARS: usize = 32;
 
-/// Which buttons the hover bar of a message enables.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ActionButtons {
-    /// **Reply**.
     pub reply: bool,
-    /// **Edit** (own messages only).
     pub edit: bool,
-    /// **React**.
     pub react: bool,
-    /// **Copy**.
     pub copy: bool,
-    /// **Delete**. The server still enforces power levels; the core's
-    /// `can_redact` is the only source here.
+    /// The server still enforces power levels.
     pub delete: bool,
 }
 
 impl ActionButtons {
-    /// Whether any button is enabled.
     pub fn any(self) -> bool {
         self.reply || self.edit || self.react || self.copy || self.delete
     }
 }
 
-/// The buttons for a message: what the core allows, and **Edit** only on
-/// the user's own messages.
 pub fn action_buttons(details: &MessageDetails, is_own: bool) -> ActionButtons {
     let actions = details.actions;
     ActionButtons {
@@ -60,8 +45,7 @@ pub fn action_buttons(details: &MessageDetails, is_own: bool) -> ActionButtons {
     }
 }
 
-/// The first non-blank line of `body`, on one line and capped at
-/// [`MAX_QUOTE_CHARS`], for the reply bar.
+/// The first non-blank line, capped, for the reply bar.
 pub fn quote_line(body: &str) -> String {
     let first = body
         .lines()
@@ -70,8 +54,7 @@ pub fn quote_line(body: &str) -> String {
     one_line_capped(first, MAX_QUOTE_CHARS)
 }
 
-/// The reply bar's text for message `id`: its sender and the first line of
-/// its body, both sanitised and capped. `None` when `id` is not a message
+/// The reply bar's text, sanitised and capped. `None` when `id` is not a message
 /// of `items`.
 pub fn quote_for(items: &[TimelineItem], id: &str) -> Option<String> {
     let item = items.iter().find(|item| item.id == id)?;
@@ -96,44 +79,33 @@ pub fn quote_for(items: &[TimelineItem], id: &str) -> Option<String> {
     ))
 }
 
-/// A reaction key ready to draw: one line, capped.
 pub fn key_label(key: &str) -> String {
     one_line_capped(key, MAX_KEY_CHARS)
 }
 
-/// The open reaction picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picker {
     /// `TimelineItem::id` of the message the pick reacts to.
     pub target: String,
-    /// Whether the message is in the thread panel, where the picker is drawn.
     pub in_thread: bool,
-    /// What the user typed in the search field (not logged: `Debug` of
-    /// [`ActionState`] hides it).
+    /// Typed by the user: left out of the `Debug` of [`ActionState`].
     pub query: String,
 }
 
-/// A failure line shown for [`NOTICE_DURATION`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     /// Counts notices, so that an old timer cannot clear a newer one.
     pub seq: u64,
-    /// One non-secret line.
+    /// Never holds a secret.
     pub text: String,
 }
 
-/// Hover, delete confirmation, picker and notice of the open room.
 #[derive(Default)]
 pub struct ActionState {
-    /// The message under the pointer.
     pub hovered: Option<String>,
-    /// The message whose **Delete** awaits confirmation.
     pub confirm_delete: Option<String>,
-    /// The open reaction picker.
     pub picker: Option<Picker>,
-    /// The last failure line.
     pub notice: Option<Notice>,
-    /// The sequence number of the last notice.
     pub notice_seq: u64,
 }
 
@@ -150,8 +122,7 @@ impl std::fmt::Debug for ActionState {
 }
 
 impl ActionState {
-    /// Forgets everything about the room left. The sequence number is kept,
-    /// so timers of the old room stay stale.
+    /// Keeps the sequence number, so timers of the old room stay stale.
     pub fn reset(&mut self) {
         let seq = self.notice_seq;
         *self = Self::default();
@@ -159,8 +130,7 @@ impl ActionState {
     }
 }
 
-/// The notice line for a failed action, or `None` for actions the room pane
-/// does not report. `detail` is the already sanitised error text.
+/// `None` for actions the room pane does not report. `detail` must be sanitised.
 pub fn notice_text(action: ActionKind, detail: &str) -> Option<String> {
     let what = match action {
         ActionKind::Redact => "Could not delete the message",
@@ -171,9 +141,8 @@ pub fn notice_text(action: ActionKind, detail: &str) -> Option<String> {
     Some(format!("{what}: {detail}"))
 }
 
-/// The words after a failed room tag's notice. Fixed text, never the error's
-/// own: `CoreError::UnknownRoom` (and others) can carry a room ID or a
-/// server's words.
+/// Fixed text, never the error's own: `CoreError::UnknownRoom` (and others) can
+/// carry a room ID or a server's words.
 pub fn room_tag_reason(error: &twicecat_core::api::CoreError) -> &'static str {
     use twicecat_core::api::CoreError;
     match error {

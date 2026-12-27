@@ -1,9 +1,8 @@
-//! Audio types of the core API (Phase 6): devices, settings, levels and
-//! statistics. None of them names an SDK, LiveKit or audio-backend type.
+//! Audio devices, settings, levels and statistics.
 //!
-//! [`AudioSettings`] is also the on-disk format of `call_settings.json`
-//! (inside a versioned wrapper), so its serde shape is part of that format:
-//! renaming a field or variant needs a settings version bump.
+//! [`AudioSettings`] is also the on-disk format of `call_settings.json` (inside
+//! a versioned wrapper): renaming a field or variant needs a settings version
+//! bump.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -13,41 +12,31 @@ use serde::{Deserialize, Serialize};
 use super::call::SoundSource;
 use super::types::{UserId, string_newtype};
 
-/// An attenuation limit that limits nothing (DeepFilterNet removes all it
-/// can): the default, and what an invalid value becomes.
-const NO_ATTENUATION_LIMIT_DB: f32 = 100.0;
-/// Default of [`AudioProcessing::auto_gain_max_db`]: enough for a quiet
-/// microphone's speech, without lifting a silent room as far as AGC2's own
-/// 50 dB would.
+/// Enough for a quiet microphone's speech, without lifting a silent room as far
+/// as AGC2's own 50 dB would.
 const DEFAULT_AUTO_GAIN_MAX_DB: f32 = 30.0;
 
 string_newtype!(
-    /// An audio device, as named by the platform's audio system. Opaque and
-    /// only meaningful on this machine.
+    /// Named by the platform's audio system; only meaningful on this machine.
     AudioDeviceId
 );
 
-/// Samples in one 10 ms audio frame (48 kHz mono) for [`VirtualAudio`].
+/// Samples in one 10 ms frame, 48 kHz mono.
 pub const AUDIO_FRAME_LEN: usize = 480;
 
-/// A software microphone and speakers, used instead of the system's audio
-/// devices when [`AudioBackend::Virtual`] is configured (tests, bots,
-/// headless use). Called every 10 ms from the audio thread, in real time:
+/// A software microphone and speakers for [`AudioBackend::Virtual`] (tests,
+/// bots, headless use). Called every 10 ms from the audio thread, in real time:
 /// do not block.
 pub trait VirtualAudio: Send + Sync + 'static {
-    /// Fills one 48 kHz mono microphone frame, samples in -1..=1.
+    /// Fills one frame, samples in -1..=1.
     fn capture(&self, frame: &mut [f32; AUDIO_FRAME_LEN]);
-    /// Receives one frame that would be played.
     fn playback(&self, frame: &[f32; AUDIO_FRAME_LEN]);
 }
 
-/// Where call and mic-test audio comes from and goes to.
 #[derive(Clone, Default)]
 pub enum AudioBackend {
-    /// The system's devices (`AudioSettings::{input,output}_device`).
     #[default]
     System,
-    /// A [`VirtualAudio`] implementation.
     Virtual(Arc<dyn VirtualAudio>),
 }
 
@@ -60,26 +49,21 @@ impl std::fmt::Debug for AudioBackend {
     }
 }
 
-/// Cleaning other people's voices: DeepFilterNet3 on this device, on each
-/// voice before it is mixed (off by default). Costs CPU per voice and about
-/// 30 ms of delay on each cleaned voice; music or game sound someone shares
-/// through their microphone is treated as noise.
+/// Cleaning other people's voices with DeepFilterNet3 on this device, each
+/// before it is mixed. Costs CPU and about 30 ms of delay per cleaned voice;
+/// music shared through a microphone is treated as noise.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RemoteCleaning {
-    /// Clean the voices you hear.
     pub enabled: bool,
-    /// Most attenuation applied, dB (0..=100, as
-    /// `NoiseSuppression::DeepFilter`).
+    /// 0..=100, as in [`NoiseSuppression::DeepFilter`].
     pub attenuation_limit_db: f32,
-    /// Voices their sender's device already cleans, left as they come.
     pub skip_cleaned: SkipCleaned,
-    /// Clean on a GPU (opt-in; offer it when [`GpuEnhancement::available`]
-    /// lists a backend): every voice given a filter is cleaned while it
-    /// talks, all in one GPU call per frame, for less CPU than one voice on
-    /// the CPU. The CPU cleans instead (at most [`limits::CLEANED_VOICES`]
-    /// talking at once) when no GPU starts, and takes over if the GPU fails
-    /// or falls behind ([`AudioStats::remote_cleaning`] says where it runs).
+    /// Opt-in; offer it when [`GpuEnhancement::available`] lists a backend. A
+    /// GPU cleans every voice given a filter in one call per frame. The CPU
+    /// cleans instead, at most [`limits::CLEANED_VOICES`] at once, when no GPU
+    /// starts, or one fails or falls behind ([`AudioStats::remote_cleaning`]
+    /// says which).
     pub gpu: bool,
 }
 
@@ -87,51 +71,43 @@ impl Default for RemoteCleaning {
     fn default() -> Self {
         Self {
             enabled: false,
-            attenuation_limit_db: NO_ATTENUATION_LIMIT_DB,
+            attenuation_limit_db: defaults::DF_ATTENUATION_DB,
             skip_cleaned: SkipCleaned::default(),
             gpu: false,
         }
     }
 }
 
-/// Which voices [`RemoteCleaning`] leaves alone because their sender's
-/// device says it cleans them already: Twicecat announces its suppressor
-/// ([`CleaningAnnouncement`]), and LiveKit's web and mobile clients flag
-/// their tracks (the browser's noise suppression, Krisp). Your per-person
-/// choice wins over this.
+/// Which voices [`RemoteCleaning`] leaves alone because their sender's device
+/// cleans them already: Twicecat announces its suppressor
+/// ([`CleaningAnnouncement`]), LiveKit's web and mobile clients flag their
+/// tracks. The per-person choice wins over this.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipCleaned {
-    /// Voices cleaned by a neural suppressor at their source (RNNoise,
-    /// DeepFilterNet, Krisp, or cleaned before their client, as they say):
-    /// cleaning them again gains little (the default).
+    /// Voices cleaned by a neural suppressor (RNNoise, DeepFilterNet, Krisp):
+    /// cleaning them again gains little.
     #[default]
     Neural,
     /// Also voices with a classic suppressor (WebRTC's, a browser's), which
     /// leaves more noise.
     AnySuppressor,
-    /// Clean every voice, whatever their sender says.
+    /// Clean every voice, whatever its sender says.
     Never,
 }
 
 /// What others in a call learn about your microphone's cleaning, so their
-/// Twicecat need not clean your voice again ([`SkipCleaned`]). Sent as a
-/// LiveKit data message to the others on your call service.
+/// Twicecat need not clean your voice again.
 ///
-/// Privacy: the message (which suppressor runs on your microphone, or that
-/// it is cleaned outside Twicecat) is seen by everyone in the call and by
-/// the operator of the SFU, as participant attributes are. Turn
-/// [`enabled`](Self::enabled) off to stop sending it.
+/// Privacy: sent as a LiveKit data message that everyone in the call and the
+/// operator of the SFU can see.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CleaningAnnouncement {
-    /// Tell others which suppressor runs on your microphone (default on).
-    /// Off, others may clean your voice a second time.
     pub enabled: bool,
-    /// Your microphone is cleaned before Twicecat (NVIDIA Broadcast, a
-    /// Krisp app, a headset's own processing): announced as cleaned by a
-    /// neural suppressor, whatever [`AudioProcessing::noise_suppression`]
-    /// says.
+    /// The microphone is cleaned before Twicecat (NVIDIA Broadcast, a Krisp
+    /// app, a headset): announced as cleaned by a neural suppressor, whatever
+    /// [`AudioProcessing::noise_suppression`] says.
     pub cleaned_outside: bool,
 }
 
@@ -144,41 +120,32 @@ impl Default for CleaningAnnouncement {
     }
 }
 
-/// Per-person choice for [`RemoteCleaning`], kept across calls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceCleaning {
-    /// As the global switch says (the default; not stored).
+    /// As the global switch says; not stored.
     #[default]
     Automatic,
-    /// Clean this person's voice whenever cleaning is on, before others
-    /// when too many talk at once.
+    /// Clean it whenever cleaning is on, before others when too many talk at
+    /// once.
     Always,
-    /// Never clean this person's voice.
     Never,
 }
 
-/// An input or output device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioDevice {
-    /// Identifier for `AudioSettings::{input,output}_device`.
     pub id: AudioDeviceId,
-    /// Human-readable name.
     pub name: String,
-    /// The system default device.
     pub is_default: bool,
 }
 
-/// Every audio device found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AudioDevices {
-    /// Microphones and other capture devices.
     pub inputs: Vec<AudioDevice>,
-    /// Speakers, headsets and other playback devices.
     pub outputs: Vec<AudioDevice>,
 }
 
-/// Strength of the classic (WebRTC) noise suppressor.
+/// Strength of WebRTC's noise suppressor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NsLevel {
@@ -196,40 +163,34 @@ pub enum NsLevel {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum NoiseSuppression {
-    /// None.
     Off,
-    /// WebRTC's spectral suppressor (cheap).
+    /// Spectral and cheap.
     WebRtc {
-        /// Strength.
         level: NsLevel,
     },
-    /// RNNoise, a small neural network (default; light on battery).
+    /// A small neural network, light on battery.
     RnNoise,
-    /// DeepFilterNet3 (best quality, more CPU). Falls back to RNNoise when
-    /// its model is not installed.
+    /// Best quality, more CPU. Falls back to RNNoise when its model is not
+    /// installed.
     DeepFilter {
-        /// Most attenuation applied, in dB (higher removes more, 0..=100).
+        /// In dB, 0..=100; higher removes more.
         attenuation_limit_db: f32,
-        /// Run the networks on a GPU (opt-in; offer it only when
-        /// [`GpuEnhancement::available`] lists a backend). The same model
-        /// and output; the CPU runs instead when no GPU starts, and takes
-        /// over if the GPU fails or falls behind (reported as
-        /// [`GpuEnhancement::running`]).
+        /// Opt-in; offer it only when [`GpuEnhancement::available`] lists a
+        /// backend. Same model and output. The CPU runs instead when no GPU
+        /// starts, or one fails or falls behind ([`GpuEnhancement::running`]).
         #[serde(default)]
         gpu: bool,
     },
 }
 
-/// A GPU backend for speech enhancement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuBackend {
-    /// NVIDIA, through CUDA.
+    /// NVIDIA.
     Cuda,
-    /// NVIDIA, through TensorRT.
+    /// NVIDIA.
     TensorRt,
-    /// Any vendor's GPU through WebGPU (Vulkan on Linux, Direct3D 12 on
-    /// Windows, Metal on macOS).
+    /// Any vendor: Vulkan on Linux, Direct3D 12 on Windows, Metal on macOS.
     WebGpu,
     /// Any DirectX 12 GPU (Windows).
     DirectMl,
@@ -237,70 +198,51 @@ pub enum GpuBackend {
     CoreMl,
 }
 
-/// Where DeepFilterNet3 runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum EnhancerBackend {
-    /// On the CPU, as asked (or no GPU backend started).
+    /// As asked, or because no GPU backend started.
     Cpu,
-    /// On a GPU.
     Gpu {
-        /// Which.
         backend: GpuBackend,
     },
-    /// On the CPU after the GPU failed (a driver error, a lost device).
+    /// The GPU failed (a driver error, a lost device).
     CpuAfterGpuError,
-    /// On the CPU because the GPU kept missing its deadline (a game may be
-    /// using it). The microphone's filter tries the GPU again after 30 s,
-    /// then waits twice as long after each try that falls behind again (at
-    /// most 5 min), and is reported as `Gpu` again when it keeps up.
+    /// The GPU kept missing its deadline (a game may be using it). The
+    /// microphone's filter tries it again after 30 s, then waits twice as long
+    /// after each try that falls behind (at most 5 min).
     CpuAfterGpuTooSlow,
 }
 
-/// GPU speech enhancement on this machine: answers `ProbeGpuEnhancement`,
-/// and is sent again when where DeepFilterNet3 runs changes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GpuEnhancement {
-    /// Backends that started here (empty without a usable GPU, its runtime
-    /// or the GPU model, or in a build without GPU support). Offer the
-    /// `gpu` setting only when this is not empty.
+    /// Backends that started here. Empty without a usable GPU, its runtime or
+    /// the GPU model, or in a build without GPU support.
     pub available: Vec<GpuBackend>,
-    /// Where DeepFilterNet3 runs now, when it runs.
+    /// `None` while DeepFilterNet3 does not run.
     pub running: Option<EnhancerBackend>,
 }
 
 /// Microphone processing before sending, in this order: high-pass, echo
 /// cancellation, noise suppression, automatic gain.
 ///
-/// What combines and what excludes:
-/// - `high_pass`, `echo_cancellation`, `noise_suppression` and `auto_gain`
-///   are independent stages and run together.
-/// - `noise_suppression` picks exactly one suppressor (or none): WebRTC,
-///   RNNoise and DeepFilterNet3 never run on top of each other.
-/// - `cancel_system_audio` extends echo cancellation and does nothing
-///   without it.
-/// - Processing done outside Twicecat (NVIDIA Broadcast, a virtual
-///   PipeWire source, Krisp) is the user's choice: it is not detected, and
-///   ours runs on top of it unless turned off here.
+/// The stages are independent and run together, but only one noise suppressor
+/// does. Processing outside Twicecat (NVIDIA Broadcast, a virtual PipeWire
+/// source) is not detected: ours runs on top of it unless turned off here.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioProcessing {
-    /// Remove the far end's voice picked up from the speakers (AEC3).
+    /// AEC3.
     pub echo_cancellation: bool,
-    /// Noise suppressor.
     pub noise_suppression: NoiseSuppression,
-    /// Automatic gain control (AGC2).
+    /// AGC2.
     pub auto_gain: bool,
-    /// The most automatic gain may boost the voice, in dB (1..=50; AGC2's
-    /// `max_gain_db`). Missing from files written before it existed, which
-    /// read as 30.
+    /// In dB, 1..=50 (AGC2's `max_gain_db`).
     pub auto_gain_max_db: f32,
-    /// Remove low-frequency rumble.
     pub high_pass: bool,
-    /// Also cancel other applications' sound (a game, a video) picked up by
-    /// the microphone: echo cancellation then uses everything the output
-    /// device plays as its reference, not only the call. Linux with
-    /// PipeWire; needs `echo_cancellation`.
+    /// Also cancel other applications' sound (a game, a video): the reference
+    /// is then everything the output device plays, not only the call. Needs
+    /// `echo_cancellation`; Linux with PipeWire, and Windows.
     pub cancel_system_audio: bool,
 }
 
@@ -317,115 +259,88 @@ impl Default for AudioProcessing {
     }
 }
 
-/// When the microphone transmits.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum InputMode {
-    /// Transmit while voice is detected.
     VoiceActivity {
-        /// Pick the threshold automatically from the noise floor.
+        /// Pick the threshold from the noise floor.
         automatic: bool,
-        /// Gate threshold in dBFS when not automatic (-100..=0).
+        /// In dBFS, -100..=0; used when not automatic.
         threshold_db: f32,
     },
-    /// Transmit only while the push-to-talk key is held, or with `toggle`
-    /// from one press to the next.
+    /// Transmit while the key is held, or with `toggle` from one press to the
+    /// next.
     PushToTalk {
-        /// Keep transmitting this long after release, in ms (0..=2000).
+        /// Keep transmitting this long after release (0..=2000).
         release_delay_ms: u32,
-        /// Toggle-to-talk: a press starts transmitting and the next press
-        /// stops. The app turns presses into on and off; the gate still
-        /// follows `Command::PushToTalk`. Missing from files written before
-        /// it existed, which read as `false`.
+        /// The app turns presses into on and off; the gate still follows
+        /// [`Command::PushToTalk`](super::Command::PushToTalk).
         #[serde(default)]
         toggle: bool,
     },
 }
 
-/// What push-to-talk listens to. The strings are parsed by `twicecat-ptt`
-/// (the core only stores them); kept when the input mode changes.
+/// What push-to-talk listens to. Parsed by `twicecat-ptt`, only stored here;
+/// kept when the input mode changes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PushToTalkBindings {
-    /// Global keyboard shortcut in global-hotkey syntax: modifiers, then one
-    /// key (`ctrl+shift+KeyT`, `F13`).
+    /// global-hotkey syntax: modifiers, then one key (`ctrl+shift+KeyT`,
+    /// `F13`).
     pub key: Option<String>,
-    /// Mouse button other than left and right (`middle`, `back`, `forward`,
-    /// or the system's own number, `button12`). Missing from files written
-    /// before it existed, which read as none.
+    /// `middle`, `back`, `forward`, or the system's own number (`button12`).
     pub mouse_button: Option<String>,
-    /// Gamepad button by position (`south`, `left_thumb`, `right_trigger2`).
+    /// By position (`south`, `left_thumb`, `right_trigger2`).
     pub gamepad_button: Option<String>,
 }
 
-/// All persistent audio settings. Send the whole value with
-/// `Command::UpdateAudioSettings`; the core validates it (see
-/// [`AudioSettings::validated`]) and echoes the effective value back as
-/// `CoreEvent::AudioSettings`.
+/// All persistent audio settings. The core clamps them
+/// ([`AudioSettings::validated`]) and echoes the effective value. A field
+/// missing from an older file reads as its default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioSettings {
-    /// Capture device; `None` follows the system default.
+    /// `None` follows the system default, here and for the output.
     pub input_device: Option<AudioDeviceId>,
-    /// Playback device; `None` follows the system default.
     pub output_device: Option<AudioDeviceId>,
-    /// Microphone processing.
     pub processing: AudioProcessing,
-    /// Voice activity or push-to-talk.
     pub input_mode: InputMode,
-    /// Push-to-talk key and gamepad button.
     pub push_to_talk: PushToTalkBindings,
-    /// Gain after processing, in dB (-20..=20).
+    /// Gain after processing, -20..=20.
     pub input_gain_db: f32,
-    /// Master playback volume, percent (0..=200).
+    /// 0..=200.
     pub output_volume_percent: u16,
-    /// Opus bitrate for the microphone track, kbit/s (16..=510).
+    /// Opus bitrate of the microphone track, 16..=510.
     pub voice_bitrate_kbps: u16,
-    /// Per-user playback volume of their voice, percent (0..=200), kept
-    /// across calls.
+    /// Volume of each user's voice, percent (0..=200); 100 is not stored.
     pub user_volumes: BTreeMap<UserId, u16>,
-    /// Per-user playback volume of their screen shares' sound, percent
-    /// (0..=200), kept across calls.
+    /// The same for the sound of their screen shares.
     pub user_share_volumes: BTreeMap<UserId, u16>,
-    /// Cleaning other people's voices on this device.
     pub remote_cleaning: RemoteCleaning,
-    /// Per-user cleaning choice, kept across calls (absent: automatic).
+    /// Absent: automatic.
     pub user_cleaning: BTreeMap<UserId, VoiceCleaning>,
-    /// What others learn about your microphone's cleaning.
     pub announce_cleaning: CleaningAnnouncement,
-    /// Play a ringtone on the output device, at the master volume, while a
-    /// direct call rings (`CoreEvent::IncomingCall { ring: true }`). Missing
-    /// from files written before it existed, which read as `true`.
+    /// Play a ringtone, at the master volume, while a direct call rings.
     pub ringtone: bool,
-    /// The short cues played when you join or leave a call and when others
-    /// join it. Missing from files written before they existed, which read
-    /// as the defaults.
     pub call_sounds: CallSounds,
 }
 
-/// The cues played in a call, on the call's own output device, mixed into
-/// the call's playback (so the echo canceller hears them as it hears any
-/// remote voice). They play whatever the microphone state: muted,
-/// push-to-talk and deafened do not silence them.
+/// The cues played in a call, mixed into its playback so the echo canceller
+/// hears them. They play whatever the microphone state.
 ///
-/// Echo: the cues are never sent to the room, but with "Echo cancellation"
-/// off, speakers (not headphones) let the microphone pick a cue up and send
-/// it, as they would send other people's voices. With echo cancellation on,
-/// a faint trace of the join cue can leak at the very start of a call, before
-/// the canceller has converged.
+/// They are never sent to the room, but with echo cancellation off the
+/// microphone can pick them up from speakers; with it on, a faint trace of the
+/// join cue can leak before the canceller has converged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CallSounds {
-    /// Master switch. On its own it gives the cue when this device joins
-    /// (or starts) a call; when off, no cue plays.
+    /// When off no cue plays; on its own it plays the cue for joining a call.
     pub enabled: bool,
-    /// Also play a soft cue when another person joins the call.
+    /// Also when another person joins.
     pub others_joining: bool,
-    /// Also play a cue when you leave the call.
+    /// Also when you leave.
     pub leaving: bool,
-    /// Cue volume, percent (0..=100, [`limits::CALL_SOUNDS_VOLUME_PERCENT`]),
-    /// on top of the master volume. A higher value is clamped to 100: the
-    /// mixer plays a cue at 100 at most.
+    /// 0..=100, on top of the master volume.
     pub volume_percent: u16,
 }
 
@@ -448,12 +363,12 @@ impl Default for AudioSettings {
             processing: AudioProcessing::default(),
             input_mode: InputMode::VoiceActivity {
                 automatic: true,
-                threshold_db: -50.0,
+                threshold_db: defaults::VAD_THRESHOLD_DB,
             },
             push_to_talk: PushToTalkBindings::default(),
             input_gain_db: 0.0,
             output_volume_percent: 100,
-            // Opus voice is near-transparent here; Discord's default is 64.
+            // Near-transparent for Opus voice; Discord's default is 64 too.
             voice_bitrate_kbps: 64,
             user_volumes: BTreeMap::new(),
             user_share_volumes: BTreeMap::new(),
@@ -466,37 +381,39 @@ impl Default for AudioSettings {
     }
 }
 
+pub mod defaults {
+    pub const VAD_THRESHOLD_DB: f32 = -50.0;
+    /// Long enough that word endings are not cut.
+    pub const PTT_RELEASE_DELAY_MS: u32 = 200;
+    /// Limits nothing: DeepFilterNet removes all it can.
+    pub const DF_ATTENUATION_DB: f32 = super::limits::DF_ATTENUATION_DB.1;
+}
+
 /// Bounds enforced by [`AudioSettings::validated`].
 pub mod limits {
-    /// `input_gain_db`.
     pub const INPUT_GAIN_DB: (f32, f32) = (-20.0, 20.0);
-    /// `InputMode::VoiceActivity::threshold_db`.
     pub const VAD_THRESHOLD_DB: (f32, f32) = (-100.0, 0.0);
-    /// `InputMode::PushToTalk::release_delay_ms`.
     pub const PTT_RELEASE_DELAY_MS: u32 = 2000;
-    /// Every volume percentage.
     pub const VOLUME_PERCENT: u16 = 200;
-    /// `CallSounds::volume_percent` (the mixer plays a cue at 100 at most).
+    /// The mixer plays a cue at 100 at most.
     pub const CALL_SOUNDS_VOLUME_PERCENT: u16 = 100;
-    /// `voice_bitrate_kbps` (Opus range for 48 kHz voice).
+    /// Opus' range for 48 kHz voice.
     pub const VOICE_BITRATE_KBPS: (u16, u16) = (16, 510);
-    /// `AudioProcessing::auto_gain_max_db` (AGC2 needs more than 0).
+    /// AGC2 needs more than 0.
     pub const AUTO_GAIN_MAX_DB: (f32, f32) = (1.0, 50.0);
-    /// `NoiseSuppression::DeepFilter::attenuation_limit_db`.
     pub const DF_ATTENUATION_DB: (f32, f32) = (0.0, 100.0);
-    /// Length of a push-to-talk binding string, bytes.
+    /// In bytes.
     pub const PTT_BINDING_LEN: usize = 64;
-    /// Remote voices cleaned at the same time on the CPU (`RemoteCleaning`):
-    /// those talking at once; quiet voices' filters rest. Each running
-    /// filter costs about 0.3 ms per 10 ms frame on a desktop performance
-    /// core and 0.55 ms on an efficiency core, on the audio thread (Task 16).
+    /// Remote voices cleaned at once on the CPU; quiet voices' filters rest. A
+    /// running filter costs about 0.3 ms per 10 ms frame on a desktop
+    /// performance core and 0.55 ms on an efficiency core, on the audio thread.
     pub const CLEANED_VOICES: usize = 4;
-    /// Remote voices given a filter in one call (memory, and the time to
-    /// make each); beyond them, voices are not cleaned.
+    /// Remote voices given a filter in one call, bounded by memory and the time
+    /// to make each.
     pub const CLEANING_FILTERS: usize = 16;
 }
 
-/// Clamps `v` into `range`; NaN becomes `fallback`.
+/// NaN becomes `fallback`.
 fn clamp_f32(v: f32, (lo, hi): (f32, f32), fallback: f32) -> f32 {
     if v.is_nan() {
         fallback
@@ -538,7 +455,7 @@ impl AudioSettings {
         self.remote_cleaning.attenuation_limit_db = clamp_f32(
             self.remote_cleaning.attenuation_limit_db,
             limits::DF_ATTENUATION_DB,
-            NO_ATTENUATION_LIMIT_DB,
+            defaults::DF_ATTENUATION_DB,
         );
         self.user_cleaning
             .retain(|_, c| *c != VoiceCleaning::Automatic);
@@ -579,23 +496,20 @@ impl AudioSettings {
             *attenuation_limit_db = clamp_f32(
                 *attenuation_limit_db,
                 limits::DF_ATTENUATION_DB,
-                NO_ATTENUATION_LIMIT_DB,
+                defaults::DF_ATTENUATION_DB,
             );
         }
         self
     }
 
-    /// Playback volume of `user`'s voice, percent.
     pub fn user_volume(&self, user: &UserId) -> u16 {
         self.user_volumes.get(user).copied().unwrap_or(100)
     }
 
-    /// Playback volume of `user`'s screen-share sound, percent.
     pub fn user_share_volume(&self, user: &UserId) -> u16 {
         self.user_share_volumes.get(user).copied().unwrap_or(100)
     }
 
-    /// The per-user volumes of one of their sounds.
     pub fn volumes_of(&self, source: SoundSource) -> &BTreeMap<UserId, u16> {
         match source {
             SoundSource::Voice => &self.user_volumes,
@@ -603,7 +517,6 @@ impl AudioSettings {
         }
     }
 
-    /// The per-user volumes of one of their sounds, to change.
     pub fn volumes_of_mut(&mut self, source: SoundSource) -> &mut BTreeMap<UserId, u16> {
         match source {
             SoundSource::Voice => &mut self.user_volumes,
@@ -611,50 +524,43 @@ impl AudioSettings {
         }
     }
 
-    /// The cleaning choice for one user.
     pub fn user_cleaning(&self, user: &UserId) -> VoiceCleaning {
         self.user_cleaning.get(user).copied().unwrap_or_default()
     }
 }
 
-/// Microphone level, sent about 20 times a second while the microphone is
-/// open (in a call or a mic test).
+/// Microphone level after processing, about 20 Hz while the microphone is open.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InputLevel {
-    /// RMS level after processing, dBFS.
     pub rms_db: f32,
-    /// Peak level after processing, dBFS.
     pub peak_db: f32,
-    /// The gate (voice activity or push-to-talk) is open: audio is sent.
+    /// The gate is open (voice activity or push-to-talk): audio is sent.
     pub transmitting: bool,
 }
 
-/// Processing statistics for diagnostics, sent about once a second.
+/// Sent about once a second.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AudioStats {
-    /// Echo return loss enhancement, dB, when echo cancellation runs.
+    /// `None` when echo cancellation does not run.
     pub echo_return_loss_enhancement_db: Option<f32>,
     /// Likelihood that echo is still audible (0..=1).
     pub residual_echo_likelihood: Option<f32>,
-    /// Estimated delay between playback and its echo, ms.
+    /// Estimated delay between playback and its echo.
     pub echo_delay_ms: Option<u32>,
-    /// Processing time per 10 ms frame, microseconds (mean over the second).
+    /// Mean time per 10 ms frame, microseconds.
     pub processing_us: u32,
-    /// Since the previous stats: times processing started more than 1 ms
-    /// after a frame of microphone audio was complete (a busy CPU; real-time
-    /// priority keeps this at 0).
+    /// Since the previous stats: times processing started more than 1 ms after
+    /// a microphone frame was complete (real-time priority keeps this at 0).
     pub late_wakes: u32,
-    /// Since the previous stats: the longest wait from a complete microphone
-    /// frame to processing it, microseconds (0 without a microphone).
+    /// Since the previous stats: the longest such wait, microseconds.
     pub max_wake_us: u32,
     /// Since the previous stats: microphone samples lost because processing
-    /// fell behind (heard by others as a gap).
+    /// fell behind (others hear a gap).
     pub capture_overruns: u32,
     /// Since the previous stats: samples the speakers wanted and did not get
     /// (heard as a click).
     pub playback_underruns: u32,
-    /// Where other people's voices are cleaned ([`RemoteCleaning`]); `None`
-    /// while none is.
+    /// `None` while no other voice is cleaned.
     pub remote_cleaning: Option<EnhancerBackend>,
 }
 

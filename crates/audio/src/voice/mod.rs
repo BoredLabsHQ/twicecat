@@ -1,12 +1,7 @@
-//! The voice engine: one [`FrameProcessor`] that mixes the remote
-//! participants for playback ([`sources`]), feeds exactly what is played to
-//! the echo canceller, processes the microphone, and queues the result for
-//! sending.
-//!
-//! Everything here runs on the processing thread. The owner talks to it
-//! through [`VoiceControl`] ([`control`]): commands go through a lock-free
-//! queue, and levels, the transmit flag and counters come back through
-//! atomics.
+//! The voice engine: mixes the remote participants for playback, feeds what is
+//! played to the echo canceller, processes the microphone and queues the result
+//! for sending. It runs on the processing thread; [`VoiceControl`] talks to it
+//! through a lock-free queue and atomics.
 
 mod control;
 mod sources;
@@ -27,27 +22,24 @@ use crate::enhancer::{BatchCleaner, Enhancer};
 use crate::frame::{FRAME_LEN, Frame, SILENCE};
 use crate::pipeline::FrameProcessor;
 
-/// Per remote source: 200 ms of 48 kHz audio.
+/// 200 ms of 48 kHz audio.
 pub const SOURCE_RING_LEN: usize = 9600;
-/// A source more than this far ahead (100 ms) is trimmed to keep latency
-/// bounded when its sender's clock runs faster than ours.
+/// 100 ms. A source further ahead is trimmed to keep latency bounded when its
+/// sender's clock runs faster than ours.
 const SOURCE_MAX_QUEUED: usize = 4800;
-/// Outgoing (microphone) queue: 200 ms.
+/// 200 ms.
 pub const OUTGOING_RING_LEN: usize = 9600;
-/// Commands waiting for the processing thread.
 const CONTROL_QUEUE_LEN: usize = 64;
-/// Enhancers waiting to be dropped by the control side (the outgoing one,
-/// the remote voices' cleaners and banks).
+/// Enhancers and banks waiting for the control side to drop them.
 const RETIRED_LEN: usize = 32;
-/// Voices a bank cleans at most without the engine allocating.
+/// Voices a bank cleans without the engine allocating.
 const BATCH_CAPACITY: usize = 32;
-/// Cleaners that run at once by default (voices talking at the same time).
+/// The default: voices cleaned while talking at the same time.
 pub const CLEANING_SLOTS: usize = 4;
 
-/// Identifies a remote source (the core maps it to a participant).
+/// The core maps it to a participant.
 pub type SourceId = u64;
 
-/// What the engine hands back to the control side to drop.
 enum Retired {
     Enhancer(Box<dyn Enhancer>),
     Bank(Box<dyn BatchCleaner>),
@@ -65,9 +57,9 @@ impl From<Box<dyn BatchCleaner>> for Retired {
     }
 }
 
-/// Hands an enhancer or a bank back to the control side to drop (freeing a
-/// model on this thread would stall the audio); dropped here only if the
-/// control side has not collected [`RETIRED_LEN`] of them.
+/// Hands an enhancer or a bank to the control side to drop, as freeing a model
+/// on this thread would stall the audio; dropped here only when that queue is
+/// full.
 fn retire(retired: &mut rtrb::Producer<Retired>, item: impl Into<Retired>) {
     let _ = retired.push(item.into());
 }
@@ -76,8 +68,7 @@ fn gain_from_percent(percent: u16) -> f32 {
     f32::from(percent) / 100.0
 }
 
-/// See the module docs. Create with [`VoiceEngine::new`] and hand it to
-/// [`crate::AudioIo::start`].
+/// Hand it to [`crate::AudioIo::start`].
 pub struct VoiceEngine {
     chain: CaptureChain,
     commands: rtrb::Consumer<Command>,
@@ -87,18 +78,16 @@ pub struct VoiceEngine {
     sources: Vec<Source>,
     /// Cleans the voices with a row, all at once.
     bank: Option<Box<dyn BatchCleaner>>,
-    /// Scratch for the bank's call: the frames, their rows, their sources.
+    /// Scratch for the bank's call.
     batch_frames: Vec<Frame>,
     batch_rows: Vec<usize>,
     batch_sources: Vec<usize>,
-    /// Scratch: the talking voices with a cleaner, this frame.
+    /// Scratch: the talking voices with a cleaner.
     talking: Vec<usize>,
-    /// Cleaners that may run at once.
     cleaning_slots: usize,
-    /// What a resting cleaner leaves of a quiet voice.
+    /// The gain a resting cleaner leaves of a quiet voice.
     cleaner_floor: f32,
-    /// The one-shot cue playing (see [`VoiceControl::play_cue`]), the next
-    /// sample to play, and its gain. `'static`: nothing is freed here.
+    /// The cue playing. `'static`: nothing is freed here.
     cue: &'static [f32],
     cue_pos: usize,
     cue_gain: f32,
@@ -109,19 +98,17 @@ pub struct VoiceEngine {
     mix: Frame,
     mic: Frame,
     last_mic: Frame,
-    /// What the output device played this frame (all applications), when
-    /// the I/O runs an echo reference stream; else the AEC gets our mix.
+    /// What the output device played this frame, when the I/O runs an echo
+    /// reference stream.
     played: Option<Frame>,
-    /// The frame handed to the echo canceller last (tests only).
+    /// What the echo canceller got last.
     #[cfg(test)]
     rendered: Frame,
-    /// Frames between stats refreshes (sonora's stats are not free).
+    /// Frames until the next stats refresh (sonora's stats are not free).
     stats_countdown: u32,
 }
 
 impl VoiceEngine {
-    /// A voice engine, its control handle, and the outgoing microphone
-    /// stream.
     pub fn new(settings: ChainSettings) -> (Self, VoiceControl, Outgoing) {
         let (commands_tx, commands_rx) = rtrb::RingBuffer::new(CONTROL_QUEUE_LEN);
         let (out_tx, out_rx) = rtrb::RingBuffer::new(OUTGOING_RING_LEN);
@@ -237,7 +224,7 @@ impl VoiceEngine {
                 Command::Cue(samples, p) => {
                     self.cue = samples;
                     self.cue_pos = 0;
-                    // Never above 100 %, whatever the caller passes.
+                    // Whatever the caller passes.
                     self.cue_gain = gain_from_percent(p.min(100));
                 }
                 Command::RemoveSource(id) => {
@@ -270,8 +257,7 @@ impl VoiceEngine {
         }
     }
 
-    /// The next 10 ms of the cue, scaled by its gain (zeros when none plays).
-    /// No allocation: it reads a `'static` slice into a stack frame.
+    /// Silence when no cue plays.
     fn next_cue_frame(&mut self) -> Frame {
         let mut frame = SILENCE;
         let rest = self.cue.get(self.cue_pos..).unwrap_or(&[]);
@@ -287,8 +273,7 @@ impl VoiceEngine {
         frame
     }
 
-    /// Publishes the meters and, about once a second, the echo canceller's
-    /// statistics; counts the frame and its processing time.
+    /// The echo canceller's statistics go out about once a second.
     fn report(&mut self, levels: (f32, f32), transmit: bool, started: std::time::Instant) {
         let shared = &self.shared;
         shared.input_rms_db.store(levels.0);
@@ -322,20 +307,17 @@ impl FrameProcessor for VoiceEngine {
         let started = std::time::Instant::now();
         self.apply_commands();
 
-        // Playback: remote mix (and the mic test's loopback), unless deafened.
         self.mix_sources();
         if self.loopback {
             for (m, s) in self.mix.iter_mut().zip(self.last_mic.iter()) {
                 *m += s;
             }
         }
-        // The cue has its own frame so that deafen can silence the voices
-        // and still let it through. Playback is what the echo reference is
-        // taken from, so the cue is in the reference either way.
+        // The cue has its own frame so that deafen can silence the voices and
+        // still let it through.
         let cue = self.next_cue_frame();
-        // Deafened is exactly the cue: the voices are not multiplied by
-        // zero, so a NaN or inf in the mix cannot get through. `clamp`
-        // passes NaN, so a non-finite sample is zeroed.
+        // Deafened is exactly the cue, so a NaN in the mix cannot get through.
+        // `clamp` passes NaN, so a non-finite sample is zeroed.
         let deafened = self.deafened;
         for ((p, m), c) in playback.iter_mut().zip(self.mix.iter()).zip(cue.iter()) {
             let v = if deafened { *c } else { m + c };
@@ -343,9 +325,8 @@ impl FrameProcessor for VoiceEngine {
             *p = if out.is_finite() { out } else { 0.0 };
         }
 
-        // The echo reference: what the output device played (a game's sound
-        // included) when the I/O captures it, else exactly what we are
-        // about to play.
+        // What the output device played when the I/O captures it, else exactly
+        // what we are about to play.
         let reference = self.played.take();
         let reference = reference.as_ref().unwrap_or(playback);
         #[cfg(test)]

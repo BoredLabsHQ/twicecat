@@ -1,12 +1,10 @@
-//! Colour conversion and scaling on the GPU (plan Task 4): a frame (CPU
-//! BGRA or NV12, or a DMA-BUF) goes to NV12 at up to [`MAX_OUTPUTS`]
-//! sizes in one pass per size. Each size gets an R8 luma and an RG8
-//! chroma storage image, read back into one NV12 frame in CPU memory.
+//! Colour conversion and scaling on the GPU: a frame (CPU BGRA or NV12, or a
+//! DMA-BUF) goes to NV12 at up to [`MAX_OUTPUTS`] sizes, one pass per size, each
+//! read back into a CPU frame.
 //!
-//! `unsafe`: Vulkan FFI, as in `device.rs`. Descriptor sets, staging
-//! memory and imported images are reused or dropped only after the GPU
-//! finished the last submission that used them: [`Converter::convert`]
-//! waits on its fence before recording again.
+//! `unsafe`: Vulkan FFI, as in `device.rs`. Descriptor sets, staging memory and
+//! imported images are reused or dropped only after the GPU finished with them:
+//! [`Converter::convert`] waits on its fence before recording again.
 
 use std::sync::Arc;
 
@@ -20,29 +18,28 @@ use super::{
 };
 use crate::{ColorSpace, CpuFrame, Frame, Matrix, PixelFormat, Plane, Range, convert};
 
-/// How many output sizes one conversion makes (the ladder's layers).
+/// The ladder's layers.
 pub const MAX_OUTPUTS: usize = crate::ladder::MAX_LAYERS;
 
 const BGRA_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bgra_to_nv12.spv"));
 const NV12_SPV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nv12_scale.spv"));
 
-/// Size of the shaders' push constants (`Params`).
+/// Bytes of the shaders' push constants (`Params`).
 const PARAMS_SIZE: u32 = 32;
 
 /// Shader workgroup: 8x8 invocations, each one chroma sample.
 const GROUP: u32 = 8;
 
-/// The NV12 planes of one output size, left in `TRANSFER_SRC_OPTIMAL`.
+/// One output size's NV12 planes, left in `TRANSFER_SRC_OPTIMAL`.
 pub(crate) struct Target {
     pub luma: Image,
     pub chroma: Image,
 }
 
-/// The source as the shaders read it.
 enum Source {
-    /// BGRA/RGBA in one image (uploaded or imported).
+    /// BGRA or RGBA, uploaded or imported.
     Rgb(vk::ImageView),
-    /// NV12 as R8 + RG8 images.
+    /// R8 and RG8 images.
     Nv12(vk::ImageView, vk::ImageView),
 }
 
@@ -55,7 +52,6 @@ struct Upload {
     images: Vec<Image>,
 }
 
-/// GPU colour conversion and scaling to NV12.
 pub struct Converter {
     shared: Arc<Shared>,
     set_layout: vk::DescriptorSetLayout,
@@ -68,10 +64,10 @@ pub struct Converter {
     #[cfg(target_os = "linux")]
     imported: Option<Image>,
     pub(crate) targets: Vec<Target>,
-    /// For [`Converter::convert`] only.
+    /// Taken out while converting.
     commands: Option<Commands>,
     readback: Option<Buffer>,
-    /// The colour space of the last outputs.
+    /// Of the last outputs.
     pub(crate) out_color: ColorSpace,
 }
 
@@ -84,10 +80,6 @@ impl std::fmt::Debug for Converter {
 }
 
 impl Converter {
-    /// Builds the pipelines on `device`.
-    ///
-    /// # Errors
-    /// [`GpuError::Vulkan`] when the driver refuses a pipeline.
     pub fn new(device: &GpuDevice) -> Result<Self, GpuError> {
         let shared = Arc::clone(&device.shared);
         let d = &shared.device;
@@ -163,13 +155,8 @@ impl Converter {
         Ok(out)
     }
 
-    /// Converts `frame` to NV12 at each of `sizes` (even, at most
-    /// [`MAX_OUTPUTS`]) and reads the results back. BGRA input is
-    /// converted to `color`; NV12 input keeps its own colour space.
-    ///
-    /// # Errors
-    /// [`GpuError::Invalid`] for a size or frame the converter cannot
-    /// take, [`GpuError::Vulkan`] when the driver fails.
+    /// `sizes` are even, at most [`MAX_OUTPUTS`]. BGRA input is converted to
+    /// `color`; NV12 input keeps its own colour space.
     pub fn convert(
         &mut self,
         frame: &Frame,
@@ -273,9 +260,9 @@ impl Converter {
         Ok(out)
     }
 
-    /// Records the upload or import of `frame` and the conversion to each
-    /// of `sizes` into `cmd`. Afterwards `self.targets[i]` holds size `i`
-    /// in `TRANSFER_SRC_OPTIMAL`. The caller has waited for the previous
+    /// Records the upload or import of `frame` and its conversion to each of
+    /// `sizes`; `self.targets[i]` then holds size `i` in
+    /// `TRANSFER_SRC_OPTIMAL`. The caller has waited for the previous
     /// submission that used this converter.
     fn record(
         &mut self,
@@ -462,7 +449,7 @@ impl Converter {
         Ok(())
     }
 
-    /// Copies a CPU frame into staging memory and records its upload.
+    /// YUYV and I420 go through the CPU converter first.
     fn upload(
         &mut self,
         cmd: vk::CommandBuffer,
@@ -472,7 +459,6 @@ impl Converter {
         let converted;
         let frame = match frame.format() {
             PixelFormat::Bgra | PixelFormat::Nv12 => frame,
-            // YUYV and I420 go through the CPU converter first.
             PixelFormat::I420 | PixelFormat::Yuyv => {
                 converted = convert::to_nv12(frame, frame.color())
                     .map_err(|_| GpuError::Invalid("frame conversion"))?;
@@ -610,8 +596,8 @@ impl Converter {
 
 impl Drop for Converter {
     fn drop(&mut self) {
-        // Pending standalone work first (its Drop waits), then images and
-        // buffers, then the pipeline objects.
+        // Pending work first (its Drop waits), then images and buffers, then the
+        // pipeline objects.
         self.commands = None;
         self.targets.clear();
         self.upload = None;
@@ -621,8 +607,9 @@ impl Drop for Converter {
         }
         self.readback = None;
         let d = &self.shared.device;
-        // SAFETY: `convert` waited for every submission that used these
-        // objects (and dropping `commands` waits for a pending one); null handles are ignored by Vulkan.
+        // SAFETY: `convert` waited for every submission that used these objects
+        // (and dropping `commands` waits for a pending one); null handles are
+        // ignored by Vulkan.
         unsafe {
             d.destroy_descriptor_pool(self.pool, None);
             d.destroy_pipeline(self.bgra, None);
@@ -639,7 +626,7 @@ fn color_layer() -> vk::ImageSubresourceLayers {
         .layer_count(1)
 }
 
-/// An R8, RG8 or BGRA image: a shader output (`storage`) or an upload.
+/// A shader output (`storage`) or an upload.
 fn plane_image(
     shared: &Arc<Shared>,
     format: vk::Format,
@@ -702,7 +689,7 @@ fn pipeline(
     }
 }
 
-/// The shaders' push constants (`Params` in `shaders/*.wgsl`).
+/// `Params` in `shaders/*.wgsl`.
 #[derive(Clone, Copy)]
 struct Params {
     src_size: [u32; 2],
@@ -727,7 +714,7 @@ impl Params {
         }
     }
 
-    /// The WGSL layout: two vec2<u32>, two f32, two u32 (32 bytes).
+    /// The WGSL layout: two vec2<u32>, two f32, two u32.
     fn bytes(self) -> [u8; PARAMS_SIZE as usize] {
         let words = [
             self.src_size[0],

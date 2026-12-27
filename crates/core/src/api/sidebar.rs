@@ -1,45 +1,39 @@
-//! The user's arrangement of the sidebar: the order of the spaces rail, its
-//! folders, and the sections inside each space.
+//! The user's arrangement of the sidebar: the spaces rail, its folders, and the
+//! sections inside each space.
 //!
-//! It is kept on this device only, in a file of its own per account (see
-//! `DataPaths::read_sidebar`). It holds room IDs, the account ID and the names
-//! the user gave to folders and sections; never a room name. `Debug` shows
-//! counts only, so none of it reaches a log.
+//! Kept on this device only, in one file per account (see
+//! `DataPaths::read_sidebar`). It holds IDs and the names the user gave, never
+//! a room name. `Debug` shows counts only.
 
 use std::collections::HashSet;
 use std::fmt;
 
 use super::{RoomId, UserId};
 
-/// Limits on a stored layout. A layout that stays inside them always fits in
+/// A layout inside these limits always fits in
 /// [`MAX_SIDEBAR_BYTES`](limits::MAX_SIDEBAR_BYTES) once written.
 pub mod limits {
-    /// Entries in the rail: spaces and folders.
+    /// Spaces and folders together.
     pub const MAX_RAIL_ENTRIES: usize = 200;
-    /// Folders in the rail.
     pub const MAX_FOLDERS: usize = 50;
-    /// Spaces in all folders together.
+    /// In all folders together.
     pub const MAX_FOLDER_SPACES: usize = 200;
-    /// Per-space records.
     pub const MAX_SPACE_RECORDS: usize = 200;
-    /// Custom sections in one space.
+    /// In one space.
     pub const MAX_CUSTOM_SECTIONS: usize = 20;
     /// Rooms in Starred and the custom sections of one space together.
     pub const MAX_PLACED_ROOMS: usize = 500;
-    /// Keys in one space's `order` list, and in its `collapsed` list.
+    /// In one space's `order` list, and in its `collapsed` list.
     pub const MAX_SECTION_KEYS: usize = 256;
     /// Room IDs (and sub-space keys) in the whole file.
     pub const MAX_ROOM_REFS: usize = 4_000;
     /// Bytes of all the room IDs in the whole file.
     pub const MAX_ID_BYTES_TOTAL: usize = 192 * 1024;
-    /// The largest sidebar file read (256 KiB); anything bigger reads as no
-    /// layout.
+    /// A bigger file reads as no layout.
     pub const MAX_SIDEBAR_BYTES: u64 = 256 * 1024;
 }
 
-/// The longest name, in characters.
 const LABEL_MAX_CHARS: usize = 32;
-/// The longest name, in bytes.
 const LABEL_MAX_BYTES: usize = 96;
 
 /// A folder or section name given by the user.
@@ -70,18 +64,16 @@ pub struct SidebarLabel {
 pub struct SidebarLabelError;
 
 impl SidebarLabel {
-    /// The longest name, in characters.
     pub const MAX_CHARS: usize = LABEL_MAX_CHARS;
 
-    /// The name as text.
+    /// Always valid: the bytes are a whole `&str` copied in `try_from`.
     pub fn as_str(&self) -> &str {
-        // The bytes are a whole `&str` copied in `try_from`.
         std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
     }
 }
 
-/// Characters a name may not hold: controls, invisible format characters,
-/// blank fillers, bidi controls and line separators.
+/// Controls, invisible format characters, blank fillers, bidi controls and line
+/// separators.
 fn is_forbidden_in_label(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -133,15 +125,13 @@ impl fmt::Debug for SidebarLabel {
     }
 }
 
-/// Whether `id` is a room ID the sidebar file accepts: starts with `!`, 2 to
-/// 255 bytes, ASCII graphic only. There is no `:server` rule, because room
-/// version 12 IDs have none.
+/// `!` then 1 to 254 ASCII graphic bytes. No `:server` is required, because
+/// room version 12 IDs have none.
 pub(crate) fn is_valid_room_id(id: &str) -> bool {
     id.starts_with('!') && is_graphic_id(id)
 }
 
-/// Whether `id` is a user ID the sidebar file accepts: starts with `@`, 2 to
-/// 255 bytes, ASCII graphic only.
+/// `@` then 1 to 254 ASCII graphic bytes.
 pub(crate) fn is_valid_user_id(id: &str) -> bool {
     id.starts_with('@') && is_graphic_id(id)
 }
@@ -153,26 +143,20 @@ fn is_graphic_id(id: &str) -> bool {
 /// A section of a space's room list.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum SectionKey {
-    /// The rooms tagged as favourites on the homeserver.
+    /// Tagged as favourites on the homeserver.
     Favourites,
-    /// The rooms tagged as low priority on the homeserver.
+    /// Tagged as low priority on the homeserver.
     LowPriority,
-    /// The starred rooms.
     Starred,
     /// The space's own rooms.
     Channels,
-    /// Direct messages.
     Direct,
-    /// The section of one sub-space.
     SubSpace(RoomId),
-    /// A section the user made.
     Custom(u16),
 }
 
 impl SectionKey {
-    /// The key as written in the file: `favourites`, `lowpriority`, `starred`,
-    /// `channels`, `dms`,
-    /// `sub:<room id>` or `custom:<id>`.
+    /// The key as written in the file.
     pub(crate) fn to_key(&self) -> String {
         match self {
             Self::Favourites => "favourites".to_owned(),
@@ -226,16 +210,12 @@ impl fmt::Debug for SectionKey {
     }
 }
 
-/// A folder in the rail.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FolderLayout {
     /// Unique among the folders.
     pub id: u16,
-    /// Its name, if the user gave it one.
     pub name: Option<SidebarLabel>,
-    /// Whether it is shown open.
     pub open: bool,
-    /// The spaces in it, in order.
     pub spaces: Vec<RoomId>,
 }
 
@@ -250,12 +230,9 @@ impl fmt::Debug for FolderLayout {
     }
 }
 
-/// One entry of the rail.
 #[derive(Clone, PartialEq, Eq)]
 pub enum RailEntry {
-    /// A space.
     Space(RoomId),
-    /// A folder of spaces.
     Folder(FolderLayout),
 }
 
@@ -268,14 +245,11 @@ impl fmt::Debug for RailEntry {
     }
 }
 
-/// A section the user made in a space.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CustomSection {
     /// Unique within its space.
     pub id: u16,
-    /// Its name.
     pub name: SidebarLabel,
-    /// The rooms put in it, in order.
     pub rooms: Vec<RoomId>,
 }
 
@@ -288,24 +262,18 @@ impl fmt::Debug for CustomSection {
     }
 }
 
-/// The arrangement inside one space.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SpaceLayout {
-    /// The space.
     pub space: RoomId,
-    /// The sections in the order the user chose; sections not listed take
-    /// their default place.
+    /// As the user chose; sections not listed take their default place.
     pub order: Vec<SectionKey>,
-    /// The sections shown collapsed.
     pub collapsed: Vec<SectionKey>,
-    /// The starred rooms, in order.
     pub starred: Vec<RoomId>,
-    /// The sections the user made, in creation order.
+    /// In creation order.
     pub custom: Vec<CustomSection>,
 }
 
 impl SpaceLayout {
-    /// An empty arrangement for `space`.
     pub fn new(space: RoomId) -> Self {
         Self {
             space,
@@ -341,16 +309,13 @@ impl fmt::Debug for SpaceLayout {
 /// ```
 #[derive(Clone, PartialEq, Eq)]
 pub struct SidebarLayout {
-    /// The account this layout belongs to.
     pub account: UserId,
-    /// The spaces rail, in order.
     pub rail: Vec<RailEntry>,
-    /// The arrangement inside each space that has one.
+    /// Only the spaces that have one.
     pub spaces: Vec<SpaceLayout>,
 }
 
 impl SidebarLayout {
-    /// The default (empty) layout for `account`.
     pub fn new(account: UserId) -> Self {
         Self {
             account,
@@ -359,17 +324,15 @@ impl SidebarLayout {
         }
     }
 
-    /// Whether the layout is valid and inside every limit, so that writing it
-    /// changes nothing and the file fits in
+    /// Whether writing the layout changes nothing and the file fits in
     /// [`limits::MAX_SIDEBAR_BYTES`]. An edit for which this is false must be
     /// refused, not trimmed.
     pub fn fits(&self) -> bool {
         is_valid_user_id(self.account.as_str()) && self.clone().normalized() == *self
     }
 
-    /// The layout with every invalid entry dropped, duplicates removed (the
-    /// first one wins) and every limit applied, keeping the order of what
-    /// stays.
+    /// Drops invalid entries and duplicates (the first one wins) and applies
+    /// every limit, keeping the order of what stays.
     pub fn normalized(self) -> Self {
         let mut budget = Budget::new(&self.account);
         let rail = normalize_rail(self.rail, &mut budget);
@@ -427,8 +390,8 @@ impl Budget {
         }
     }
 
-    /// Takes `bytes` of JSON that are not an ID; false (and nothing taken)
-    /// if they do not fit.
+    /// Takes `bytes` of JSON that are not an ID; false (and nothing taken) if
+    /// they do not fit.
     fn take_fixed(&mut self, bytes: usize) -> bool {
         let fits = self.json_bytes + bytes <= limits::MAX_SIDEBAR_BYTES as usize;
         if fits {
@@ -596,20 +559,16 @@ impl fmt::Debug for SidebarLayout {
     }
 }
 
-/// What reading an account's sidebar file found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarRead {
-    /// The stored layout, validated.
     Layout(SidebarLayout),
-    /// No file (or one that is too big, or not a regular file).
+    /// No file, or one that is too big or not a regular file.
     Missing,
-    /// Not a usable file: it was set aside as `.bad`.
+    /// It was set aside as `.bad`.
     Corrupt,
-    /// Saved by a newer Twicecat (the version is given). The file is left as
-    /// it is and must not be overwritten.
+    /// Saved by the newer version given. The file must not be overwritten.
     Newer(u64),
-    /// The file names another account. It is left as it is and must not be
-    /// overwritten.
+    /// The file names another account and must not be overwritten.
     OtherAccount,
 }
 

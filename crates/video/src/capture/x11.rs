@@ -1,13 +1,10 @@
-//! X11 screen capture (plan Task 8, Q9): the monitors (RandR) and the
-//! windows the window manager lists (`_NET_CLIENT_LIST`), with thumbnails,
-//! for our own picker; and a capture loop that reads a monitor's area of
-//! the root window, or one window, through MIT-SHM.
+//! X11 screen capture for our own picker: the monitors (RandR) and the windows the
+//! window manager lists (`_NET_CLIENT_LIST`), with thumbnails, read through MIT-SHM.
 //!
-//! The shared segment is a file in `/dev/shm`, unlinked at once, that the
-//! X server maps; we read it back with `pread` (one kernel copy, no
-//! `mmap`, no `unsafe`). Without MIT-SHM (a remote display) plain
-//! `GetImage` is used. The cursor is not drawn in, and a window that other
-//! windows cover shows them: X11 sharing is best effort (plan Q9).
+//! The shared segment is a file in `/dev/shm`, unlinked at once, that the X server
+//! maps; we read it back with `pread` (one copy, no `mmap`, no `unsafe`). Without
+//! MIT-SHM (a remote display) plain `GetImage` is used. The cursor is not drawn in,
+//! and a window that others cover shows them.
 //!
 //! Window titles are never logged.
 
@@ -29,35 +26,29 @@ use x11rb::rust_connection::RustConnection;
 use super::{CaptureEnd, CaptureError, FrameSink};
 use crate::{ColorSpace, CpuFrame, Matrix, PixelFormat, Plane, Range, convert};
 
-/// What we send: BT.709, limited range.
+/// What we send.
 const SENT: ColorSpace = ColorSpace {
     matrix: Matrix::Bt709,
     range: Range::Limited,
 };
 
-/// A monitor or a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum X11SourceKind {
     /// An area of the root window.
     Monitor,
-    /// One top-level window.
     Window,
 }
 
-/// Something [`X11Capture::start`] can capture.
 #[derive(Clone, PartialEq, Eq)]
 pub struct X11Source {
-    /// Identifier for [`X11Capture::start`].
+    /// For [`X11Capture::start`].
     pub id: String,
-    /// A monitor or a window.
     pub kind: X11SourceKind,
     /// The monitor's name or the window's title.
     pub title: String,
-    /// Width in pixels.
     pub width: u32,
-    /// Height in pixels.
     pub height: u32,
-    /// A small picture of it (BGRA), when one could be taken.
+    /// BGRA, when one could be taken.
     pub thumbnail: Option<CpuFrame>,
 }
 
@@ -72,10 +63,9 @@ impl std::fmt::Debug for X11Source {
     }
 }
 
-/// What an identifier names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
-    /// An area of the root window.
+    /// Of the root window.
     Area {
         x: i16,
         y: i16,
@@ -115,8 +105,8 @@ fn parse_id(id: &str) -> Option<Target> {
     }
 }
 
-/// A connection, its root window, and a check that its images are what we
-/// read: 32 bits per pixel, little-endian (B, G, R, x).
+/// Opened only when the server's images are what we read: 32 bits per pixel,
+/// little-endian (B, G, R, x).
 struct Display {
     conn: RustConnection,
     root: Window,
@@ -250,7 +240,8 @@ impl Display {
         out
     }
 
-    /// Where `target` is now: the drawable and the area to read.
+    /// The drawable and the area to read, as they are now; `None` when a window
+    /// is gone.
     fn area(&self, target: Target) -> Option<(Window, i16, i16, u16, u16)> {
         match target {
             Target::Area { x, y, w, h } => Some((self.root, x, y, w, h)),
@@ -261,8 +252,7 @@ impl Display {
         }
     }
 
-    /// One image with plain `GetImage` (thumbnails, and capture without
-    /// MIT-SHM).
+    /// With plain `GetImage`: thumbnails, and capture without MIT-SHM.
     fn image(&self, (drawable, x, y, w, h): (Window, i16, i16, u16, u16)) -> Option<CpuFrame> {
         let reply = self
             .conn
@@ -279,7 +269,7 @@ impl Display {
     }
 }
 
-/// `data` as a tightly packed BGRA frame of `w` × `h`.
+/// `data` is tightly packed.
 fn bgra_frame(data: Arc<[u8]>, w: u32, h: u32, timestamp: Duration) -> Option<CpuFrame> {
     CpuFrame::new(
         PixelFormat::Bgra,
@@ -295,7 +285,7 @@ fn bgra_frame(data: Arc<[u8]>, w: u32, h: u32, timestamp: Duration) -> Option<Cp
     .ok()
 }
 
-/// A BGRA frame scaled down (nearest pixel) to fit in `max`, opaque.
+/// Scaled down to fit in `max` (nearest pixel), opaque.
 fn thumbnail(frame: &CpuFrame, max: (u32, u32)) -> Option<CpuFrame> {
     let (w, h) = super::fit_size((frame.width(), frame.height()), max);
     let (w, h) = (w.min(frame.width()), h.min(frame.height()));
@@ -314,16 +304,11 @@ fn thumbnail(frame: &CpuFrame, max: (u32, u32)) -> Option<CpuFrame> {
     bgra_frame(out.into(), w, h, Duration::ZERO)
 }
 
-/// Whether an X server answers here.
 pub fn available() -> bool {
     Display::open().is_ok()
 }
 
-/// The monitors, then the windows, with thumbnails no larger than
-/// `thumbnail_max` (taken for monitors and for windows that can be read).
-///
-/// # Errors
-/// [`CaptureError::Unavailable`] without an X server we can read.
+/// The monitors, then the windows. A source that cannot be read has no thumbnail.
 pub fn list_sources(thumbnail_max: (u32, u32)) -> Result<Vec<X11Source>, CaptureError> {
     let display = Display::open()?;
     let mut sources = display.monitors();
@@ -340,7 +325,7 @@ pub fn list_sources(thumbnail_max: (u32, u32)) -> Result<Vec<X11Source>, Capture
     Ok(sources)
 }
 
-/// A running X11 capture; dropping it stops it and joins its thread.
+/// Dropping it stops the capture and joins its thread.
 pub struct X11Capture {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -363,12 +348,8 @@ impl Drop for X11Capture {
 }
 
 impl X11Capture {
-    /// Starts capturing the source `id` (from [`list_sources`]) at up to
-    /// `max_fps`; frames go to `sink`, NV12 at the source's own size.
-    ///
-    /// # Errors
-    /// [`CaptureError::NoSuchSource`] for an identifier that names nothing
-    /// (any more), [`CaptureError::Unavailable`] without an X server.
+    /// `id` comes from [`list_sources`]. Frames are NV12 at the source's own
+    /// size. [`CaptureError::NoSuchSource`] when the source is gone.
     pub fn start(id: &str, max_fps: u32, sink: Box<dyn FrameSink>) -> Result<Self, CaptureError> {
         let target = parse_id(id).ok_or(CaptureError::NoSuchSource)?;
         let display = Display::open()?;
@@ -389,14 +370,13 @@ impl X11Capture {
         })
     }
 
-    /// The source's size when the capture started, in pixels (a window
-    /// may change it later; frames follow).
+    /// When the capture started; a window may change it later, and frames follow.
     pub fn size(&self) -> (u32, u32) {
         self.size
     }
 }
 
-/// An MIT-SHM segment: a `/dev/shm` file the X server maps.
+/// A `/dev/shm` file the X server maps.
 struct Segment {
     seg: shm::Seg,
     file: File,
@@ -421,8 +401,8 @@ impl Segment {
             .create_new(true)
             .open(&path)
             .ok()?;
-        // The server has its own reference once attached; nobody else
-        // needs the name.
+        // The server has its own reference once attached: nobody else needs
+        // the name.
         let _ = std::fs::remove_file(&path);
         file.set_len(size as u64).ok()?;
         let seg = display.conn.generate_id().ok()?;
@@ -436,7 +416,7 @@ impl Segment {
         Some(Self { seg, file, size })
     }
 
-    /// Reads `(drawable, x, y, w, h)` into the segment and copies it out.
+    /// Has the server fill the segment, then copies it out.
     fn read(&self, display: &Display, area: (Window, i16, i16, u16, u16)) -> Option<Arc<[u8]>> {
         let (drawable, x, y, w, h) = area;
         let len = usize::from(w) * usize::from(h) * 4;
@@ -483,7 +463,7 @@ fn capture(
     let mut next = Instant::now();
     while !stop.load(Ordering::Relaxed) {
         let Some(area) = display.area(target) else {
-            // The window is gone (closed).
+            // The window was closed.
             sink.ended(CaptureEnd::Stopped);
             break;
         };

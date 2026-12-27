@@ -1,23 +1,11 @@
-//! Push-to-talk in the app (plan docs/plans/phase6-push-to-talk.md, #15).
+//! The push-to-talk service (`twicecat-ptt`) runs only while a call, the mic test or an audio page
+//! of Settings needs it, so the key is not watched (or, on macOS, grabbed) the rest of the time.
+//! It is started and dropped from `update`, which Iced runs on the main thread: global-hotkey
+//! needs that on macOS, and on Windows when it falls back to grabbing the key.
 //!
-//! The service (`twicecat-ptt`) runs while the input mode is push-to-talk
-//! or toggle-to-talk and a call, the mic test or an audio page of Settings
-//! needs it (plan Q1), so the key is not watched (or, on macOS, grabbed) the
-//! rest of the time. On X11 and Windows other apps still receive the key
-//! (#49). It is started, restarted and dropped from `update`, which Iced runs
-//! on the main thread: global-hotkey needs that on macOS (and on Windows
-//! when it falls back to grabbing the key).
-//!
-//! Its events go to one forwarding thread, not through `update` (roadmap:
-//! "Don't route the toggle through Iced's `update`"). The thread turns
-//! `Transmit` into `Command::PushToTalk` (a press flips the state in
-//! toggle-to-talk) and sends it to the core, waiting for room so a release
-//! is never lost; then it tells the window, for the screen only.
-//!
-//! The key and the mouse button pressed in Twicecat's own window are sources
-//! too (gamescope and compositors without the shortcuts portal have no other
-//! keyboard source, and Wayland no other mouse source). Key presses are never
-//! logged, and bindings only by name.
+//! Its events go to one forwarding thread, not through `update`, which could delay them. Keys and
+//! mouse buttons of Twicecat's own window are sources too: gamescope and compositors without the
+//! shortcuts portal have no other. Key presses are never logged, and bindings only by name.
 
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
@@ -36,11 +24,8 @@ use twicecat_ptt::{
 
 use crate::state::Message;
 
-/// A running service, as the app sees it.
 pub trait PttHandle {
-    /// The bound key was pressed or released in the window.
     fn window_key(&self, pressed: bool);
-    /// The bound mouse button was pressed or released in the window.
     fn window_mouse(&self, pressed: bool);
 }
 
@@ -54,14 +39,12 @@ impl PttHandle for PttService {
     }
 }
 
-/// Starts the service. Called from `update`, so on the main thread. Tests
-/// use a fake.
+/// Called from `update`, so on the main thread.
 pub trait PttStarter {
-    /// Starts the sources of `config`; they report through `sink`.
     fn start(&self, config: PttConfig, sink: Sink) -> Box<dyn PttHandle>;
 }
 
-/// The real service; the portal runs on the core's runtime.
+/// The portal runs on the core's runtime.
 #[derive(Debug, Clone)]
 pub struct ServiceStarter(pub tokio::runtime::Handle);
 
@@ -71,21 +54,16 @@ impl PttStarter for ServiceStarter {
     }
 }
 
-/// A saved binding the service cannot use. Its text is not kept.
+/// A saved binding the service cannot use; its text is not kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadBinding {
-    /// The key.
     Key,
-    /// The mouse button.
     Mouse,
-    /// The gamepad button.
     Button,
 }
 
-/// What the service should listen to, from the audio settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Setup {
-    /// The sources.
     pub config: PttConfig,
     /// Toggle-to-talk: a press flips.
     pub toggle: bool,
@@ -93,8 +71,7 @@ pub struct Setup {
     pub bad: Vec<BadBinding>,
 }
 
-/// The setup for `settings`, or `None` when the input mode is voice
-/// activity. A binding that does not parse is left out and named in `bad`.
+/// `None` when the input mode is voice activity.
 pub fn setup_for(settings: &AudioSettings, keyboard: KeyboardBackend) -> Option<Setup> {
     let InputMode::PushToTalk { toggle, .. } = settings.input_mode else {
         return None;
@@ -134,7 +111,6 @@ pub fn setup_for(settings: &AudioSettings, keyboard: KeyboardBackend) -> Option<
     })
 }
 
-/// Holding or toggling: what the core is told for each change of "held".
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Talk {
     toggle: bool,
@@ -142,14 +118,12 @@ pub struct Talk {
 }
 
 impl Talk {
-    /// Not transmitting, holding or toggling.
     pub fn new(toggle: bool) -> Self {
         Self { toggle, on: false }
     }
 
-    /// The sources' merged state changed to `held`; returns the new
-    /// transmit state when it changes. Toggling flips on each press and
-    /// ignores releases.
+    /// Returns the new transmit state when it changes. Toggling flips on each press and ignores
+    /// releases.
     pub fn held(&mut self, held: bool) -> Option<bool> {
         let next = match (self.toggle, held) {
             (false, held) => held,
@@ -162,7 +136,7 @@ impl Talk {
         })
     }
 
-    /// Lets go: `Some(false)` when it was transmitting.
+    /// `Some(false)` when it was transmitting.
     pub fn stop(&mut self) -> Option<bool> {
         self.on.then(|| {
             self.on = false;
@@ -171,32 +145,37 @@ impl Talk {
     }
 }
 
-/// What the forwarding thread is told.
 #[derive(Debug)]
 enum Forward {
     /// A service of this generation starts; its events count from now.
-    Start { generation: u64, toggle: bool },
-    /// An event from a service's sink.
-    Event { generation: u64, event: PttEvent },
-    /// Let go: the audio session changed (`retire: false`), or the service
-    /// stopped (`retire: true`), after which none of its events count, even
+    Start {
+        generation: u64,
+        toggle: bool,
+    },
+    Event {
+        generation: u64,
+        event: PttEvent,
+    },
+    /// Let go. With `retire` the service has stopped and none of its events count any more, even
     /// one a portal task still delivers.
-    Stop { retire: bool },
+    Stop {
+        retire: bool,
+    },
 }
 
-/// What the forwarding thread tells the window, for the screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PttUpdate {
-    /// Transmitting or not, as sent to the core.
-    Talking { generation: u64, on: bool },
-    /// A source listens; `trigger` is what to press (on Wayland, the key the
-    /// portal confirmed).
+    Talking {
+        generation: u64,
+        on: bool,
+    },
+    /// `trigger` is what to press (on Wayland, the key the portal confirmed).
     Ready {
         generation: u64,
         source: Source,
         trigger: String,
     },
-    /// A source could not start; the others still work.
+    /// The other sources still work.
     Unavailable {
         generation: u64,
         source: Source,
@@ -204,7 +183,7 @@ pub enum PttUpdate {
     },
 }
 
-/// The forwarding loop: runs until every sender is gone.
+/// Runs until every sender is gone.
 fn forward(
     events: std_mpsc::Receiver<Forward>,
     commands: mpsc::Sender<Command>,
@@ -213,8 +192,8 @@ fn forward(
     let mut current = 0;
     let mut talk = Talk::default();
     let tell_core = |on: bool| {
-        // Waits for room: a dropped release would leave the microphone
-        // open. An error means the core is gone.
+        // Waits for room: a dropped release would leave the microphone open. An error means the
+        // core is gone.
         let _ = commands.blocking_send(Command::PushToTalk { pressed: on });
     };
     for message in events {
@@ -264,8 +243,7 @@ fn forward(
     }
 }
 
-/// Holds the window's end of the forwarding thread's updates until the
-/// subscription takes it. All clones share it and hash alike.
+/// Holds the receiver until the subscription takes it. All clones share it and hash alike.
 #[derive(Clone, Debug, Default)]
 pub struct UpdatesSlot(Arc<Mutex<Option<ui_mpsc::UnboundedReceiver<PttUpdate>>>>);
 
@@ -292,41 +270,28 @@ fn updates_stream(slot: &UpdatesSlot) -> impl Stream<Item = PttUpdate> + use<> {
     }
 }
 
-/// A key pressed or released in the window, while the service runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowKey {
-    /// The physical key.
     pub code: Code,
-    /// The modifiers held.
     pub modifiers: Modifiers,
-    /// Pressed (`true`) or released.
     pub pressed: bool,
 }
 
-/// A mouse button pressed or released in the window, while the service runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowMouse {
-    /// The button.
     pub button: iced::mouse::Button,
-    /// Pressed (`true`) or released.
     pub pressed: bool,
 }
 
-/// A push-to-talk message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PttMessage {
-    /// From the forwarding thread.
     Update(PttUpdate),
-    /// A key in the window.
     WindowKey(WindowKey),
-    /// A mouse button in the window.
     WindowMouse(WindowMouse),
 }
 
-/// The window message for a keyboard or mouse event: presses (not repeats)
-/// and releases of identified keys, and presses and releases of mouse
-/// buttons other than left and right. Also when a widget used them: a
-/// focused composer still talks.
+/// Presses (not repeats) and releases of identified keys, and of mouse buttons other than left and
+/// right. Also when a widget used them: a focused composer still talks.
 fn window_input_message(
     event: iced::Event,
     _status: iced::event::Status,
@@ -344,7 +309,6 @@ fn window_input_message(
     })))
 }
 
-/// The window key message for a keyboard event.
 fn window_key_message(event: iced::Event) -> Option<Message> {
     let (physical_key, modifiers, pressed) = match event {
         iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
@@ -370,7 +334,6 @@ fn window_key_message(event: iced::Event) -> Option<Message> {
     })))
 }
 
-/// The modifiers of a window key, as `twicecat-ptt` names them.
 pub fn held(modifiers: Modifiers) -> Held {
     Held {
         ctrl: modifiers.control(),
@@ -380,13 +343,12 @@ pub fn held(modifiers: Modifiers) -> Held {
     }
 }
 
-/// The W3C name of a physical key (`KeyT`), as `twicecat-ptt` reads it.
+/// The W3C name (`KeyT`), as `twicecat-ptt` reads it.
 pub fn code_name(code: Code) -> String {
     format!("{code:?}")
 }
 
-/// The binding a window's mouse button stands for: `None` for left and
-/// right (they click) and for a numbered button this system has not.
+/// `None` for left and right (they click) and for a numbered button this system has not.
 pub fn mouse_binding(button: iced::mouse::Button) -> Option<MouseButton> {
     use iced::mouse::Button as B;
     match button {
@@ -398,7 +360,6 @@ pub fn mouse_binding(button: iced::mouse::Button) -> Option<MouseButton> {
     }
 }
 
-/// What a source reports, for the screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceState {
     /// Listening; press this.
@@ -413,17 +374,14 @@ struct Running {
     handle: Box<dyn PttHandle>,
 }
 
-/// The forwarding thread's inputs.
 struct Forwarder {
     events: std_mpsc::Sender<Forward>,
 }
 
-/// The forwarding thread's channel to the window. Made with the model, so
-/// the receiver is in its slot when Iced first builds the subscriptions
-/// (once, at boot: a stream that ended then is never started again).
+/// Made with the model, so the receiver is in its slot when Iced first builds the subscriptions: a
+/// stream that ended then is never started again.
 type UpdatesSender = ui_mpsc::UnboundedSender<PttUpdate>;
 
-/// Starts the forwarding thread.
 fn spawn_forwarder(commands: mpsc::Sender<Command>, ui: UpdatesSender) -> Forwarder {
     let (events, received) = std_mpsc::channel();
     let spawned = std::thread::Builder::new()
@@ -435,26 +393,19 @@ fn spawn_forwarder(commands: mpsc::Sender<Command>, ui: UpdatesSender) -> Forwar
     Forwarder { events }
 }
 
-/// Push-to-talk on `App`.
 pub struct PttModel {
     starter: Option<Box<dyn PttStarter>>,
     keyboard: KeyboardBackend,
     forwarder: Option<Forwarder>,
     updates: UpdatesSlot,
-    /// Given to the forwarding thread when it starts.
     updates_sender: Option<UpdatesSender>,
     running: Option<Running>,
     generation: u64,
-    /// The audio session last seen (in a call, mic test running), so a new
-    /// one starts with the microphone let go.
+    /// The audio session last seen (in a call, mic test running).
     session: (bool, bool),
-    /// The window's key source is held.
     window_held: bool,
-    /// The window's mouse source is held.
     window_mouse_held: bool,
-    /// What each source of the running service reported.
     pub sources: Vec<(Source, SourceState)>,
-    /// Transmitting, as last sent to the core.
     pub talking: bool,
 }
 
@@ -478,8 +429,7 @@ impl Default for PttModel {
 }
 
 impl PttModel {
-    /// A model with no starter (inert until one is set) for a session with
-    /// `keyboard`.
+    /// Inert until a starter is set.
     pub fn new(keyboard: KeyboardBackend) -> Self {
         let (sender, receiver) = ui_mpsc::unbounded();
         let updates = UpdatesSlot::default();
@@ -500,33 +450,27 @@ impl PttModel {
         }
     }
 
-    /// Installs the starter (the real service at boot, a fake in tests)
-    /// and the session's keyboard mechanism.
     pub fn set_starter(&mut self, starter: Box<dyn PttStarter>, keyboard: KeyboardBackend) {
         self.stop();
         self.starter = Some(starter);
         self.keyboard = keyboard;
     }
 
-    /// Whether a service runs.
     pub fn is_running(&self) -> bool {
         self.running.is_some()
     }
 
-    /// The running service's setup.
     pub fn setup(&self) -> Option<&Setup> {
         self.running.as_ref().map(|r| &r.setup)
     }
 
-    /// The session's keyboard mechanism.
     pub fn keyboard(&self) -> KeyboardBackend {
         self.keyboard
     }
 
-    /// Starts, restarts or stops the service so that it runs `wanted`.
-    /// `session` is (in a call, mic test running); when it changes the
-    /// microphone is let go, as the core's new audio session starts closed.
-    /// `commands` is the core's channel, for the forwarding thread.
+    /// Starts, restarts or stops the service so that it runs `wanted`. When `session` (in a call,
+    /// mic test running) changes the microphone is let go: the core's new audio session starts
+    /// closed.
     pub fn sync(
         &mut self,
         wanted: Option<Setup>,
@@ -587,7 +531,7 @@ impl PttModel {
         }
     }
 
-    /// Drops the service (on the calling thread, the main one) and lets go.
+    /// Drops the service on the calling thread, which must be the main one.
     pub fn stop(&mut self) {
         self.running = None;
         self.window_held = false;
@@ -596,8 +540,7 @@ impl PttModel {
         self.send(Forward::Stop { retire: true });
     }
 
-    /// A key in the window: the bound key with its modifiers presses, its
-    /// release (whatever the modifiers) lets go.
+    /// The bound key presses only with its modifiers, but lets go whatever they are.
     pub fn window_key(&mut self, key: WindowKey) {
         let Some(running) = &self.running else {
             return;
@@ -617,7 +560,6 @@ impl PttModel {
         }
     }
 
-    /// A mouse button in the window: the bound one presses and lets go.
     pub fn window_mouse(&mut self, mouse: WindowMouse) {
         let Some(running) = &self.running else {
             return;
@@ -633,8 +575,7 @@ impl PttModel {
         }
     }
 
-    /// The window lost focus: its key and mouse button are let go (their
-    /// releases go elsewhere).
+    /// The window lost focus, so the releases of its key and mouse button go elsewhere.
     pub fn window_unfocused(&mut self) {
         let Some(running) = &self.running else {
             return;
@@ -647,8 +588,7 @@ impl PttModel {
         }
     }
 
-    /// An update from the forwarding thread; a stopped service's are
-    /// dropped.
+    /// Updates of a stopped service are dropped.
     pub fn update(&mut self, update: PttUpdate) {
         let current = self.running.as_ref().map(|r| r.generation);
         match update {
@@ -678,8 +618,6 @@ impl PttModel {
         }
     }
 
-    /// The subscriptions: the forwarding thread's updates always, and the
-    /// window's keys and mouse buttons while a service runs.
     pub fn subscription(&self) -> Subscription<Message> {
         let updates = Subscription::run_with(self.updates.clone(), updates_stream)
             .map(|update| Message::Ptt(PttMessage::Update(update)));

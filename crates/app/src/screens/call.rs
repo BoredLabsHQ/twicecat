@@ -1,15 +1,9 @@
-//! The call on screen (plan Task 3, Q4; UI/UX rework Task 11): the call dock
-//! at the bottom of the room list, the participants panel beside the call's
-//! room, and the incoming-call card.
+//! The call dock, the participants panel and the incoming-call card.
 //!
-//! The dock and the panel are slots that are an empty space when there is
-//! nothing to show, so the room list and the room pane keep their place in
-//! the widget tree when a call starts or ends.
-//!
-//! What the microphone is doing is always drawn, never only a tooltip: an
-//! open microphone, a muted or deafened one, and push-to-talk (or
-//! toggle-to-talk) gated or transmitting differ by glyph and by fill. The
-//! encryption of the call, who declined and a notice are visible marks too.
+//! The dock and the panel are slots that hold an empty space when there is
+//! nothing to show, so the room list and the room pane keep their place in the
+//! widget tree. What the microphone is doing is always drawn, never only a
+//! tooltip.
 
 use iced::widget::button::Status;
 use iced::widget::text::Wrapping;
@@ -35,22 +29,19 @@ use crate::ui::tokens;
 use crate::verification::elide_middle;
 use twicecat_core::api::InputMode;
 
-/// How many people who declined are named before "and N more".
 const DECLINED_NAMED: usize = 3;
 
 fn call(message: CallMessage) -> Message {
     Message::Call(message)
 }
 
-/// The words on the call bar's mute and deafen buttons.
 pub fn mute_labels(muted: bool, deafened: bool) -> (&'static str, &'static str) {
     let mute = if muted || deafened { "Unmute" } else { "Mute" };
     let deafen = if deafened { "Undeafen" } else { "Deafen" };
     (mute, deafen)
 }
 
-/// The line about who declined our ring: "Bob declined", up to three
-/// names (the call room's member name, else the user ID) and then a count.
+/// Who declined our ring: up to `DECLINED_NAMED` names, then a count.
 pub fn declined_line(call: &crate::calls::CurrentCall) -> Option<String> {
     let declined = &call.declined;
     if declined.is_empty() {
@@ -74,13 +65,11 @@ pub fn declined_line(call: &crate::calls::CurrentCall) -> Option<String> {
     })
 }
 
-/// Width of the incoming-call card.
 const RING_CARD_WIDTH: f32 = 380.0;
-/// Side of the caller's picture on the incoming-call card.
 const RING_AVATAR: f32 = 64.0;
 
-/// The words of the incoming-call card: the headline and the line under it.
-/// A DM's name is the caller's; a group room names the room under it.
+/// The headline of the incoming-call card and the line under it. A DM is named
+/// after the caller, so only a group room gets the second line.
 pub fn ring_lines(caller: &str, room_name: Option<&str>, is_dm: bool) -> (String, Option<String>) {
     let caller = elide_middle(caller, 64);
     let headline = format!("{caller} is calling");
@@ -91,11 +80,9 @@ pub fn ring_lines(caller: &str, room_name: Option<&str>, is_dm: bool) -> (String
     (headline, under)
 }
 
-/// Words that never lose a character to the edge: a glyph break where a word
-/// (a user ID) has no other.
+/// Breaks inside a word (a user ID) that has no other break.
 const WRAP: Wrapping = Wrapping::WordOrGlyph;
 
-/// A button with an icon and words side by side, filling its width.
 fn action_button<'a>(
     glyph: Icon,
     words: &'static str,
@@ -117,13 +104,9 @@ fn action_button<'a>(
     .into()
 }
 
-/// The base with the incoming-call card as the layer above it (plan Task 5):
-/// always a stack of two, so the card coming and going keeps the widget
-/// state under it.
-///
-/// The card: the caller's picture, the headline and the room under it, and
-/// **Decline** then **Accept** (the Tab order) side by side with a gap, each
-/// half the width, below the words so nothing covers them.
+/// The base with the incoming-call card above it: always a stack of two, so the
+/// widget state under the card survives. Both buttons wait while the card arms:
+/// a click already on its way when it came up was meant for what was under it.
 pub fn ring_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
     let card = app.calls.card().map(|ring| {
         let room = app.rooms.iter().find(|r| r.id == ring.room_id);
@@ -158,8 +141,6 @@ pub fn ring_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, M
                     .style(muted),
             );
         }
-        // The buttons wait while the card arms: a click already on its way
-        // when the card came up was meant for what was under it.
         let arming = app.calls.arming();
         let idle = !ring.answered && !arming;
         let accept = action_button(
@@ -180,7 +161,7 @@ pub fn ring_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, M
                 .align_y(iced::Center),
             row![decline, accept].spacing(tokens::L),
             column![
-                // Always one line, so the buttons never move when it ends.
+                // Always one line, so the buttons never move.
                 text(if arming {
                     "Answer in a moment\u{2026}"
                 } else {
@@ -206,8 +187,8 @@ pub fn ring_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, M
     stack([base, card.unwrap_or_else(|| space().into())]).into()
 }
 
-/// The call bar's push-to-talk line, and whether it says "talking": only in
-/// push-to-talk or toggle-to-talk.
+/// The push-to-talk line and whether it says "talking"; `None` without
+/// push-to-talk.
 pub fn talk_line(app: &App) -> Option<(String, bool)> {
     let settings = app.calls.settings.as_ref()?;
     let InputMode::PushToTalk { toggle, .. } = settings.input_mode else {
@@ -237,25 +218,19 @@ pub fn talk_line(app: &App) -> Option<(String, bool)> {
     Some((line, false))
 }
 
-/// How the microphone is, as the dock draws it. The five looks differ in
-/// glyph, and the ones that can be mistaken for each other differ in fill
-/// too, so a live microphone is never only a tooltip away.
+/// How the microphone is, as the dock draws it. The looks differ in glyph, and
+/// those that can be mistaken for each other also in fill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MicLook {
-    /// Open microphone (voice activity, or push-to-talk is not in use).
+    /// Voice activity, or push-to-talk is not in use.
     Plain,
-    /// Muted or deafened: takes precedence over everything else.
     Muted,
-    /// Push-to-talk or toggle-to-talk on a key, not transmitting.
     GatedKey,
-    /// Push-to-talk or toggle-to-talk on a gamepad button, not transmitting.
     GatedPad,
-    /// Push-to-talk or toggle-to-talk, transmitting.
     Talking,
 }
 
 impl MicLook {
-    /// Every look.
     pub const ALL: [Self; 5] = [
         Self::Plain,
         Self::Muted,
@@ -264,9 +239,8 @@ impl MicLook {
         Self::Talking,
     ];
 
-    /// The glyph: the open microphone only while sound can go out (or is
-    /// left to your voice), a crossed one for muted, and the key or pad that
-    /// opens it while push-to-talk gates the microphone.
+    /// The open microphone is drawn only while sound can go out; push-to-talk
+    /// shows the key or pad that opens it.
     pub const fn icon(self) -> Icon {
         match self {
             Self::Plain | Self::Talking => Icon::Mic,
@@ -276,9 +250,6 @@ impl MicLook {
         }
     }
 
-    /// The button style of the look: the open microphone's success outline,
-    /// the toggle-on fill, the outlined fill, and the accent fill, so no two
-    /// looks share one.
     fn button_style(self) -> fn(&Theme, Status) -> button::Style {
         match self {
             Self::Plain => open_icon_style,
@@ -289,8 +260,6 @@ impl MicLook {
     }
 }
 
-/// The phase's severity: Joining in warning, Connected in success,
-/// Reconnecting in danger.
 pub const fn phase_severity(phase: CallPhase) -> Severity {
     match phase {
         CallPhase::Joining => Severity::Warning,
@@ -299,8 +268,8 @@ pub const fn phase_severity(phase: CallPhase) -> Severity {
     }
 }
 
-/// The phase's glyph in the rail, where there are no words beside it: the
-/// glyphs differ, so the colour is not the only sign.
+/// The phase's glyph in the rail, which has no words beside it: the glyphs
+/// differ, so the colour is not the only sign.
 pub const fn phase_icon(phase: CallPhase) -> Icon {
     match phase {
         CallPhase::Joining => Icon::More,
@@ -310,8 +279,8 @@ pub const fn phase_icon(phase: CallPhase) -> Icon {
 }
 
 /// The marker of a call that is not encrypted. Only that state is flagged:
-/// an encrypted call is the normal case, and a call that is not connected yet
-/// has no known state, so neither shows a lock (D5b).
+/// encrypted is the normal case, and a call that is not connected yet has no
+/// known state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockLock {
     /// Connected without end-to-end encrypted media.
@@ -319,23 +288,20 @@ pub enum DockLock {
 }
 
 impl DockLock {
-    /// The severity that colours the marker.
     pub const fn severity(self) -> Severity {
         Severity::Warning
     }
 
-    /// The marker's glyph.
     pub const fn icon(self) -> Icon {
         Icon::LockOpen
     }
 
-    /// The marker's words, for its tooltip.
     pub const fn words(self) -> &'static str {
         "Call is not encrypted"
     }
 
-    /// The words drawn beside the glyph in the expanded dock, so the warning
-    /// is never the glyph or the colour alone.
+    /// Drawn beside the glyph in the expanded dock, so the warning is never the
+    /// glyph or the colour alone.
     pub const fn visible_words(self) -> &'static str {
         Icon::LockOpen.label()
     }
@@ -344,32 +310,23 @@ impl DockLock {
 /// What the dock shows about the call, as data so that it can be tested.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DockCall {
-    /// The call's room, cleaned and capped.
     pub room_name: String,
-    /// The phase's severity.
     pub severity: Severity,
-    /// The phase's glyph in the rail.
     pub phase_icon: Icon,
-    /// The call phase in words.
     pub phase_words: String,
-    /// The "not encrypted" marker, only for a connected, unencrypted call.
+    /// Only for a connected, unencrypted call.
     pub lock: Option<DockLock>,
-    /// The microphone's look.
     pub mic: MicLook,
-    /// The mic button's tooltip: mute or unmute, and the talk line.
+    /// The mic button's tooltip.
     pub mic_words: String,
-    /// The push-to-talk pill (push-to-talk and toggle-to-talk only): its
-    /// look and words. Muted or deafened replaces what push-to-talk says.
+    /// Only with push-to-talk or toggle-to-talk. Muted or deafened replaces
+    /// what push-to-talk says.
     pub talk: Option<(MicLook, String)>,
-    /// Deafened.
     pub deafened: bool,
-    /// The deafen button's tooltip.
     pub deafen_words: &'static str,
-    /// Who declined the ring.
     pub declined: Option<String>,
 }
 
-/// The dock's call, if there is one.
 pub fn dock_call(app: &App) -> Option<DockCall> {
     let current = app.calls.call.as_ref()?;
     let (mute, deafen) = mute_labels(current.muted, current.deafened);
@@ -437,8 +394,8 @@ pub fn dock_call(app: &App) -> Option<DockCall> {
     })
 }
 
-/// Text in the colour of `severity`, nudged until it reads on the raised
-/// surface the dock sits on.
+/// Text in the colour of `severity`, nudged until it reads on the dock's raised
+/// surface.
 fn severity_text(severity: Severity) -> impl Fn(&Theme) -> text::Style {
     move |t| text::Style {
         color: Some(theme::readable_on(
@@ -448,8 +405,8 @@ fn severity_text(severity: Severity) -> impl Fn(&Theme) -> text::Style {
     }
 }
 
-/// A small coloured mark with its words in a tooltip (and beside it, when
-/// `words` has them).
+/// A small coloured mark with its words in a tooltip, and beside it when
+/// `visible` is given.
 fn marker<'a>(
     glyph: &'static str,
     severity: Severity,
@@ -471,9 +428,6 @@ fn marker<'a>(
     )
 }
 
-/// The pill of the push-to-talk line: the accent with the open microphone
-/// while talking, an outlined muted fill with the key or pad while gated, the
-/// quiet fill with the crossed microphone while muted.
 fn pill_style(look: MicLook) -> impl Fn(&Theme) -> container::Style {
     move |t| {
         let sem = theme::semantic(t);
@@ -503,8 +457,8 @@ fn pill_style(look: MicLook) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-/// [`pill_style`] for the pill as a button: the same look in every status,
-/// with the outline in the focus colour while pointed at or pressed.
+/// [`pill_style`] for the pill as a button: hover and press change only the
+/// outline.
 fn pill_button_style(look: MicLook) -> impl Fn(&Theme, Status) -> button::Style {
     move |t, status| {
         let base = pill_style(look)(t);
@@ -522,7 +476,6 @@ fn pill_button_style(look: MicLook) -> impl Fn(&Theme, Status) -> button::Style 
     }
 }
 
-/// The text style of the call's own tint: the severity colour on the dock.
 fn phase_dot<'a>(severity: Severity) -> Element<'a, Message> {
     text(Icon::Dot.glyph())
         .size(tokens::CAPTION)
@@ -530,7 +483,6 @@ fn phase_dot<'a>(severity: Severity) -> Element<'a, Message> {
         .into()
 }
 
-/// The mic button: the look's glyph and fill, always drawn.
 fn mic_button<'a>(look: MicLook, words: String) -> Element<'a, Message> {
     tip(
         button(icon(look.icon()))
@@ -541,10 +493,9 @@ fn mic_button<'a>(look: MicLook, words: String) -> Element<'a, Message> {
     )
 }
 
-/// The call dock: a card on the raised surface with the phase and the lock,
-/// the room, who declined, the push-to-talk line and the controls; below it
-/// the call's notice as a danger banner with its own close button. An empty
-/// space without a call or a notice, so the slot keeps its place.
+/// The call dock and, below it, the call's notice. An empty space without
+/// either, so the slot keeps its place. Leave is kept apart from the other
+/// controls, so a stray click cannot hit it.
 pub fn dock(app: &App) -> Element<'_, Message> {
     let calls = &app.calls;
     let density = app.density();
@@ -599,9 +550,7 @@ pub fn dock(app: &App) -> Element<'_, Message> {
             );
         }
         if let Some((look, words)) = dock.talk.clone() {
-            // The pill is a button: it opens the Talking page of the audio
-            // card, where the key is set. It is laid out as the container
-            // it was.
+            // Opens the Talking page, where the key is set.
             lines.push(
                 button(
                     row![
@@ -637,8 +586,6 @@ pub fn dock(app: &App) -> Element<'_, Message> {
                 .style(icon_style),
             "Audio settings",
         );
-        // The gap between Audio and Leave never closes: Leave is not a stray
-        // click from another control.
         lines.push(
             row![
                 mic_button(dock.mic, dock.mic_words.clone()),
@@ -690,11 +637,7 @@ pub fn dock(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// The dock for the rail: a 72 px column of the phase mark (the call's room),
-/// Mute, Deafen and Leave with their words in tooltips, and the state the
-/// expanded dock writes out as visible marks: the encryption lock or its
-/// warning, who declined, the microphone's look, and the notice with a close
-/// button of its own. An empty space without a call or notice, like [`dock`].
+/// The dock for the narrow rail: the marks alone, with their words in tooltips.
 pub fn rail_dock(app: &App) -> Element<'_, Message> {
     let calls = &app.calls;
     let mut items: Vec<Element<'_, Message>> = Vec::new();
@@ -750,7 +693,7 @@ pub fn rail_dock(app: &App) -> Element<'_, Message> {
         ));
         items.push(crate::screens::stage::camera_button(app));
         items.push(crate::screens::stage::share_button(app));
-        // A gap before Leave, so it is not a stray click from Deafen.
+        // Keeps Leave clear of a stray click.
         items.push(space().height(tokens::M).into());
         items.push(tip(
             button(icon(Icon::Leave))
@@ -761,7 +704,6 @@ pub fn rail_dock(app: &App) -> Element<'_, Message> {
         ));
     }
     if let Some(notice) = &calls.notice {
-        // The mark only shows the words; closing is its own button.
         items.push(marker(
             Icon::Warning.glyph(),
             Severity::Danger,
@@ -787,11 +729,8 @@ pub fn rail_dock(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// The participants panel beside the call's room, or an empty slot.
-///
-/// With `layout.panel_fills` (a narrow window) it takes the room pane's
-/// width, and its header carries the trust tag of a direct message, since the
-/// room header is out of sight.
+/// The participants panel, or an empty slot. When it fills a narrow window its
+/// header carries the trust tag, since the room header is out of sight.
 pub fn panel_slot(app: &App, layout: PaneLayout) -> Element<'_, Message> {
     if !layout.call || !app.calls.panel_shown(app.selected.as_ref()) {
         return space().width(0).into();
@@ -840,8 +779,8 @@ pub fn panel_slot(app: &App, layout: PaneLayout) -> Element<'_, Message> {
     .into()
 }
 
-/// A button with a tooltip of its own words, for the volume steps (whose
-/// icons are "Add" and "Remove" elsewhere).
+/// A volume step with its own tooltip: the icons mean "Add" and "Remove"
+/// elsewhere.
 fn step_button<'a>(
     glyph: Icon,
     words: &'static str,
@@ -860,9 +799,9 @@ fn step_button<'a>(
     )
 }
 
-/// One person: the picture (ringed while they talk), the name, the marks, the
-/// status in words, and for other people a **More** button that folds out the
-/// volume and cleaning controls under the row.
+/// One person of the call. The controls slot is always there, empty while
+/// folded, so a slider being dragged keeps its place in the tree. The status is
+/// also in words, so the speaking ring is never the only sign.
 fn participant(app: &App, row_view: ParticipantRow) -> Element<'_, Message> {
     let speaking = row_view.speaking;
     let picture = speaking_ring(
@@ -886,8 +825,6 @@ fn participant(app: &App, row_view: ParticipantRow) -> Element<'_, Message> {
         name = name.push(text(MUTED_MARK).size(tokens::CAPTION));
     }
     let mut details = Column::new().push(name).spacing(2).width(Fill);
-    // The status in words (and, for speaking, a glyph and the ring's colour),
-    // so the ring is never the only sign.
     if row_view.muted {
         details = details.push(text("Muted").size(tokens::CAPTION).style(muted));
     } else if speaking {
@@ -931,14 +868,10 @@ fn participant(app: &App, row_view: ParticipantRow) -> Element<'_, Message> {
             Message::CallRowMore(row_view.user_id.clone()),
         ));
     }
-    // The controls slot is always there, an empty space while folded, so the
-    // row's tree (and a slider being dragged) keeps its place.
     let controls: Element<'_, Message> = match row_view.controls.filter(|_| open) {
         Some(controls) => {
             let slide_user = row_view.user_id.clone();
-            // Ctrl + wheel is the zoom gesture, which iced's slider takes as
-            // a step: the volume has the - and + buttons instead, and the
-            // guard hides the wheel from the slider.
+            // iced's slider takes Ctrl + wheel (the zoom gesture) as a step.
             let volume = crate::ui::guard::no_wheel(
                 slider(0..=MAX_VOLUME, controls.volume, move |percent| {
                     call(CallMessage::Volume {

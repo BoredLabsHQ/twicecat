@@ -1,22 +1,15 @@
-//! ONNX Runtime's WebGPU plugin provider (Microsoft's `onnxruntime-ep-webgpu`,
-//! fetched by `scripts/fetch-webgpu-ep.sh`): where it is, registering it
-//! with the environment, and keeping its GPU device to one thread at a time.
+//! ONNX Runtime's WebGPU plugin provider: where it is, registering it, and
+//! keeping its GPU device to one thread at a time.
 //!
 //! The plugin is registered only while a WebGPU session lives (a [`Lease`]
-//! each), and for a moment when the runtime loads, to see whether it finds
-//! a GPU: ONNX Runtime keeps the plugin's GPU device until the plugin is
-//! unregistered, and a device still alive at exit crashed the process inside
-//! NVIDIA's Vulkan driver (its shader compiler thread, during the driver's
-//! own teardown; 5 of 6 runs of the GPU tests, the sixth hung). ort releases
-//! its environment only after the libraries' destructors have run, too late
-//! for that.
+//! each), and for a moment when the runtime loads. ONNX Runtime keeps the GPU
+//! device until the plugin is unregistered, and a device still alive at exit
+//! crashed the process inside NVIDIA's Vulkan driver.
 //!
 //! WebGPU sessions share one device, and using it from two threads at once
-//! crashed the process (opening a session while another ran on the audio
-//! thread; measured with the plugin 0.4.0). A thread opening, warming up or
-//! closing a session holds [`Exclusive`] (re-entrant: its own runs go
-//! through); runs elsewhere, on the audio thread, go through [`run`], which
-//! never waits and skips the run instead.
+//! crashed the process (plugin 0.4.0). A thread opening, warming up or closing
+//! a session holds [`Exclusive`] (re-entrant: its own runs go through); runs on
+//! other threads go through [`run`], which skips the run instead of waiting.
 
 use std::cell::Cell;
 use std::ffi::CString;
@@ -27,14 +20,14 @@ use std::time::Duration;
 
 use ort::session::builder::SessionBuilder;
 
-/// The WebGPU plugin provider release `scripts/fetch-webgpu-ep.sh` pins
-/// (PyPI `onnxruntime-ep-webgpu`, MIT; needs ONNX Runtime 1.24.4 or later).
+/// The release `scripts/fetch-webgpu-ep.sh` pins (needs ONNX Runtime 1.24.4 or
+/// later).
 pub const WEBGPU_EP_VERSION: &str = "0.4.0";
 
-/// The provider's name, as the plugin registers it.
+/// As the plugin registers it.
 const EP_NAME: &str = "WebGpuExecutionProvider";
 
-/// The name we register the plugin library under (and unregister it by).
+/// Our name for the plugin library.
 const REGISTRATION: &str = "webgpu";
 
 fn library_name() -> &'static str {
@@ -45,28 +38,26 @@ fn library_name() -> &'static str {
     }
 }
 
-/// Where `scripts/fetch-webgpu-ep.sh` put the WebGPU plugin provider, or
-/// `TWICECAT_WEBGPU_EP_DIR`, or the package's copy (bundled on Linux);
-/// `None` when none exists.
+/// `TWICECAT_WEBGPU_EP_DIR`, else the cache or the package's copy; `None` when
+/// missing.
 pub fn default_webgpu_dir() -> Option<PathBuf> {
     let relative = format!("onnxruntime/webgpu-ep-{WEBGPU_EP_VERSION}");
     let dir = crate::paths::from_env_or_cache("TWICECAT_WEBGPU_EP_DIR", &relative)?;
     dir.is_dir().then_some(dir)
 }
 
-/// The plugin's directory, found when the runtime loaded.
+/// The plugin's directory, set when the runtime loads.
 static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 
-/// Whether the plugin is registered (see the module docs).
+/// Whether the plugin is registered.
 static PLUGIN: Mutex<bool> = Mutex::new(false);
 
-/// Notes where the plugin is (once, when the runtime loads).
 pub(super) fn set_dir(dir: Option<PathBuf>) {
     let _ = DIR.set(dir);
 }
 
-/// Registers the plugin, unless it is; its device is listed if it found a
-/// GPU it can use. Returns whether it is registered.
+/// Returns whether the plugin is registered; its device is listed if it found a
+/// GPU it can use.
 pub(super) fn register() -> bool {
     let mut plugin = PLUGIN.lock().unwrap_or_else(|e| e.into_inner());
     if *plugin {
@@ -95,8 +86,7 @@ pub(super) fn register() -> bool {
     }
 }
 
-/// Unregisters the plugin, which releases its GPU device. No WebGPU session
-/// may be alive.
+/// Releases the plugin's GPU device. No WebGPU session may be alive.
 pub(super) fn unregister() {
     let mut plugin = PLUGIN.lock().unwrap_or_else(|e| e.into_inner());
     if !std::mem::take(&mut *plugin) {
@@ -105,8 +95,7 @@ pub(super) fn unregister() {
     let Ok(env) = super::environment() else {
         return;
     };
-    // ort 2.0.0-rc.15 has no call for this (rc.13's
-    // `ExecutionProviderLibrary::unregister` made this same one).
+    // ort 2.0.0-rc.15 has no call for this.
     let name = CString::new(REGISTRATION).expect("no NUL in the name");
     // SAFETY: a live environment (kept for the process) and the name the
     // library was registered under; no WebGPU session is alive (callers'
@@ -123,14 +112,12 @@ pub(super) fn unregister() {
     }
 }
 
-/// Whether the environment lists a WebGPU device (the plugin registered and
-/// found an adapter).
+/// True when the plugin is registered and found an adapter.
 pub(super) fn device_listed() -> bool {
     super::environment().is_ok_and(|env| env.devices().any(|d| d.ep().is_ok_and(|n| n == EP_NAME)))
 }
 
-/// Adds the plugin's device to a session, with graph capture or not. The
-/// plugin takes one device and picks the adapter itself.
+/// The plugin takes one device and picks the adapter itself.
 pub(super) fn add_to_session(
     builder: SessionBuilder,
     graph_capture: bool,
@@ -142,7 +129,7 @@ pub(super) fn add_to_session(
         .ok_or("no WebGPU device")?;
     let capture = if graph_capture { "1" } else { "0" };
     let mut options = vec![(format!("{EP_NAME}.enableGraphCapture"), capture.to_owned())];
-    // More provider options, for measuring on other GPUs:
+    // For measuring on other GPUs:
     // `TWICECAT_WEBGPU_EP_OPTIONS="maxNumPendingDispatches=512;..."`.
     for (key, value) in std::env::var("TWICECAT_WEBGPU_EP_OPTIONS")
         .unwrap_or_default()
@@ -167,10 +154,9 @@ thread_local! {
     static HELD: Cell<usize> = const { Cell::new(0) };
 }
 
-/// Held while sessions are opened, warmed up or dropped (see the module
-/// docs).
+/// Held while sessions are opened, warmed up or dropped (see the module docs).
 pub(crate) struct Exclusive {
-    /// The outermost holder's.
+    /// Only in this thread's outermost one.
     one: Option<MutexGuard<'static, ()>>,
 }
 
@@ -201,9 +187,8 @@ impl Drop for Exclusive {
     }
 }
 
-/// A WebGPU session's hold on the plugin: the first registers it, the last
-/// one dropped unregisters it, which releases the GPU device. Taken and
-/// dropped holding [`Exclusive`].
+/// A WebGPU session's hold on the plugin: the first registers it, the last one
+/// dropped unregisters it. Taken and dropped holding [`Exclusive`].
 pub(crate) struct Lease(());
 
 impl Lease {

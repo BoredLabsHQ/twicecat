@@ -1,9 +1,5 @@
-//! Colour conversion on the CPU, for the software path and for frames that
-//! arrive in CPU memory: BGRA, YUYV and I420 to NV12 (what the hardware
-//! encoders take), NV12 and the others to I420 (what libwebrtc's own
-//! encoder takes), and YUV to BGRA (thumbnails and tests). The heavy
-//! conversions are `yuvutils-rs`'s SIMD code; repacking chroma between NV12
-//! and I420 is a copy, done here.
+//! Colour conversion on the CPU, by `yuvutils-rs`: to NV12 (hardware encoders),
+//! I420 (libwebrtc's own encoders) and BGRA (thumbnails and tests).
 
 use std::borrow::Cow;
 use std::time::Duration;
@@ -30,7 +26,7 @@ fn matrix(m: Matrix) -> YuvStandardMatrix {
     }
 }
 
-// yuvutils' messages name sizes only; ours are fixed text.
+/// Drops yuvutils' own message: ours are fixed text.
 fn failed(_: yuvutils_rs::YuvError) -> VideoError {
     VideoError::Conversion
 }
@@ -42,13 +38,9 @@ fn tight(data: Vec<u8>, stride: usize) -> Plane {
     }
 }
 
-/// Plane `i` of `frame` as yuvutils reads it: every row `stride` bytes,
-/// the last one too. yuvutils splits a plane into rows (or row pairs) with
-/// `chunks_exact` (`rgba_to_nv.rs:811`, `:885`; `yuv_to_rgba.rs:632`), so
-/// a last row without its padding, which [`CpuFrame::new`] allows, is
-/// skipped and its output left zero, while its size checks pass
-/// (`yuv_error.rs:131`). Such a plane is copied with the padding added; a
-/// full one is used as it is.
+/// Plane `i` with every row `stride` bytes long, the last one too. yuvutils splits
+/// planes with `chunks_exact`, so it silently skips a last row without its padding
+/// (which [`CpuFrame::new`] allows) and leaves its output zero.
 fn full_rows(frame: &CpuFrame, i: usize) -> Cow<'_, [u8]> {
     let plane = &frame.planes()[i];
     let (_, rows) = frame.format().plane_shape(i, frame.width(), frame.height());
@@ -63,11 +55,8 @@ fn full_rows(frame: &CpuFrame, i: usize) -> Cow<'_, [u8]> {
     }
 }
 
-/// Plane `i` of `frame` with its rows packed tight, exactly as long as
-/// they are, for yuvutils' checks that refuse padding: an NV12 UV plane
-/// must be exactly its minimum width times its rows (`yuv_error.rs:268`),
-/// a YUYV frame exactly two bytes a pixel (`yuv_error.rs:165`). A tight
-/// plane is used as it is.
+/// Plane `i` with its rows packed tight: yuvutils refuses padding in an NV12 UV
+/// plane and in a YUYV frame.
 fn tight_rows(frame: &CpuFrame, i: usize) -> Cow<'_, [u8]> {
     let plane = &frame.planes()[i];
     let (row, rows) = frame.format().plane_shape(i, frame.width(), frame.height());
@@ -102,11 +91,8 @@ fn made(
     )
 }
 
-/// `frame` as NV12. A YUV source keeps its colour space; a BGRA one is
-/// converted into `color`.
-///
-/// # Errors
-/// [`VideoError::Conversion`] if the converter refuses the frame.
+/// A YUV source keeps its colour space; a BGRA one is converted into `color`. An
+/// odd size is cropped to even for 4:2:0.
 pub fn to_nv12(frame: &CpuFrame, color: ColorSpace) -> Result<CpuFrame, VideoError> {
     let (w, h) = (frame.width() as usize, frame.height() as usize);
     match frame.format() {
@@ -155,7 +141,6 @@ pub fn to_nv12(frame: &CpuFrame, color: ColorSpace) -> Result<CpuFrame, VideoErr
             else {
                 unreachable!("planes were allocated above");
             };
-            // An odd-sized BGRA frame is cropped to even for 4:2:0.
             let even = CpuFrame::new(
                 PixelFormat::Nv12,
                 frame.width() & !1,
@@ -169,11 +154,8 @@ pub fn to_nv12(frame: &CpuFrame, color: ColorSpace) -> Result<CpuFrame, VideoErr
     }
 }
 
-/// `frame` as I420. A YUV source keeps its colour space; a BGRA one is
-/// converted into `color`.
-///
-/// # Errors
-/// [`VideoError::Conversion`] if the converter refuses the frame.
+/// A YUV source keeps its colour space; a BGRA one is converted into `color`. An
+/// odd size is cropped to even for 4:2:0.
 pub fn to_i420(frame: &CpuFrame, color: ColorSpace) -> Result<CpuFrame, VideoError> {
     let (w, h) = (frame.width() as usize, frame.height() as usize);
     let planar = |w: usize, h: usize| YuvPlanarImageMut {
@@ -234,7 +216,6 @@ pub fn to_i420(frame: &CpuFrame, color: ColorSpace) -> Result<CpuFrame, VideoErr
                 },
             )
             .map_err(failed)?;
-            // YUYV is already YUV: its colour space carries over.
             finish(image, frame.color(), frame.width(), frame.height() & !1)
         }
         PixelFormat::Bgra => {
@@ -254,10 +235,7 @@ pub fn to_i420(frame: &CpuFrame, color: ColorSpace) -> Result<CpuFrame, VideoErr
     }
 }
 
-/// `frame` as BGRA, opaque.
-///
-/// # Errors
-/// [`VideoError::Conversion`] if the converter refuses the frame.
+/// The result is opaque.
 pub fn to_bgra(frame: &CpuFrame) -> Result<CpuFrame, VideoError> {
     let (w, h) = (frame.width(), frame.height());
     let stride = w as usize * 4;

@@ -1,4 +1,5 @@
-//! Mapping of the SDK's sync service state to the public [`SyncState`].
+//! Supervision of the SDK's sync service: its state for the API, restarts after
+//! a failure, and the pause during identity operations.
 
 use std::time::{Duration, Instant};
 
@@ -15,16 +16,6 @@ use tracing::{info, warn};
 
 use crate::api::{CoreEvent, SyncState};
 
-/// Maps an SDK state to the API state.
-///
-/// | SDK `State`  | API `SyncState`                     |
-/// |--------------|-------------------------------------|
-/// | `Idle`       | `Idle`                              |
-/// | `Running`    | `Running`                           |
-/// | `Offline`    | `Offline`                           |
-/// | `Terminated` | `Terminated`                        |
-/// | `Error(_)`   | `Error("sync failed")` (fixed text) |
-///
 /// The SDK error text is not forwarded: it can carry server-controlled data.
 pub(crate) fn map_state(state: &State) -> SyncState {
     match state {
@@ -39,22 +30,17 @@ pub(crate) fn map_state(state: &State) -> SyncState {
 /// How long `Running` must last without a failure before the attempt count
 /// resets.
 const STABLE_RESET: Duration = Duration::from_secs(30);
-/// First reconnect delay.
 const BACKOFF_BASE: Duration = Duration::from_secs(1);
-/// Upper bound of the delay before jitter.
+/// Before jitter.
 const BACKOFF_CAP: Duration = Duration::from_secs(60);
 /// Jitter spread: the delay is scaled by a factor in `[1 - J, 1 + J]`.
 const JITTER: f64 = 0.2;
 
-/// Delay before reconnect attempt number `attempt` (1-based; 0 counts as 1).
-///
-/// The base delay doubles each attempt (1 s, 2 s, 4 s, ...) and is capped at
-/// 60 s. Jitter is applied after the cap, so the result lies in
-/// `[0.8 * base, 1.2 * base]`, at most 72 s. `jitter_unit` is a uniform sample
-/// in `[0, 1]` (values outside are clamped); 0.5 means no jitter.
+/// Delay before reconnect attempt number `attempt` (1-based): 1 s, 2 s, 4 s,
+/// ... capped at 60 s, with the jitter applied after the cap. `jitter_unit` is
+/// a uniform sample in `[0, 1]`; 0.5 means no jitter.
 pub(crate) fn backoff_delay(attempt: u32, jitter_unit: f64) -> Duration {
-    // 2^6 = 64 s already exceeds the cap, so a bounded exponent is enough and
-    // cannot overflow.
+    // 2^6 s already exceeds the cap, so the bounded exponent cannot overflow.
     let exponent = attempt.saturating_sub(1).min(6);
     let base = (BACKOFF_BASE * 2u32.pow(exponent)).min(BACKOFF_CAP);
     let unit = if jitter_unit.is_nan() {
@@ -65,26 +51,23 @@ pub(crate) fn backoff_delay(attempt: u32, jitter_unit: f64) -> Duration {
     base.mul_f64(1.0 - JITTER + 2.0 * JITTER * unit)
 }
 
-/// Stops the sync service for the time an identity operation creates new
-/// private cross-signing keys. The sync service sends the SDK's `/keys/query`
-/// requests (matrix-sdk-0.21.0 `sliding_sync/mod.rs:645`, `send_outgoing_requests`
-/// next to every sync request), and a response with the old identity that is
-/// processed after the new private keys exist makes the SDK drop them for good
-/// (matrix-sdk-crypto-0.21.0 `identities/manager.rs:519`,
-/// `olm/signing/mod.rs:359`). `SyncService::stop` returns only when both sync
-/// tasks have ended (matrix-sdk-ui-0.21.0 `sync_service.rs:462-482`,
-/// `SyncTaskSupervisor::shutdown`). One query can still be in flight then: since
-/// 0.20 the SDK also sends its requests at the end of handling a response, in a
-/// task that a stop does not wait for (`sliding_sync/mod.rs:719`), and it has no
-/// public way to wait for it. A reset that loses that race reports an error
-/// (`security::reset_complete`) and can be repeated.
+/// Stops the sync service while an identity operation creates new private
+/// cross-signing keys. The sync sends the SDK's `/keys/query` requests, and a
+/// response with the old identity processed after the new private keys exist
+/// makes the SDK drop them for good.
+///
+/// `SyncService::stop` returns only when both sync tasks have ended, but one
+/// query can still be in flight: the SDK also sends requests in a task that a
+/// stop does not wait for, and has no public way to wait for it. A reset that
+/// loses that race reports an error (`security::reset_complete`) and can be
+/// repeated.
 pub(crate) struct SyncPause<P = SdkTarget> {
     target: Arc<P>,
-    /// Held while paused; the supervisor's `restart` waits for it, so a
-    /// failure that happens meanwhile cannot bring the sync back early.
+    /// Held while paused; the supervisor's `restart` waits for it, so a failure
+    /// that happens meanwhile cannot bring the sync back early.
     gate: Arc<Mutex<()>>,
-    /// Set when the session ends: a pause that is dropped then must not start
-    /// the sync again.
+    /// Set when the session ends: a pause dropped then must not start the sync
+    /// again.
     ending: Arc<AtomicBool>,
 }
 
@@ -98,24 +81,20 @@ impl<P> Clone for SyncPause<P> {
     }
 }
 
-/// What a pause acts on: the sync service and the send queue. A trait so that
-/// the pause can be tested without a network.
+/// The sync service and the send queue, as a trait so that the pause can be
+/// tested without a network.
 pub(crate) trait PauseTarget: Send + Sync + 'static {
-    /// Whether `stop` would stop something (the service runs or is offline).
+    /// Whether `stop` would stop something: the service runs or is offline.
     fn is_running(&self) -> bool;
-    /// Stops the service; returns when its tasks have ended.
+    /// Returns when the service's tasks have ended.
     fn stop(&self) -> impl Future<Output = ()> + Send;
-    /// Starts the service.
     fn start(&self) -> impl Future<Output = ()> + Send;
-    /// Whether the send queue is enabled.
     fn queue_enabled(&self) -> bool;
-    /// Enables or disables the send queue.
     fn set_queue_enabled(&self, enabled: bool) -> impl Future<Output = ()> + Send;
     /// Returns once the started service has made its catch-up requests.
     fn settled(&self) -> impl Future<Output = ()> + Send;
 }
 
-/// The real sync service and the client's send queue.
 pub(crate) struct SdkTarget {
     service: Arc<SyncService>,
     client: Client,
@@ -129,7 +108,7 @@ impl SdkTarget {
 
 impl PauseTarget for SdkTarget {
     fn is_running(&self) -> bool {
-        // The states `SyncService::stop` acts on (sync_service.rs:675-685).
+        // The states `SyncService::stop` acts on.
         matches!(self.service.state().get(), State::Running | State::Offline)
     }
 
@@ -175,24 +154,21 @@ impl<P: PauseTarget> SyncPause<P> {
         }
     }
 
-    /// The gate the supervisor's restarts take.
     pub(crate) fn gate(&self) -> Arc<Mutex<()>> {
         self.gate.clone()
     }
 
-    /// Marks the session as ending: from now on no pause starts the sync again.
+    /// From now on no pause starts the sync again.
     pub(crate) fn begin_ending(&self) {
         self.ending.store(true, Ordering::SeqCst);
     }
 
-    /// Stops the service and the send queue (a message sent meanwhile would
-    /// make the SDK query keys outside the sync service, room/mod.rs:2557-2581)
-    /// and keeps them stopped until [`Paused::resume`] (or the drop of the
-    /// returned value, unless the session is ending).
+    /// Stops the service and the send queue until [`Paused::resume`] or the
+    /// drop of the returned value. The queue stops too because a message sent
+    /// meanwhile would make the SDK query keys outside the sync service.
     ///
-    /// The stop runs in its own task: an abort of the caller (the identity
-    /// task) must not interrupt `SyncService::stop`, which can leave SDK tasks
-    /// running (see `Syncing::cancel`).
+    /// The stop runs in its own task: an abort of the caller must not interrupt
+    /// `SyncService::stop`, which can leave SDK tasks running.
     pub(crate) async fn pause(&self) -> Paused<P> {
         let guard = self.gate.clone().lock_owned().await;
         let target = self.target.clone();
@@ -203,8 +179,8 @@ impl<P: PauseTarget> SyncPause<P> {
             target.stop().await;
             (was_running, queue_was_enabled)
         });
-        // A failed task (a panic in the target) leaves the state unknown:
-        // assume both were on, so that they are switched on again.
+        // A panic in the target leaves the state unknown: assume both were on,
+        // so that they are switched on again.
         let (was_running, queue_was_enabled) = stopped.await.unwrap_or((true, true));
         Paused {
             held: Some(Held {
@@ -229,9 +205,8 @@ struct Held<P> {
 }
 
 impl<P: PauseTarget> Held<P> {
-    /// Gives back what the pause took: starts the service only when it ran,
-    /// switches the queue on only when it was on, and opens the gate last.
-    /// Does nothing when the session is ending.
+    /// Starts only what was on before, and opens the gate last. Does nothing
+    /// when the session is ending.
     async fn restore(self) {
         if !self.ending.load(Ordering::SeqCst) {
             if self.was_running {
@@ -248,15 +223,15 @@ impl<P: PauseTarget> Held<P> {
     }
 }
 
-/// A stopped sync service, see [`SyncPause`]. Dropping it without `resume`
-/// (the work panicked or was cancelled) restarts the sync in a spawned task,
-/// unless the session is ending.
+/// A stopped sync service, see [`SyncPause`]. Dropping it without `resume` (the
+/// work panicked or was cancelled) restarts the sync in a spawned task, unless
+/// the session is ending.
 pub(crate) struct Paused<P: PauseTarget = SdkTarget> {
     held: Option<Held<P>>,
 }
 
 impl<P: PauseTarget> Paused<P> {
-    /// Starts the service again (the gate opens when this returns).
+    /// The gate opens when this returns.
     pub(crate) async fn resume(mut self) {
         if let Some(held) = self.held.take() {
             held.restore().await;
@@ -272,15 +247,14 @@ impl<P: PauseTarget> Drop for Paused<P> {
         if held.ending.load(Ordering::SeqCst) {
             return;
         }
-        // Dropping needs a runtime for the restart; without one (the runtime
-        // is shutting down) there is nothing left to keep alive.
+        // Without a runtime (it is shutting down) there is nothing left to keep
+        // alive.
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(held.restore());
         }
     }
 }
 
-/// Runs `work` while `pause` (when there is one) holds the sync stopped.
 pub(crate) async fn run_paused<P: PauseTarget, T>(
     pause: Option<&SyncPause<P>>,
     work: impl Future<Output = T>,
@@ -296,31 +270,29 @@ pub(crate) async fn run_paused<P: PauseTarget, T>(
     result
 }
 
-/// What the supervisor needs from the sync service. A trait so that the loop
+/// What the supervisor needs from the sync service, as a trait so that the loop
 /// can be tested without a network.
 pub(crate) trait SyncControl {
-    /// Starts (or restarts) the service.
     async fn restart(&self);
-    /// Stops the service (a no-op when it is not running).
+    /// A no-op when the service is not running.
     async fn stop(&self);
     /// A monotonic clock reading.
     fn now(&self) -> Instant;
-    /// Waits for `delay`.
     async fn sleep(&self, delay: Duration);
     /// A uniform random sample in `[0, 1)`.
     fn jitter_unit(&self) -> f64;
 }
 
-/// Where the supervisor publishes the state. Publishing never waits, so a
-/// slow consumer cannot stall supervision (and time spent blocked cannot look
-/// like a stable `Running`).
+/// Where the supervisor publishes the state. Publishing never waits, so a slow
+/// consumer cannot stall supervision or make blocked time look like a stable
+/// `Running`.
 pub(crate) trait StateSink {
-    /// Publishes `state`; `false` when nobody listens any more.
+    /// `false` when nobody listens any more.
     fn publish(&self, state: SyncState) -> bool;
 }
 
-/// A latest-value slot: intermediate states may be overwritten before the
-/// forwarder ([`forward_latest`]) delivers them, the latest never is.
+/// A latest-value slot: intermediate states may be overwritten before
+/// [`forward_latest`] delivers them, the latest never is.
 pub(crate) struct WatchSink(watch::Sender<SyncState>);
 
 impl StateSink for WatchSink {
@@ -337,7 +309,7 @@ pub(crate) struct ResumeDetector {
 }
 
 impl ResumeDetector {
-    /// Records `state`; `true` when it is a `Running` that ends an outage.
+    /// `true` when `state` is a `Running` that ends an outage.
     pub(crate) fn observe(&self, state: &SyncState) -> bool {
         use std::sync::atomic::Ordering::SeqCst;
         match state {
@@ -351,11 +323,10 @@ impl ResumeDetector {
     }
 }
 
-/// A [`StateSink`] that calls `on_resume` (which must not block) whenever the
-/// sync returns to `Running` after an outage, then publishes to `inner`.
-///
-/// It sees every state the supervisor publishes, unlike the latest-value slot
-/// behind `inner`, which may coalesce `Offline` and `Running`.
+/// Calls `on_resume` (which must not block) whenever the sync returns to
+/// `Running` after an outage, then publishes to `inner`. It sees every state,
+/// unlike the latest-value slot behind `inner`, which may coalesce `Offline`
+/// and `Running`.
 pub(crate) struct ResumeSink<K, F> {
     inner: K,
     detector: ResumeDetector,
@@ -381,7 +352,6 @@ impl<K: StateSink, F: Fn()> StateSink for ResumeSink<K, F> {
     }
 }
 
-/// Delivers the latest published state to `events`, waiting for room there.
 async fn forward_latest(mut slot: watch::Receiver<SyncState>, events: mpsc::Sender<CoreEvent>) {
     while slot.changed().await.is_ok() {
         let state = slot.borrow_and_update().clone();
@@ -391,9 +361,9 @@ async fn forward_latest(mut slot: watch::Receiver<SyncState>, events: mpsc::Send
     }
 }
 
-/// Asks the supervisor to end. The supervisor checks between steps; a `stop`
-/// or `restart` of the service already under way is always finished, so the
-/// SDK tasks never outlive an interrupted call.
+/// Asks the supervisor to end. It checks between steps; a `stop` or `restart`
+/// of the service already under way is always finished, so the SDK tasks never
+/// outlive an interrupted call.
 #[derive(Debug)]
 pub(crate) struct CancelTrigger(watch::Sender<bool>);
 
@@ -409,11 +379,9 @@ impl Drop for CancelTrigger {
     }
 }
 
-/// The supervisor's end of a [`CancelTrigger`].
 #[derive(Debug)]
 pub(crate) struct Cancel(watch::Receiver<bool>);
 
-/// Creates a trigger and its cancel signal.
 pub(crate) fn cancel_pair() -> (CancelTrigger, Cancel) {
     let (tx, rx) = watch::channel(false);
     (CancelTrigger(tx), Cancel(rx))
@@ -424,14 +392,12 @@ impl Cancel {
         *self.0.borrow()
     }
 
-    /// Resolves once cancelled (or when the trigger is gone).
+    /// Also resolves when the trigger is gone.
     async fn cancelled(&mut self) {
-        // An error means the sender is gone, which also counts as cancelled.
         let _ = self.0.wait_for(|cancelled| *cancelled).await;
     }
 }
 
-/// Aborts its task when dropped.
 struct AbortOnDrop(JoinHandle<()>);
 
 impl Drop for AbortOnDrop {
@@ -440,9 +406,8 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// Runs [`supervise`] with a non-blocking path to `events`: states go through
-/// a latest-value slot drained by a forwarder task. `on_resume` is called
-/// (without blocking) when `Running` returns after `Offline` or `Reconnecting`.
+/// Runs [`supervise`] with a non-blocking path to `events`. `on_resume` is
+/// called, and must not block, when `Running` returns after an outage.
 pub(crate) async fn run_supervised<C, S, F>(
     control: &C,
     initial: State,
@@ -461,46 +426,31 @@ pub(crate) async fn run_supervised<C, S, F>(
     supervise(control, initial, states, &sink, &mut cancel).await;
 }
 
-/// Consecutive unstable Offline cycles after which the supervisor throttles.
+/// Consecutive unstable cycles after which the supervisor throttles.
 const OFFLINE_CYCLE_LIMIT: u32 = 3;
 
-/// Publishes sync state changes and restarts the service after a failure.
+/// Publishes sync state changes and restarts the service after a failure, with
+/// a growing delay.
 ///
 /// The SDK sets `Running` as soon as `start` returns, before any request has
-/// succeeded, so `Running` alone proves nothing. A `Running` is *stable* once
-/// it has lasted [`STABLE_RESET`] without a failure; only then do the attempt
-/// count and the offline-cycle count reset (checked when the next failure
-/// arrives).
+/// succeeded. So a `Running` is *stable* only once it has lasted
+/// [`STABLE_RESET`]; only then do the attempt and unstable-cycle counts reset
+/// (checked when the next failure arrives).
 ///
-/// The state stream coalesces: when several states are set before it is
-/// polled, only the last is seen. The supervisor therefore reads a repeated
-/// state as proof of a missed transition. The SDK sets `Offline` only after
-/// leaving `Running`, and `Running` only after `Idle`, `Offline`, `Error` or
-/// `Terminated` (`start` while `Running` sets nothing):
-/// - an `Offline` with no `Running` seen since the last `Offline` (or restart)
-///   missed a `Running`: an unstable cycle;
-/// - a `Running` right after a `Running` missed an `Offline`: an unstable
-///   cycle, and the stability window restarts.
+/// The state stream coalesces, so a repeated state proves a missed transition,
+/// and with it an unstable cycle: an `Offline` with no `Running` since the last
+/// failure missed a `Running`, and a `Running` right after a `Running` missed
+/// an `Offline`.
 ///
-/// Publishing goes through a [`StateSink`] that never waits, so a slow event
-/// consumer cannot make a blocked period look like a stable `Running`.
+/// - `Error` or an unexpected `Terminated`: back off, then restart.
+/// - `Offline` is left to the SDK's offline mode. But the SDK returns to
+///   `Running` at once whenever `/versions` answers, so a server that answers
+///   it while sync keeps failing would loop with no delay. After
+///   [`OFFLINE_CYCLE_LIMIT`] unstable cycles in a row the supervisor stops the
+///   service, backs off and restarts it.
 ///
-/// - `Error` or an unexpected `Terminated` increments the attempt count,
-///   publishes `Reconnecting { attempt }`, waits `backoff_delay`, then calls
-///   `restart`.
-/// - `Offline` is left to the SDK's offline mode and published as is. But with
-///   offline mode the SDK returns to `Running` and restarts at once whenever
-///   `/versions` answers, so a server that answers it while sync keeps failing
-///   would loop with no delay. After [`OFFLINE_CYCLE_LIMIT`] unstable cycles
-///   in a row the supervisor increments the (shared) attempt count, publishes
-///   `Reconnecting { attempt }`, `stop`s the service, waits `backoff_delay`,
-///   then `restart`s. A real network drop that recovers to a stable `Running`
-///   is never throttled.
-/// - The `Idle` caused by the supervisor's own `stop` is not reported.
-///
-/// `cancel` is checked between steps, never inside `stop` or `restart`, which
-/// are always run to the end. Returns when the stream ends, the sink has no
-/// listener, or on cancellation.
+/// `cancel` is checked between steps, never inside `stop` or `restart`. Returns
+/// when the stream ends, the sink has no listener, or on cancellation.
 pub(crate) async fn supervise<C, S, K>(
     control: &C,
     initial: State,
@@ -549,9 +499,8 @@ pub(crate) async fn supervise<C, S, K>(
                 expect_idle = false;
                 last_was_running = true;
                 if std::mem::take(&mut own_restart) {
-                    // Window already started when `restart` returned.
+                    // The window already started when `restart` returned.
                 } else if was_running {
-                    // A missed Offline: count it, start a new window.
                     unstable_cycles = unstable_cycles.saturating_add(1);
                     running_since = Some(now);
                     throttle_check = true;
@@ -584,8 +533,6 @@ pub(crate) async fn supervise<C, S, K>(
             }
             State::Offline => {
                 own_restart = false;
-                // No `Running` seen since the last failure: it was missed,
-                // so this cycle was not stable either.
                 match take_stable(&mut running_since, now) {
                     Some(true) => {
                         attempt = 0;
@@ -598,8 +545,8 @@ pub(crate) async fn supervise<C, S, K>(
             }
         };
         if throttle_check && unstable_cycles >= OFFLINE_CYCLE_LIMIT {
-            // Keep one cycle short of the limit so that the next unstable
-            // cycle is throttled again, with a longer delay.
+            // One short of the limit, so that the next unstable cycle is
+            // throttled again, with a longer delay.
             unstable_cycles = OFFLINE_CYCLE_LIMIT - 1;
             attempt = attempt.saturating_add(1);
             action = Action::StopAndRestart;
@@ -611,14 +558,12 @@ pub(crate) async fn supervise<C, S, K>(
             }
         }
         if action == Action::StopAndRestart {
-            // The cause was just reported; now say we are backing off.
             let reconnecting = SyncState::Reconnecting { attempt };
             last = Some(reconnecting.clone());
             if !sink.publish(reconnecting) {
                 return;
             }
             expect_idle = true;
-            // Runs to the end even if `cancel` fires meanwhile.
             control.stop().await;
         }
         if action != Action::None {
@@ -645,19 +590,15 @@ pub(crate) async fn supervise<C, S, K>(
     }
 }
 
-/// What to do after reporting a state.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     None,
-    /// Back off, then restart.
     Restart,
-    /// Stop the service, back off, then restart.
     StopAndRestart,
 }
 
-/// Ends the current `Running` period, if any: `Some(true)` when it lasted at
-/// least [`STABLE_RESET`], `Some(false)` when it did not, `None` when the
-/// service was not running.
+/// Ends the current `Running` period: whether it lasted [`STABLE_RESET`], or
+/// `None` when the service was not running.
 fn take_stable(running_since: &mut Option<Instant>, now: Instant) -> Option<bool> {
     running_since
         .take()

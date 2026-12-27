@@ -1,8 +1,6 @@
-//! The bridge between Iced and the core (plan Q3/Q4).
-//!
-//! The core runs on its own tokio runtime, owned by [`Bridge`]. Commands go
-//! down the core's channel with a non-blocking `try_send`; events come back
-//! through an Iced [`Subscription`] built from [`EventsSlot`].
+//! The bridge between Iced and the core, which runs on its own tokio runtime:
+//! commands go down a channel without blocking, events come back as a
+//! [`Subscription`].
 
 use std::hash::{Hash, Hasher};
 use std::io;
@@ -21,36 +19,29 @@ use twicecat_core::{Core, CoreConfig};
 
 use crate::state::Message;
 
-/// How long dropping a [`Bridge`] waits for the core runtime to stop.
 const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
 
-/// One item of the event stream.
 #[derive(Debug, Clone)]
 pub enum BridgeEvent {
-    /// The core sent an event (boxed: some events are large, and the
-    /// message that carries it on boxes it anyway).
+    /// Boxed: some events are large.
     Core(Box<CoreEvent>),
     /// The core's event channel closed (after `Shutdown`).
     Closed,
 }
 
-/// Holds the core's event receiver until the subscription takes it.
-///
-/// All clones share one receiver, and all hash alike, so Iced sees a single
-/// subscription for the lifetime of the app.
+/// Holds the core's event receiver until the subscription takes it. All clones
+/// share one receiver and hash alike, so Iced sees a single subscription.
 #[derive(Clone, Debug)]
 pub struct EventsSlot(Arc<Mutex<Option<mpsc::Receiver<CoreEvent>>>>);
 
 impl EventsSlot {
-    /// Wraps a receiver.
     pub fn new(events: mpsc::Receiver<CoreEvent>) -> Self {
         Self(Arc::new(Mutex::new(Some(events))))
     }
 
-    /// Takes the receiver out; `None` if it was already taken.
+    /// `None` if it was already taken. A poisoned lock is fine: the `Option` inside
+    /// is still valid.
     fn take(&self) -> Option<mpsc::Receiver<CoreEvent>> {
-        // A poisoned lock only means another thread panicked while holding it;
-        // the `Option` inside is still valid.
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -64,9 +55,8 @@ impl Hash for EventsSlot {
     }
 }
 
-/// The core's events as a stream: every event in order, then one
-/// [`BridgeEvent::Closed`], then the end. The first call takes the receiver; a
-/// later call on the same slot yields an empty stream.
+/// Every event in order, then one [`BridgeEvent::Closed`]. The first call takes
+/// the receiver; a later call on the same slot yields an empty stream.
 pub fn events_stream(slot: &EventsSlot) -> impl Stream<Item = BridgeEvent> + use<> {
     stream::unfold(slot.take(), |receiver| async move {
         let mut receiver = receiver?;
@@ -77,7 +67,6 @@ pub fn events_stream(slot: &EventsSlot) -> impl Stream<Item = BridgeEvent> + use
     })
 }
 
-/// The Iced subscription that turns the core's events into messages.
 pub fn events_subscription(slot: EventsSlot) -> Subscription<Message> {
     Subscription::run_with(slot, events_stream).map(|event| match event {
         BridgeEvent::Core(event) => Message::Core(event),
@@ -94,21 +83,19 @@ pub struct Pending {
 }
 
 impl Pending {
-    /// Waits for room in the channel and queues the command. This is a
-    /// channel send, not network work.
+    /// Waits for room in the channel. An error means the core is gone, so there is
+    /// nobody to tell.
     pub async fn deliver(self) {
-        // An error means the core is gone; there is nobody to tell.
         let _ = self.commands.send(*self.command).await;
     }
 
-    /// The same, as an Iced task that produces no message.
     pub fn into_task(self) -> Task<Message> {
         Task::future(self.deliver()).discard()
     }
 }
 
-/// Queues `command` without waiting. A full channel gives the command back as
-/// a [`Pending`] to deliver later; a closed one drops it.
+/// A full channel gives the command back as a [`Pending`] to deliver later; a
+/// closed one drops it.
 pub fn try_send(commands: &mpsc::Sender<Command>, command: Command) -> Result<(), Pending> {
     match commands.try_send(command) {
         Ok(()) | Err(TrySendError::Closed(_)) => Ok(()),
@@ -119,7 +106,6 @@ pub fn try_send(commands: &mpsc::Sender<Command>, command: Command) -> Result<()
     }
 }
 
-/// The running core and the runtime it lives on.
 #[derive(Debug)]
 pub struct Bridge {
     commands: mpsc::Sender<Command>,
@@ -128,11 +114,6 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    /// Builds the core's runtime and starts the core on it.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the operating system refuses to create the runtime's threads.
     pub fn start(
         config: CoreConfig,
         secrets: Arc<dyn SecretStore>,
@@ -153,45 +134,38 @@ impl Bridge {
         Ok((bridge, EventsSlot::new(core.events)))
     }
 
-    /// Queues a command without blocking. `None` when it is queued; `Some`
-    /// task when the channel was full (the task queues it later).
+    /// `None` when queued; a full channel gives a task that queues it later.
     pub fn send(&self, command: Command) -> Option<Task<Message>> {
         try_send(&self.commands, command)
             .err()
             .map(Pending::into_task)
     }
 
-    /// A clone of the core's command channel.
     pub fn command_sender(&self) -> mpsc::Sender<Command> {
         self.commands.clone()
     }
 
-    /// The core's runtime.
     pub fn runtime(&self) -> Handle {
         self.handle.clone()
     }
 
-    /// A task that yields [`Message::ShutdownDeadline`] after `after`. The
-    /// timer runs on the core's runtime.
     pub fn deadline(&self, after: Duration) -> Task<Message> {
         self.timer(after, Message::ShutdownDeadline)
     }
 
-    /// A task that yields `message` after `after`. The timer runs on the
-    /// core's runtime.
+    /// Yields `message` after `after`. The timer runs on the core's runtime and
+    /// ends either way (done, or runtime gone).
     pub fn timer(&self, after: Duration, message: Message) -> Task<Message> {
         let timer = spawn_timer(&self.handle, after);
         Task::future(async move {
-            // The timer ends either way (done, or runtime gone).
             let _ = timer.await;
             message
         })
     }
 }
 
-/// Starts a timer on `handle`'s runtime from any thread. The `sleep` future is
-/// created inside the spawned task, because creating it needs a runtime
-/// context, which the calling (UI) thread does not have.
+/// The `sleep` future is created inside the spawned task, because creating it
+/// needs a runtime context, which the calling (UI) thread does not have.
 fn spawn_timer(handle: &Handle, after: Duration) -> tokio::task::JoinHandle<()> {
     handle.spawn(async move { tokio::time::sleep(after).await })
 }

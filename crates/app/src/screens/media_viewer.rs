@@ -1,17 +1,5 @@
-//! The full-size image viewer and the "Open <file>?" bar (plan Q7, Q8,
-//! Task 9; restyled in UI/UX rework Task 15).
-//!
-//! The viewer is a layer above the main view in a stack that is always two
-//! deep, so opening it keeps the timeline's scroll offset and the composer's
-//! focus. It shows one decoded image at a time, centred on a dimmed backdrop
-//! that takes every click, with a bar at the bottom: the file's name, its type
-//! and size, **Save...** and **Close**. Closing drops the image.
-//!
-//! What the image widget does with the mouse is what it did before (it zooms
-//! with the wheel and pans by dragging); nothing here adds a gesture, and the
-//! decode limits are the ones of [`crate::media`]. The name and the type are
-//! the sender's: cleaned, capped, and broken inside a word when they have no
-//! break, so the end of a file name is never drawn under a button.
+//! The full-size image viewer and the "Open <file>?" bar. The file's name and
+//! type are the sender's text: cleaned and capped.
 
 use iced::widget::{column, container, image, opaque, row, space, stack};
 use iced::{Background, Color, ContentFit, Element, Fill, Theme};
@@ -22,7 +10,8 @@ use crate::state::{App, Message};
 use crate::ui::kit::{self, muted, primary_button, secondary_button, words};
 use crate::ui::tokens;
 
-/// The base with the viewer as the layer above it: always a stack of two.
+/// Always a stack of two, so opening the viewer keeps the timeline's scroll
+/// offset and the composer's focus.
 pub fn layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
     let viewer = app
         .media
@@ -32,7 +21,7 @@ pub fn layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Messag
     stack([base, viewer.unwrap_or_else(|| space().into())]).into()
 }
 
-/// The media message behind the viewer, if the room on screen still has it.
+/// `None` when the room on screen no longer has it.
 fn media_of<'a>(app: &'a App, viewer: &Viewer) -> Option<&'a MediaContent> {
     let (room, item_id) = &viewer.key;
     if app.selected.as_ref() != Some(room) {
@@ -48,15 +37,13 @@ fn media_of<'a>(app: &'a App, viewer: &Viewer) -> Option<&'a MediaContent> {
         })
 }
 
-/// The sanitised file name of the viewed image.
 pub fn title(app: &App, viewer: &Viewer) -> String {
     media_of(app, viewer)
         .map(|media| file_title(&media.filename))
         .unwrap_or_default()
 }
 
-/// The line under the name: type, declared size, and the size in pixels of
-/// the image that was decoded.
+/// The declared type and size, and the size in pixels of the decoded image.
 pub fn detail(media: Option<&MediaContent>, viewer: &Viewer) -> String {
     let mut parts = Vec::new();
     if let Some(media) = media {
@@ -76,15 +63,13 @@ fn backdrop(_theme: &Theme) -> container::Style {
     }
 }
 
-/// The viewer layer: the image, which zooms with the wheel and pans by
-/// dragging, and the bar below it.
+/// The image zooms with the wheel and pans by dragging. The bar is a card, so
+/// its words keep their contrast on the dim backdrop in light themes.
 fn overlay<'a>(viewer: &'a Viewer, media: Option<&MediaContent>) -> Element<'a, Message> {
     let item_id = viewer.key.1.clone();
     let name = media
         .map(|media| file_title(&media.filename))
         .unwrap_or_default();
-    // The bar is a card, so its words keep the theme's contrast on the dim
-    // backdrop in the light colour sets too.
     let bar = container(
         row![
             column![
@@ -136,10 +121,8 @@ fn overlay<'a>(viewer: &'a Viewer, media: Option<&MediaContent>) -> Element<'a, 
     )
 }
 
-/// The bar above the composer that asks before a saved file is opened. The
-/// question has the whole width; the buttons are on a row of their own,
-/// **Cancel** first and **Open** last. A file that may run code gets a red
-/// **Open** and a warning, and the buttons are `tokens::M` apart.
+/// Asks before a saved file is opened. A file that may run code gets a red
+/// **Open** and a warning.
 pub fn open_bar(bar: &OpenBar) -> Element<'_, Message> {
     let warning = bar.warning();
     let mut lines = column![words(bar.question())]

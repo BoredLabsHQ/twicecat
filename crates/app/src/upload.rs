@@ -1,11 +1,6 @@
-//! Uploads: what the app decides before a file goes to the core (plan Q9,
-//! Task 10).
-//!
-//! The pure functions here pick a MIME type, make the preview that is sent
-//! with a picture, name a pasted image and check a size. The rest of the
-//! module is the confirmation dialog's state. File names and bytes belong to
-//! the user and to other programs: nothing here is logged, and every
-//! `Debug` hides them.
+//! Uploads: what the app decides before a file goes to the core, and the
+//! confirmation dialog. File names and bytes belong to the user: nothing here is
+//! logged, and every `Debug` hides them.
 
 use std::fmt;
 use std::io::{Read as _, Seek as _, SeekFrom};
@@ -21,6 +16,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::metadata::Orientation;
 use image::{DynamicImage, ExtendedColorType, ImageEncoder as _};
+use twicecat_core::api::input::{DEFAULT_MAX_UPLOAD_BYTES, sniff_image};
 use twicecat_core::api::{
     AttachmentData, Command, CoreError, EventId, MediaBytes, MediaKind, MessageText,
     OutgoingAttachment, RoomId, UploadProgress, UploadThumbnail,
@@ -32,32 +28,27 @@ use crate::dialogs::ClipboardContent;
 use crate::media::{self, Decoded};
 use crate::state::{App, Message, Screen};
 
-/// The largest edge pair of a thumbnail: it fits 800 x 600.
+/// The box a sent thumbnail fits, in pixels.
 pub const THUMB_MAX: (u32, u32) = (800, 600);
-/// A picture this small (and small in bytes) is sent without a thumbnail.
+/// A picture within this and under [`NO_THUMB_BYTES`] is sent without a thumbnail.
 pub const NO_THUMB_MAX: (u32, u32) = (640, 480);
-/// A picture under this many bytes (and no larger than [`NO_THUMB_MAX`]) is
-/// sent without a thumbnail.
 pub const NO_THUMB_BYTES: usize = 1024 * 1024;
-/// The preview in the confirmation dialog fits this box.
+/// The box of the preview in the confirmation dialog.
 pub const PREVIEW_MAX: (u32, u32) = (160, 120);
-/// JPEG quality of generated thumbnails.
 pub const JPEG_QUALITY: u8 = 85;
 
-/// What the app learned about a picture.
 pub struct ImageInfo {
-    /// Width as shown (EXIF rotation applied).
+    /// As shown (EXIF rotation applied), like `height`.
     pub width: u32,
-    /// Height as shown (EXIF rotation applied).
     pub height: u32,
-    /// The thumbnail to send, when one is worth sending.
+    /// `None` when the picture is small enough to be its own preview.
     pub thumbnail: Option<UploadThumbnail>,
-    /// A small picture for the dialog.
+    /// For the dialog.
     pub preview: Decoded,
 }
 
-/// The extension table. Only passive types: nothing that runs or renders
-/// active content (`html`, `svg`, `js`) is named here.
+/// Only passive types: nothing that runs or renders active content (`html`,
+/// `svg`, `js`) is named here.
 fn mime_by_extension(ext: &str) -> Option<&'static str> {
     Some(match ext {
         "png" => "image/png",
@@ -96,32 +87,13 @@ fn mime_by_extension(ext: &str) -> Option<&'static str> {
     })
 }
 
-/// The picture type the first bytes show, for the formats the app decodes.
-fn sniff_image(head: &[u8]) -> Option<&'static str> {
-    if head.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        Some("image/png")
-    } else if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
-    }
-}
-
+/// By the first bytes, for the formats the app decodes.
 /// The type sent when nothing better is known.
 pub const OCTET_STREAM: &str = "application/octet-stream";
 
-/// The MIME type to send for a file called `name` whose first bytes are
-/// `head`.
-///
-/// The extension names the type, from a table of passive types. A picture
-/// type is believed only when the first bytes show the same picture format,
-/// and a picture under any other name is not believed either: both are sent
-/// as a plain file, so that a renamed file is never shown as something it is
-/// not. An unknown extension is `application/octet-stream`.
+/// A picture type is believed only when the name and the first bytes agree; any
+/// mismatch is sent as a plain file, so a renamed file is never shown as
+/// something it is not.
 ///
 /// ```
 /// use twicecat_app::upload::mime_for;
@@ -142,8 +114,7 @@ pub fn mime_for(name: &str, head: &[u8]) -> &'static str {
     }
 }
 
-/// The message kind for a MIME type. Only the formats the app can check and
-/// the viewer can show are sent as pictures.
+/// Only the formats the app can check and the viewer can show are sent as pictures.
 pub fn kind_for(mime: &str) -> MediaKind {
     match mime {
         "image/png" | "image/jpeg" | "image/gif" | "image/webp" => MediaKind::Image,
@@ -153,13 +124,9 @@ pub fn kind_for(mime: &str) -> MediaKind {
     }
 }
 
-/// Decodes `bytes` (a PNG, JPEG, WebP or GIF within the decoder limits) and
-/// builds what the dialog and the message need. `None` for anything else.
-///
-/// The header is checked against [`crate::media::decode_limits`] before any
-/// pixel buffer exists. EXIF rotation is applied, so the sides are those of
-/// the picture as it is shown; a rotated photo always gets a thumbnail (the
-/// thumbnail is the only copy that is turned).
+/// `None` when the picture cannot be decoded within the limits. The sides are
+/// those of the picture as shown; a rotated photo always gets a thumbnail, the
+/// only copy that is turned.
 pub fn inspect_image(bytes: &[u8]) -> Option<ImageInfo> {
     let (picture, orientation) = media::decode_oriented(bytes, media::decode_limits())?;
     let (width, height) = (picture.width(), picture.height());
@@ -187,8 +154,7 @@ pub fn inspect_image(bytes: &[u8]) -> Option<ImageInfo> {
     })
 }
 
-/// Scales `picture` to fit [`THUMB_MAX`] (never larger than it is) and
-/// encodes it: a PNG when it has alpha, a JPEG otherwise.
+/// Never enlarges. A PNG when the picture has alpha, a JPEG otherwise.
 fn encode_thumbnail(picture: &DynamicImage) -> Option<UploadThumbnail> {
     let fitted;
     let scaled = if picture.width() > THUMB_MAX.0 || picture.height() > THUMB_MAX.1 {
@@ -216,8 +182,8 @@ fn encode_thumbnail(picture: &DynamicImage) -> Option<UploadThumbnail> {
     })
 }
 
-/// The thumbnail to send with a picture, or `None` when the picture is small
-/// enough to be its own preview or cannot be decoded.
+/// `None` when the picture is small enough to be its own preview or cannot be
+/// decoded.
 pub fn make_thumbnail(bytes: &[u8]) -> Option<UploadThumbnail> {
     inspect_image(bytes)?.thumbnail
 }
@@ -237,18 +203,13 @@ where
     format!("pasted-image-{}.png", now.format("%Y%m%d-%H%M%S"))
 }
 
-/// A file is over the server's limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooLarge {
-    /// The limit in bytes.
+    /// In bytes.
     pub limit: u64,
 }
 
-/// The limit assumed while the server has not said (the core's default).
-pub const DEFAULT_LIMIT: u64 = 100 * 1024 * 1024;
-
-/// Refuses `len` over `limit` (the server's, or the default 100 MiB when it
-/// has not said).
+/// `limit` is the server's; [`DEFAULT_MAX_UPLOAD_BYTES`] when it has not said.
 ///
 /// ```
 /// use twicecat_app::upload::{check_size, TooLarge};
@@ -256,7 +217,7 @@ pub const DEFAULT_LIMIT: u64 = 100 * 1024 * 1024;
 /// assert_eq!(check_size(11, Some(10)), Err(TooLarge { limit: 10 }));
 /// ```
 pub fn check_size(len: u64, limit: Option<u64>) -> Result<(), TooLarge> {
-    let limit = limit.unwrap_or(DEFAULT_LIMIT);
+    let limit = limit.unwrap_or(DEFAULT_MAX_UPLOAD_BYTES);
     if len > limit {
         Err(TooLarge { limit })
     } else {
@@ -264,14 +225,11 @@ pub fn check_size(len: u64, limit: Option<u64>) -> Result<(), TooLarge> {
     }
 }
 
-// ---- Preparing a file -------------------------------------------------
-
-/// How many bytes of a file are read to tell what it is.
+/// Read to tell what a file is.
 const PEEK_BYTES: usize = 512;
 /// Pictures up to this size are decoded for a preview and a thumbnail;
 /// bigger ones are sent as they are, without either.
 pub const MAX_INSPECT_BYTES: u64 = 64 * 1024 * 1024;
-/// The most files one confirmation holds.
 pub const MAX_FILES: usize = 20;
 /// How long after the last dropped file the confirmation opens.
 pub const DROP_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -279,9 +237,9 @@ pub const DROP_DEBOUNCE: Duration = Duration::from_millis(300);
 /// Where an attachment's bytes are. `Debug` shows the kind only.
 #[derive(Clone)]
 pub enum Source {
-    /// A file the core reads when the message is sent.
+    /// Read by the core when the message is sent.
     Path(PathBuf),
-    /// Bytes in memory, such as a pasted picture.
+    /// Such as a pasted picture.
     Bytes(Arc<Vec<u8>>),
 }
 
@@ -304,32 +262,25 @@ impl fmt::Debug for UploadPaths {
     }
 }
 
-/// A file that is ready to send.
 #[derive(Clone)]
 pub struct Prepared {
-    /// The name to send: the base name, cleaned of controls and separators.
+    /// The base name, cleaned of controls and separators.
     pub name: String,
-    /// Size in bytes.
+    /// In bytes.
     pub size: u64,
-    /// Where the bytes are.
     pub source: Source,
-    /// The MIME type to send.
     pub mime: &'static str,
-    /// The message kind.
     pub kind: MediaKind,
-    /// Width of a picture as shown.
+    /// Of a picture as shown, like `height`.
     pub width: Option<u32>,
-    /// Height of a picture as shown.
     pub height: Option<u32>,
-    /// The thumbnail to send with a picture.
     pub thumbnail: Option<UploadThumbnail>,
-    /// A small picture for the dialog.
+    /// For the dialog.
     pub preview: Option<Decoded>,
 }
 
 impl Prepared {
-    /// Whether the dialog shows the note about camera data: a JPEG photo is
-    /// sent as it is, with whatever its EXIF holds.
+    /// A JPEG photo is sent as it is, with whatever camera data its EXIF holds.
     pub fn has_exif_note(&self) -> bool {
         self.mime == "image/jpeg"
     }
@@ -346,21 +297,19 @@ impl fmt::Debug for Prepared {
     }
 }
 
-/// Why a file is not sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     /// Over the server's upload limit.
     TooLarge(TooLarge),
-    /// It could not be opened or read.
     Unreadable,
-    /// It is a folder or another thing that is not a file.
+    /// A folder or another thing that is not a file.
     NotAFile,
     /// The clipboard picture could not be turned into a file.
     BadPicture,
 }
 
 impl Refusal {
-    /// The words the dialog shows, without the file's name.
+    /// Shown without the file's name.
     pub fn text(self) -> String {
         match self {
             Self::TooLarge(TooLarge { limit }) => format!(
@@ -374,12 +323,9 @@ impl Refusal {
     }
 }
 
-/// The result of preparing one file.
 #[derive(Clone)]
 pub enum Outcome {
-    /// Ready to send.
     Ready(Box<Prepared>),
-    /// Not sent, with the reason.
     Refused(Refusal),
 }
 
@@ -392,8 +338,7 @@ impl fmt::Debug for Outcome {
     }
 }
 
-/// The name to show and send for `path`: its last component only, cleaned
-/// by [`media::suggested_file_name`].
+/// The last component only, cleaned by [`media::suggested_file_name`].
 pub fn name_of(path: &Path) -> String {
     let base = path
         .file_name()
@@ -402,8 +347,7 @@ pub fn name_of(path: &Path) -> String {
     media::suggested_file_name(&base)
 }
 
-/// Builds the result from what was read. `picture` is the whole file when it
-/// was read for inspection.
+/// `picture` is the whole file, when it was read for inspection.
 fn finish(
     name: String,
     size: u64,
@@ -446,9 +390,8 @@ fn finish(
     }
 }
 
-/// Reads a file's size and first bytes, and a whole picture when it is small
-/// enough, then builds the result. Blocking: run it with
-/// [`crate::blocking::run`].
+/// The size and the type come from the open handle, not from the path.
+/// Blocking: run it with [`crate::blocking::run`].
 pub fn prepare_path(path: PathBuf, limit: Option<u64>) -> Outcome {
     let Ok(mut file) = std::fs::File::open(&path) else {
         // Windows cannot open a directory as a file (access denied), so a
@@ -458,7 +401,6 @@ pub fn prepare_path(path: PathBuf, limit: Option<u64>) -> Outcome {
         }
         return Outcome::Refused(Refusal::Unreadable);
     };
-    // The size and the type come from the open handle, not from the path.
     let Ok(meta) = file.metadata() else {
         return Outcome::Refused(Refusal::Unreadable);
     };
@@ -501,8 +443,7 @@ pub fn prepare_path(path: PathBuf, limit: Option<u64>) -> Outcome {
     )))
 }
 
-/// Builds the result for bytes that are already in memory (a pasted
-/// picture). Blocking, like [`prepare_path`].
+/// For bytes already in memory (a pasted picture). Blocking.
 pub fn prepare_bytes(name: String, bytes: Vec<u8>, limit: Option<u64>) -> Outcome {
     let size = bytes.len() as u64;
     if let Err(too_large) = check_size(size, limit) {
@@ -520,8 +461,7 @@ pub fn prepare_bytes(name: String, bytes: Vec<u8>, limit: Option<u64>) -> Outcom
     )))
 }
 
-/// Encodes clipboard pixels as a PNG and prepares them. `None` when the
-/// pixel count does not match the size. Blocking.
+/// Encodes clipboard pixels as a PNG. Blocking.
 pub fn prepare_pixels(
     name: String,
     width: u32,
@@ -542,16 +482,13 @@ pub fn prepare_pixels(
     prepare_bytes(name, png, limit)
 }
 
-// ---- The confirmation dialog ------------------------------------------
-
-/// One line of the dialog. `Debug` hides the name.
+/// `Debug` hides the name.
 #[derive(Clone)]
 pub struct Entry {
     /// Identifies the line while its file is being read.
     pub id: u64,
     /// The name shown before the file is read, and for a refused file.
     pub name: String,
-    /// Where the line stands.
     pub state: EntryState,
 }
 
@@ -564,35 +501,27 @@ impl fmt::Debug for Entry {
     }
 }
 
-/// Where a line stands.
 #[derive(Debug, Clone)]
 pub enum EntryState {
-    /// Being read.
     Loading,
-    /// Ready to send.
     Ready(Box<Prepared>),
-    /// Refused.
     Refused(Refusal),
 }
 
-/// The files waiting for the user's **Send**.
 #[derive(Debug, Clone)]
 pub struct UploadDialog {
-    /// The room they go to.
     pub room_id: RoomId,
     /// The files, in the order they will be sent.
     pub entries: Vec<Entry>,
 }
 
 impl UploadDialog {
-    /// Whether any file is still being read.
     pub fn loading(&self) -> bool {
         self.entries
             .iter()
             .any(|e| matches!(e.state, EntryState::Loading))
     }
 
-    /// How many files can be sent.
     pub fn sendable(&self) -> usize {
         self.entries
             .iter()
@@ -600,29 +529,24 @@ impl UploadDialog {
             .count()
     }
 
-    /// Whether **Send** does anything now: nothing is loading and at least
-    /// one file is ready.
+    /// Nothing is loading and at least one file is ready.
     pub fn can_send(&self) -> bool {
         !self.loading() && self.sendable() > 0
     }
 }
 
-/// Everything the app keeps about uploads. `Debug` shows how many files wait
-/// for the drop debounce, not their paths.
+/// `Debug` shows how many files wait for the drop debounce, not their paths.
 #[derive(Default)]
 pub struct UploadModel {
-    /// The server's upload limit, once it has said.
+    /// `None` until the server has said.
     pub max_upload_bytes: Option<u64>,
-    /// Files are being dragged over the window.
     pub hovering: bool,
     /// Dropped files waiting for the debounce.
     pub dropped: Vec<PathBuf>,
     /// Counts drops, so only the timer of the last one opens the dialog.
     pub drop_seq: u64,
-    /// The confirmation, while it is open.
     pub dialog: Option<UploadDialog>,
-    /// The thread new uploads go into: set by the thread panel while it is
-    /// open, `None` for the room's own timeline.
+    /// Set by the thread panel; `None` for the room's own timeline.
     pub thread_root: Option<EventId>,
     next_entry: u64,
 }
@@ -651,27 +575,22 @@ impl UploadModel {
         self.thread_root = None;
     }
 
-    /// Forgets everything, at logout.
+    /// Keeps the drop counter moving, so a running timer stays stale.
     pub fn clear(&mut self) {
         let seq = self.drop_seq.wrapping_add(1);
         *self = Self::default();
         self.drop_seq = seq;
     }
 
-    /// A new line id.
     pub(crate) fn new_entry_id(&mut self) -> u64 {
         self.next_entry = self.next_entry.wrapping_add(1);
         self.next_entry
     }
 }
 
-// ---- The app's side ----------------------------------------------------
-
-/// The notice when the core refuses to cancel an upload (the SDK may refuse
-/// once the request is on the wire).
+/// The SDK may refuse to cancel once the request is on the wire.
 pub const CANCEL_REFUSED: &str = "It can't be cancelled now.";
 
-/// The notice for a file the core did not accept.
 pub fn failure_text(error: &CoreError) -> &'static str {
     match error {
         CoreError::NotAllowed => "The file was not sent: it is too large or not allowed.",
@@ -681,17 +600,15 @@ pub fn failure_text(error: &CoreError) -> &'static str {
     }
 }
 
-/// How much of an upload is done, from 0 to 1.
+/// From 0 to 1.
 pub fn fraction(progress: UploadProgress) -> f32 {
     if progress.total == 0 {
         return 0.0;
     }
-    // Precision beyond a pixel of the bar is not needed.
     (progress.sent as f64 / progress.total as f64).clamp(0.0, 1.0) as f32
 }
 
-/// The messages the window system's file events stand for: files hovering
-/// and dropping. Keys (Ctrl+U) are in `keys`.
+/// Files hovering and dropping; the keys are in `keys`.
 pub fn event_message(event: &iced::Event) -> Option<Message> {
     match event {
         iced::Event::Window(window::Event::FileHovered(_)) => Some(Message::FileHovered),
@@ -703,7 +620,6 @@ pub fn event_message(event: &iced::Event) -> Option<Message> {
     }
 }
 
-/// The command for one prepared file.
 fn outgoing(
     prepared: Prepared,
     room_id: &RoomId,
@@ -739,7 +655,6 @@ impl App {
         }
     }
 
-    /// **Attach**: the picker opens.
     pub(crate) fn attach_requested(&mut self) -> Task<Message> {
         if self.upload_room().is_none() {
             return Task::none();
@@ -749,8 +664,7 @@ impl App {
             .map(|paths| Message::FilesChosen(UploadPaths(paths)))
     }
 
-    /// Adds a line to the confirmation, opening it if needed. `None` when
-    /// the confirmation is full or there is no room.
+    /// Opens the confirmation if needed. `None` when it is full or there is no room.
     fn add_entry(&mut self, name: String) -> Option<u64> {
         let room_id = self.upload_room()?;
         let dialog = self.uploads.dialog.get_or_insert_with(|| UploadDialog {
@@ -770,7 +684,6 @@ impl App {
         Some(id)
     }
 
-    /// Files were chosen or dropped: one line each, read in tasks.
     pub(crate) fn files_added(&mut self, paths: Vec<PathBuf>) -> Task<Message> {
         let limit = self.uploads.max_upload_bytes;
         let mut tasks = Vec::new();
@@ -793,8 +706,8 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// A file was dropped: collect it, and open the confirmation once the
-    /// drops stop for [`DROP_DEBOUNCE`].
+    /// Collects the files, and opens the confirmation once the drops stop for
+    /// [`DROP_DEBOUNCE`].
     pub(crate) fn files_dropped(&mut self, paths: Vec<PathBuf>) -> Task<Message> {
         self.uploads.hovering = false;
         if self.upload_room().is_none() {
@@ -809,7 +722,6 @@ impl App {
         self.timer(DROP_DEBOUNCE, Message::DropsDue(self.uploads.drop_seq))
     }
 
-    /// The pause ended: if no later drop came, open the confirmation.
     pub(crate) fn drops_due(&mut self, seq: u64) -> Task<Message> {
         if seq != self.uploads.drop_seq || self.uploads.dropped.is_empty() {
             return Task::none();
@@ -818,7 +730,6 @@ impl App {
         self.files_added(paths)
     }
 
-    /// A file was read: fill its line.
     pub(crate) fn upload_prepared(&mut self, entry: u64, outcome: Outcome) {
         let Some(line) = self
             .uploads
@@ -840,7 +751,6 @@ impl App {
         };
     }
 
-    /// Ctrl+V in the composer: read the clipboard in a task.
     pub(crate) fn paste_requested(&mut self) -> Task<Message> {
         if self.upload_room().is_none() {
             return Task::none();
@@ -848,7 +758,6 @@ impl App {
         self.clipboard.read().map(Message::Pasted)
     }
 
-    /// The clipboard answered.
     pub(crate) fn pasted(&mut self, content: ClipboardContent) -> Task<Message> {
         match content {
             ClipboardContent::Text(text) => self.paste_text(text.expose()),
@@ -883,7 +792,6 @@ impl App {
         }
     }
 
-    /// The window system's text paste.
     pub(crate) fn paste_fallback(&mut self, text: Option<MessageText>) -> Task<Message> {
         match text {
             Some(text) if !text.expose().is_empty() => self.paste_text(text.expose()),
@@ -891,13 +799,13 @@ impl App {
         }
     }
 
-    /// Inserts pasted text at the cursor, as the editor's own paste does.
+    /// As the editor's own paste does.
     fn paste_text(&mut self, text: &str) -> Task<Message> {
         let action = Action::Edit(Edit::Paste(Arc::new(text.to_owned())));
         self.composer_action_at(action, Instant::now())
     }
 
-    /// **Send**: one `SendAttachment` per ready file, in order.
+    /// One `SendAttachment` per ready file, in order.
     pub(crate) fn upload_confirmed(&mut self) -> Task<Message> {
         let Some(room_id) = self.upload_room() else {
             return Task::none();

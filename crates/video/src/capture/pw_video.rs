@@ -1,27 +1,16 @@
-//! A PipeWire video stream we read frames from: the stream of a ScreenCast
-//! portal session (plan Task 8), a camera (Task 9), or any video node
-//! (tests).
+//! A PipeWire video stream we read frames from: a ScreenCast session's, a camera,
+//! or any video node (tests).
 //!
-//! Negotiation: we offer DMA-BUFs in the layouts our Vulkan device imports
-//! (one format pod per pixel format, with its modifiers, which the
-//! producer may leave for us to fixate), then shared memory (BGRx, BGRA).
-//! A DMA-BUF is waited on (its implicit fence), imported and converted to
-//! NV12 on the GPU, scaled to fit the capture's size; a buffer that fails to
-//! import makes us renegotiate shared memory once. Shared memory is copied
-//! and converted on the CPU at its own size.
+//! For a screen we offer DMA-BUFs in the layouts our Vulkan device imports (one
+//! format pod per pixel format, with its modifiers, which the producer may leave for
+//! us to fixate), then shared memory. A DMA-BUF is converted on the GPU, scaled to
+//! fit; one that fails to import makes us renegotiate shared memory, once, which is
+//! converted on the CPU at its own size. A camera is asked for one mode in shared
+//! memory.
 //!
-//! A camera is asked for one mode (format, size, rate) in shared memory:
-//! NV12 is copied, YUYV converted, MJPEG decoded on two threads
-//! ([`super::mjpeg`]), all at the camera's own size, in the colour space
-//! it says it sends (BT.601 limited when it says nothing, as UVC's default).
-//!
-//! The stream's callbacks run on our own thread's PipeWire main loop (not
-//! the real-time data loop: `RT_PROCESS` is not set), so converting there
-//! only delays the next frame, never the graph.
-//!
-//! `unsafe`: one FFI call, `poll(2)` on a DMA-BUF descriptor PipeWire
-//! keeps open while we hold its buffer, with a stack array that outlives
-//! the call.
+//! The callbacks run on our own thread's main loop, not the real-time data loop
+//! (`RT_PROCESS` is not set), so converting there only delays the next frame, never
+//! the graph.
 
 use std::io::Cursor;
 use std::os::fd::{BorrowedFd, OwnedFd, RawFd};
@@ -55,7 +44,7 @@ use crate::{
     convert,
 };
 
-/// What we send: BT.709, limited range.
+/// What we send.
 const SENT: ColorSpace = ColorSpace {
     matrix: Matrix::Bt709,
     range: Range::Limited,
@@ -64,8 +53,8 @@ const SENT: ColorSpace = ColorSpace {
 /// How long a DMA-BUF's producer may take to finish writing it.
 const FENCE_TIMEOUT_MS: i32 = 50;
 
-/// The shared-memory layouts we take (what screen casts offer, B first in
-/// memory so the CPU converter takes them as they are).
+/// The shared-memory layouts we take: B first in memory, as the CPU converter
+/// takes them.
 const SHM_FORMATS: [VideoFormat; 2] = [VideoFormat::BGRx, VideoFormat::BGRA];
 
 /// The DMA-BUF layouts we import, with their DRM fourcc.
@@ -85,41 +74,33 @@ fn fourcc_of(format: VideoFormat) -> Option<u32> {
         .map(|(_, fourcc)| fourcc)
 }
 
-/// The node a stream reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
-    /// This node.
     Node(u32),
-    /// The node with this `node.name` (looked up when opening).
+    /// By `node.name`, looked up when opening.
     Named(String),
 }
 
-/// What a stream asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Offer {
-    /// A screen: any size, BGRx or BGRA, as DMA-BUFs first when `dma_buf`
-    /// (imported on our Vulkan device).
+    /// Any size, BGRx or BGRA, as DMA-BUFs first when `dma_buf`.
     Screen { dma_buf: bool },
-    /// A camera in this mode, in shared memory.
+    /// In shared memory.
     Camera(CameraMode),
 }
 
-/// How to open a stream.
 pub(crate) struct StreamOptions {
-    /// The PipeWire remote to connect to (a portal session's); the
-    /// session's own daemon when `None`.
+    /// A portal session's remote; the session's own daemon when `None`.
     pub remote: Option<OwnedFd>,
-    /// The node to read.
     pub target: Target,
-    /// Frames larger than this are scaled down to fit (GPU path only).
+    /// Larger frames are scaled down to fit (GPU path only).
     pub max_size: (u32, u32),
     /// Frames beyond this rate are dropped.
     pub max_fps: u32,
-    /// What to ask for.
     pub offer: Offer,
 }
 
-/// A running stream; dropping it disconnects it and joins its thread.
+/// Dropping it disconnects the stream and joins its thread.
 pub(crate) struct VideoStream {
     stop: pw::channel::Sender<()>,
     thread: Option<JoinHandle<()>>,
@@ -134,8 +115,8 @@ impl Drop for VideoStream {
     }
 }
 
-/// Opens a stream on its own thread; frames go to `sink`. Returns once the
-/// stream is connected (frames follow once the producer agrees a format).
+/// Returns once the stream is connected; frames follow once the producer agrees a
+/// format.
 pub(crate) fn open(
     options: StreamOptions,
     sink: Box<dyn FrameSink>,
@@ -162,7 +143,7 @@ pub(crate) fn open(
     }
 }
 
-/// The stream's (and its thread's) name.
+/// Names the stream and its thread.
 fn name_of(offer: Offer) -> &'static str {
     match offer {
         Offer::Screen { .. } => "twicecat-screen-capture",
@@ -213,14 +194,12 @@ impl Gpu {
     }
 }
 
-/// How the agreed frames are laid out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layout {
     Raw(VideoFormat),
     Mjpeg,
 }
 
-/// The format both sides agreed on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Negotiated {
     layout: Layout,
@@ -228,7 +207,6 @@ struct Negotiated {
     height: u32,
     /// Set for DMA-BUFs.
     modifier: Option<u64>,
-    /// How YUV frames' values map to colours.
     color: ColorSpace,
 }
 
@@ -236,7 +214,7 @@ struct State {
     out: Arc<Mutex<Out>>,
     /// Set when reading a camera.
     camera: Option<CameraMode>,
-    /// The MJPEG decoders, once a camera agreed MJPEG.
+    /// Made once a camera agreed MJPEG.
     mjpeg: Option<MjpegPool>,
     gpu: Option<Gpu>,
     /// A DMA-BUF failed to import: shared memory only from now on.
@@ -261,7 +239,7 @@ impl State {
         }
     }
 
-    /// The formats to offer now, best first.
+    /// Best first.
     fn offers(&self) -> Vec<Vec<u8>> {
         if let Some(mode) = self.camera {
             return serialize(&camera_format_object(mode)).into_iter().collect();
@@ -383,11 +361,11 @@ fn run(
     let _ = stream.disconnect();
 }
 
+/// A producer that goes away once streaming ended by choice (the person stopped
+/// sharing, the window closed); an error before that is a loss.
 fn state_changed(state: &mut State, new: StreamState) {
     match new {
         StreamState::Streaming => state.streaming = true,
-        // The producer went away (the person stopped sharing, the window
-        // closed) or the stream broke.
         StreamState::Error(_) if !state.streaming => state.end(CaptureEnd::Lost),
         StreamState::Error(_) | StreamState::Unconnected if state.streaming => {
             state.end(CaptureEnd::Stopped);
@@ -396,8 +374,8 @@ fn state_changed(state: &mut State, new: StreamState) {
     }
 }
 
-/// A format pod: `formats` (one with `modifiers`, as DMA-BUF), any size up
-/// to 8K, up to `fps`.
+/// A format pod for `formats` (a single one with `modifiers`, for DMA-BUFs), at
+/// any size up to 8K, preferably at `fps`.
 fn format_object(
     id: ParamType,
     formats: &[VideoFormat],
@@ -427,7 +405,6 @@ fn format_object(
     ];
     if let Some(modifiers) = modifiers {
         let value = match modifiers {
-            // One modifier: fixed, no choice left.
             [one] => Value::Long(*one as i64),
             many => Value::Choice(ChoiceValue::Long(Choice(
                 ChoiceFlags::empty(),
@@ -488,8 +465,8 @@ fn format_object(
     }
 }
 
-/// A camera's format pod: its mode, the rate within half a frame a second
-/// (cameras say 30000/1001 for 30).
+/// The rate is matched within half a frame a second: cameras say 30000/1001
+/// for 30.
 fn camera_format_object(mode: CameraMode) -> Object {
     let id = |v: u32| Value::Id(Id(v));
     let mut properties = vec![
@@ -548,8 +525,7 @@ fn camera_format_object(mode: CameraMode) -> Object {
     }
 }
 
-/// The colour space a camera's raw format says (VideoInfoRaw's
-/// `color_matrix` and `color_range`, SPA's enums), BT.601 limited when it
+/// From `VideoInfoRaw`'s SPA enums. BT.601 limited, UVC's default, when the camera
 /// says nothing.
 fn color_of(matrix: u32, range: u32) -> ColorSpace {
     ColorSpace {
@@ -566,8 +542,7 @@ fn color_of(matrix: u32, range: u32) -> ColorSpace {
     }
 }
 
-/// The size in a format pod (an MJPEG one, which `VideoInfoRaw` does not
-/// read).
+/// For MJPEG, whose pods `VideoInfoRaw` does not read.
 fn size_in(param: &Pod) -> Option<Rectangle> {
     let Ok((_, Value::Object(object))) = PodDeserializer::deserialize_any_from(param.as_bytes())
     else {
@@ -584,8 +559,7 @@ fn size_in(param: &Pod) -> Option<Rectangle> {
         })
 }
 
-/// The buffers we take: DMA-BUFs, or shared memory (a descriptor or a
-/// pointer).
+/// DMA-BUFs, or shared memory (a descriptor or a pointer).
 fn buffers_object(dma_buf: bool) -> Object {
     let mask = if dma_buf {
         1 << DataType::DmaBuf.as_raw()
@@ -614,14 +588,13 @@ pub(super) fn serialize(object: &Object) -> Option<Vec<u8>> {
         .map(|(cursor, _)| cursor.into_inner())
 }
 
-/// What a negotiated format says about the modifier.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ModifierProp {
-    /// No modifier: shared memory.
+    /// Shared memory.
     Absent,
-    /// One modifier: a DMA-BUF in that layout.
+    /// A DMA-BUF in that layout.
     Fixed(u64),
-    /// Several left for us to pick (the producer did not fixate).
+    /// Several left for us to pick: the producer did not fixate.
     Choice(Vec<u64>),
 }
 
@@ -712,9 +685,8 @@ fn raw_format_changed(stream: &pw::stream::Stream, state: &mut State, param: &Po
         ModifierProp::Absent => None,
         ModifierProp::Fixed(m) => Some(m),
         ModifierProp::Choice(list) => {
-            // Fixate: the first, the producer's own default, which we
-            // offered (each one we offer imports). The producer then sends
-            // the format again with it.
+            // Fixate the first, the producer's own default: each one we offer
+            // imports. The producer then sends the format again with it.
             let fixed = format_object(
                 ParamType::EnumFormat,
                 &[info.format()],
@@ -794,7 +766,7 @@ fn process(stream: &pw::stream::Stream, state: &mut State) {
                 return;
             };
             let raw: RawFd = data.fd();
-            // Duplicated: the frame owns its copy of the descriptor.
+            // The frame owns its copy of the descriptor.
             let Some(fd) = borrow_fd(raw).and_then(|fd| fd.try_clone_to_owned().ok()) else {
                 return;
             };
@@ -819,7 +791,7 @@ fn process(stream: &pw::stream::Stream, state: &mut State) {
         }
         DataType::MemFd | DataType::MemPtr => {
             if size == 0 {
-                // No new content (some producers send empty buffers).
+                // Some producers send empty buffers when nothing changed.
                 return;
             }
             let Some(bytes) = data.data() else {
@@ -878,8 +850,8 @@ struct Shm {
     stride: i32,
 }
 
-/// `rows` rows of `row` bytes from `bytes`, `stride` apart from `offset`,
-/// copied tight; `None` when they do not fit.
+/// `rows` rows of `row` bytes, `stride` apart from `offset`, copied tight; `None`
+/// when they do not fit in `bytes`.
 fn rows(bytes: &[u8], offset: usize, stride: i32, row: usize, rows: usize) -> Option<Vec<u8>> {
     let stride = usize::try_from(stride).ok().filter(|&s| s >= row)?;
     if rows == 0 {
@@ -894,8 +866,7 @@ fn rows(bytes: &[u8], offset: usize, stride: i32, row: usize, rows: usize) -> Op
     Some(tight)
 }
 
-/// A camera's NV12 buffer as a frame: Y from `bytes`, UV as copied from its
-/// own block, or else right after Y's rows in `bytes`.
+/// `uv` is copied from its own block; else it follows Y's rows in `bytes`.
 fn nv12_frame(
     bytes: &[u8],
     at: Shm,
@@ -936,7 +907,7 @@ fn nv12_frame(
     .ok()
 }
 
-/// A camera's YUYV buffer as an NV12 frame, in the camera's colour space.
+/// Stays in the camera's colour space.
 fn yuyv_frame(
     bytes: &[u8],
     at: Shm,
@@ -964,10 +935,9 @@ fn yuyv_frame(
     convert::to_nv12(&yuyv, negotiated.color).ok()
 }
 
-/// Which frames to take, at most `fps` a second: each frame is due one
-/// interval after the last one's slot, with a quarter interval of slack, so
-/// a producer at that very rate whose frames come a little early is not
-/// halved, and one twice as fast gives every other frame.
+/// Takes at most `fps` frames a second. Each is due one interval after the last
+/// one's slot, with a quarter interval of slack, so a producer at that very rate
+/// whose frames come a little early is not halved.
 #[derive(Clone, Copy, Debug)]
 struct Pace {
     interval: Duration,
@@ -986,12 +956,11 @@ impl Pace {
         self.next.is_none_or(|next| now + self.interval / 4 >= next)
     }
 
-    /// A frame was taken at `now`.
     fn taken(&mut self, now: Instant) {
         let next = self
             .next
             .map_or(now + self.interval, |next| next + self.interval);
-        // After a pause (no frames for a while), from now, not the past.
+        // After a pause, counted from now, not from the past.
         self.next = Some(if next + self.interval < now {
             now + self.interval
         } else {
@@ -1000,7 +969,7 @@ impl Pace {
     }
 }
 
-/// The descriptor PipeWire gave, borrowed; `None` for an invalid one.
+/// `None` for an invalid descriptor.
 fn borrow_fd(raw: RawFd) -> Option<BorrowedFd<'static>> {
     if raw < 0 {
         return None;
@@ -1011,8 +980,8 @@ fn borrow_fd(raw: RawFd) -> Option<BorrowedFd<'static>> {
     Some(unsafe { BorrowedFd::borrow_raw(raw) })
 }
 
-/// A DMA-BUF imported and converted on the GPU, scaled to fit; `None` when
-/// the GPU could not (the stream then falls back to shared memory).
+/// Scaled to fit. `None` when the GPU could not: the stream then falls back to
+/// shared memory.
 fn gpu_convert(state: &mut State, frame: &Frame) -> Option<CpuFrame> {
     let gpu = state.gpu.as_mut()?;
     let target = fit_size((frame.width(), frame.height()), state.max_size);
@@ -1022,7 +991,7 @@ fn gpu_convert(state: &mut State, frame: &Frame) -> Option<CpuFrame> {
     }
 }
 
-/// After a DMA-BUF failed: offer shared memory only (once).
+/// After a DMA-BUF failed: offers shared memory only, once.
 fn fall_back_to_shm(stream: &pw::stream::Stream, state: &mut State) {
     if state.shm_only {
         return;
@@ -1037,7 +1006,7 @@ fn fall_back_to_shm(stream: &pw::stream::Stream, state: &mut State) {
     }
 }
 
-/// A shared-memory buffer as an NV12 frame (copied, converted on the CPU).
+/// The rows are copied tight out of PipeWire's buffer, then converted on the CPU.
 fn shm_frame(
     bytes: &[u8],
     offset: u32,
@@ -1050,9 +1019,6 @@ fn shm_frame(
         return None;
     }
     let row = width as usize * 4;
-    // Copied row by row into a tight plane: the one copy out of PipeWire's
-    // buffer, and yuvutils converts nothing from a padded plane whose last
-    // row is not padded too (as a producer's buffer may end).
     let tight = rows(bytes, offset as usize, stride, row, height as usize)?;
     let bgra = CpuFrame::new(
         PixelFormat::Bgra,
@@ -1069,8 +1035,8 @@ fn shm_frame(
     convert::to_nv12(&bgra, SENT).ok()
 }
 
-/// Waits (briefly) until the producer finished writing a DMA-BUF: polling
-/// a DMA-BUF for reading waits for its implicit write fence.
+/// Waits until the producer finished writing: polling a DMA-BUF for reading waits
+/// for its implicit write fence.
 fn wait_written(fd: &OwnedFd) {
     use std::os::fd::AsRawFd;
     use std::os::raw::{c_int, c_short, c_ulong};

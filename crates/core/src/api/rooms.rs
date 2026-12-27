@@ -1,5 +1,5 @@
-//! Types of the core API for notifications, rooms, members, the user's
-//! profile, spaces, threads and local settings.
+//! Notifications, rooms, members, the user's profile, spaces, threads and local
+//! settings.
 //!
 //! Names, topics, keywords and previews are user content: every `Debug` impl
 //! that could print them hides them.
@@ -8,7 +8,7 @@ use std::fmt;
 
 use super::{AvatarId, EventId, MessageText, RoomId, UserId};
 
-/// A name or text field printed as its length only.
+/// Printed as a length only.
 pub(super) struct Hidden(usize);
 
 impl fmt::Debug for Hidden {
@@ -25,37 +25,25 @@ pub(super) fn hide_opt(s: &Option<String>) -> Option<Hidden> {
     s.as_deref().map(hide)
 }
 
-// ---- Notifications -------------------------------------------------------
-
-/// Why a notification is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotificationKind {
-    /// A message that the push rules notify about.
     Message,
-    /// A message that mentions the user or matches a keyword.
+    /// Mentions the user or matches a keyword.
     Mention,
-    /// An invitation to a room.
     Invite,
-    /// An event that was still encrypted when the rules ran.
+    /// Still encrypted when the push rules ran.
     Encrypted,
 }
 
 /// A notification to show. `Debug` hides the preview and the names.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NotificationView {
-    /// Room.
     pub room_id: RoomId,
-    /// The event that caused it.
     pub event_id: EventId,
-    /// The room's display name.
     pub room_name: String,
-    /// Sender.
     pub sender: UserId,
-    /// Sender's display name, when known.
     pub sender_name: Option<String>,
-    /// A direct message.
     pub is_dm: bool,
-    /// Why it is shown.
     pub kind: NotificationKind,
     /// The start of the message text, without formatting.
     pub preview: Option<MessageText>,
@@ -76,26 +64,18 @@ impl fmt::Debug for NotificationView {
     }
 }
 
-/// A notification mode of a room or a default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomNotificationModeView {
-    /// Every message notifies.
     AllMessages,
-    /// Only mentions and keywords notify.
     MentionsAndKeywords,
-    /// Nothing notifies.
     Mute,
 }
 
-/// The account's notification defaults and keywords. `Debug` hides the
-/// keywords.
+/// `Debug` hides the keywords.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NotificationSettingsView {
-    /// Default mode of group rooms.
     pub group_default: RoomNotificationModeView,
-    /// Default mode of direct messages.
     pub dm_default: RoomNotificationModeView,
-    /// Keywords that count as a mention.
     pub keywords: Vec<String>,
 }
 
@@ -109,16 +89,11 @@ impl fmt::Debug for NotificationSettingsView {
     }
 }
 
-// ---- Rooms ---------------------------------------------------------------
-
-/// Who can find and join a new room.
 #[derive(Clone, PartialEq, Eq)]
 pub enum RoomVisibility {
-    /// Invite only.
     Private,
-    /// Public, with this alias local part (no `#`, no server).
+    /// The alias local part: no `#`, no server.
     Public {
-        /// The alias local part.
         alias: String,
     },
 }
@@ -138,15 +113,11 @@ impl fmt::Debug for RoomVisibility {
 /// A room to create. `Debug` hides the name, topic and alias.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CreateRoomRequest {
-    /// Name, 1-255 characters.
+    /// 1-255 characters.
     pub name: String,
-    /// Topic.
     pub topic: Option<String>,
-    /// End-to-end encrypted from the start.
     pub encrypted: bool,
-    /// Private or public.
     pub visibility: RoomVisibility,
-    /// Users to invite.
     pub invitees: Vec<UserId>,
 }
 
@@ -162,38 +133,24 @@ impl fmt::Debug for CreateRoomRequest {
     }
 }
 
-/// What the user may change in a room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RoomPermissions {
-    /// Change the name.
     pub can_set_name: bool,
-    /// Change the topic.
     pub can_set_topic: bool,
-    /// Change the avatar.
     pub can_set_avatar: bool,
-    /// Turn encryption on.
     pub can_enable_encryption: bool,
-    /// Invite users.
     pub can_invite: bool,
 }
 
-/// Settings of one room, for the settings panel. `Debug` hides the name,
-/// topic and alias.
+/// `Debug` hides the name, topic and alias.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RoomDetailsView {
-    /// Room.
     pub room_id: RoomId,
-    /// Name.
     pub name: String,
-    /// Topic.
     pub topic: Option<String>,
-    /// Avatar.
     pub avatar: Option<AvatarId>,
-    /// End-to-end encrypted.
     pub is_encrypted: bool,
-    /// Canonical alias.
     pub alias: Option<String>,
-    /// What the user may change.
     pub permissions: RoomPermissions,
 }
 
@@ -211,51 +168,37 @@ impl fmt::Debug for RoomDetailsView {
     }
 }
 
-/// A member's power level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PowerLevelView {
     /// The room's creator, who has unlimited power.
     Creator,
-    /// A numeric level.
     Level(i64),
 }
 
-/// A member's role, derived from the power level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
-    /// The room's creator.
     Creator,
     /// Level 100 or more.
     Admin,
     /// Level 50 or more.
     Moderator,
-    /// Anyone else.
     User,
 }
 
-/// Whether a member has joined.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MembershipView {
-    /// In the room.
     Joined,
-    /// Invited, not yet joined.
     Invited,
 }
 
 /// A member of a room. `Debug` hides the display name.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RoomMemberView {
-    /// User ID.
     pub user_id: UserId,
-    /// Display name, when set.
     pub display_name: Option<String>,
-    /// Avatar, when set.
     pub avatar: Option<AvatarId>,
-    /// Power level.
     pub power: PowerLevelView,
-    /// Role.
     pub role: Role,
-    /// Joined or invited.
     pub membership: MembershipView,
 }
 
@@ -272,14 +215,10 @@ impl fmt::Debug for RoomMemberView {
     }
 }
 
-// ---- Own profile ---------------------------------------------------------
-
 /// The user's own profile. `Debug` hides the display name.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OwnProfileView {
-    /// Display name, when set.
     pub display_name: Option<String>,
-    /// Avatar, when set.
     pub avatar: Option<AvatarId>,
 }
 
@@ -292,54 +231,40 @@ impl fmt::Debug for OwnProfileView {
     }
 }
 
-// ---- Spaces and threads --------------------------------------------------
-
 /// A space the user has joined. `Debug` hides the name.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SpaceView {
-    /// Space room ID.
     pub id: RoomId,
-    /// Display name.
     pub name: String,
-    /// Avatar, when set.
     pub avatar: Option<AvatarId>,
-    /// Nesting level; 0 is a top-level space.
+    /// 0 is a top-level space.
     pub level: u32,
-    /// Number of child rooms.
     pub children: u64,
-    /// The rooms this space holds, from the SDK space filter's descendants,
-    /// unchanged and at most [`MAX_SPACE_ROOMS`]. For a level 0 space these
-    /// are its direct children, rooms and sub-spaces alike; for a level 1
-    /// space they are all its descendants, recursively, and the SDK also
-    /// lists the space itself, last. A consumer that wants rooms only leaves
-    /// out `id`.
+    /// The SDK space filter's descendants, unchanged, at most
+    /// [`MAX_SPACE_ROOMS`]. At level 0 these are the direct children, rooms and
+    /// sub-spaces alike; at level 1 all descendants, with the space itself
+    /// last. To get rooms only, leave out `id`.
     pub rooms: Vec<RoomId>,
 }
 
-/// Unread counts of a group of rooms. Muted rooms are left out of the sums,
-/// and the sums saturate.
+/// Muted rooms are left out of the sums, and the sums saturate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UnreadCountsView {
-    /// Unread notifications.
     pub notifications: u64,
-    /// Unread highlights (mentions).
     pub highlights: u64,
     /// Some room is marked unread or has unread messages.
     pub unread: bool,
 }
 
-/// The unread counts of one space, over every room it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpaceUnreadView {
-    /// The space's room ID.
     pub space: RoomId,
-    /// Counts over the rooms of the space. For a top-level space these are
-    /// its direct rooms and the descendants of its sub-spaces, each room
-    /// once; a space ID never counts as a room.
+    /// For a top-level space: its direct rooms and the descendants of its
+    /// sub-spaces, each room once. A space ID never counts as a room.
     pub counts: UnreadCountsView,
 }
 
-/// The most room IDs a [`SpaceView`] carries in `rooms`; the rest are left out.
+/// The most room IDs [`SpaceView::rooms`] carries; the rest are left out.
 pub const MAX_SPACE_ROOMS: usize = 2000;
 
 impl fmt::Debug for SpaceView {
@@ -355,15 +280,11 @@ impl fmt::Debug for SpaceView {
     }
 }
 
-/// A thread's summary, on its root message. `Debug` hides the name and
-/// preview.
+/// A thread's summary, on its root message. `Debug` hides the name and preview.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ThreadSummaryView {
-    /// Number of replies.
     pub replies: u32,
-    /// Sender of the latest reply.
     pub latest_sender: Option<UserId>,
-    /// Their display name, when known.
     pub latest_sender_name: Option<String>,
     /// The start of the latest reply's text.
     pub latest_preview: Option<String>,
@@ -380,17 +301,11 @@ impl fmt::Debug for ThreadSummaryView {
     }
 }
 
-// ---- Local settings ------------------------------------------------------
-
-/// The theme the user picked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 pub enum ThemeChoice {
-    /// Follow the system.
     #[default]
     System,
-    /// Always light.
     Light,
-    /// Always dark.
     Dark,
 }
 
@@ -423,18 +338,16 @@ pub struct ThemeName {
     len: u8,
 }
 
-/// A theme name that fails the rules of [`ThemeName`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("not a valid theme name")]
 pub struct ThemeNameError;
 
 impl ThemeName {
-    /// The longest name, in bytes.
+    /// In bytes.
     pub const MAX_LEN: usize = 32;
 
-    /// The name as text; always valid ASCII.
+    /// Always ASCII: the bytes were checked when the name was made.
     pub fn as_str(&self) -> &str {
-        // The bytes were checked to be ASCII when the name was made.
         std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
     }
 }
@@ -480,17 +393,13 @@ impl std::fmt::Debug for ThemeName {
     }
 }
 
-/// How much room the lists and messages take.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DensityChoice {
-    /// Roomy spacing.
     #[default]
     Comfortable,
-    /// Tighter spacing.
     Compact,
 }
 
-/// How the room list is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RoomListChoice {
     /// Names and details.
@@ -500,7 +409,6 @@ pub enum RoomListChoice {
     Rail,
 }
 
-/// How the spaces rail is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SpacesRailChoice {
     /// Icons and names.
@@ -510,26 +418,20 @@ pub enum SpacesRailChoice {
     Collapsed,
 }
 
-/// How the room list is ordered where the user has not ordered it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RoomSortChoice {
-    /// Most recent activity first (the SDK's order).
+    /// The SDK's order: most recent activity first.
     #[default]
     Activity,
-    /// By name, A to Z.
     Name,
 }
 
-/// Whether Twicecat may check GitHub for a newer version once a day (Phase 7
-/// Task 9). Asked once, at the first start where the check applies.
+/// Whether Twicecat may check GitHub for a newer version once a day.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum UpdateCheckChoice {
-    /// Not asked yet: the app asks.
     #[default]
     Unasked,
-    /// No checks.
     Off,
-    /// A check at most once a day.
     On,
 }
 
@@ -556,49 +458,35 @@ pub enum UpdateCheckChoice {
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UiSettings {
-    /// Theme override.
     pub theme: ThemeChoice,
-    /// Show desktop notifications.
     pub desktop_notifications: bool,
-    /// Show message text in notifications.
     pub show_message_content: bool,
-    /// Show the unread badge on the tray icon.
     pub tray_badge: bool,
-    /// The custom theme chosen by name; `None` is the built-in theme. An older
-    /// `palette` key in the file is ignored.
+    /// `None` is the built-in theme.
     pub theme_name: Option<ThemeName>,
-    /// Spacing density.
     pub density: DensityChoice,
-    /// Expanded or collapsed room list.
     pub room_list: RoomListChoice,
-    /// Expanded or collapsed spaces rail.
     pub spaces_rail: SpacesRailChoice,
-    /// Text scale in percent (80 to 200, in steps of 10).
+    /// 80 to 200, in steps of 10.
     pub text_scale_percent: u16,
-    /// Show every setting, audio and video in depth, instead of the few a
-    /// person with little technical knowledge needs. Off by default.
+    /// Show every setting instead of the few a person with little technical
+    /// knowledge needs.
     pub advanced_settings: bool,
-    /// The daily update check, where this copy checks itself.
     pub update_check: UpdateCheckChoice,
-    /// When the last update check was sent, in seconds since the Unix epoch
-    /// (0: never).
+    /// When the last check was sent, seconds since the Unix epoch (0: never).
     pub update_checked_at: u64,
-    /// How the room list is sorted.
     pub room_sort: RoomSortChoice,
-    /// Put rooms with unread messages before the rest.
     pub unread_first: bool,
-    /// The keyboard shortcuts the user changed, as (id, chord) pairs; an
-    /// empty chord is a shortcut the user cleared. The core only stores the
-    /// text (at most [`MAX_SAVED_SHORTCUTS`] pairs, each part at most
-    /// [`MAX_SHORTCUT_TEXT_BYTES`] bytes with no control character); the app
-    /// reads it. Empty: every shortcut has its default keys.
+    /// The shortcuts the user changed, as (id, chord) pairs; an empty chord is
+    /// a shortcut the user cleared. The core only stores the text (see
+    /// [`MAX_SAVED_SHORTCUTS`] and [`is_valid_shortcut_text`]); the app reads
+    /// it.
     pub shortcuts: Vec<(String, String)>,
 }
 
 /// The most changed shortcuts `settings.json` keeps.
 pub const MAX_SAVED_SHORTCUTS: usize = 64;
 
-/// The longest shortcut id or chord text `settings.json` keeps, in bytes.
 pub const MAX_SHORTCUT_TEXT_BYTES: usize = 64;
 
 /// Whether `text` may be a saved shortcut id or chord: at most

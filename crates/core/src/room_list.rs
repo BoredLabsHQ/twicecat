@@ -1,4 +1,4 @@
-//! Mapping of the SDK's room list diffs to the public [`ListDiff`].
+//! Mapping of the SDK's room list to the public [`ListDiff`].
 
 use std::collections::HashSet;
 
@@ -15,6 +15,7 @@ use matrix_sdk_ui::room_list_service::{RoomListItem, RoomListLoadingState};
 use matrix_sdk_ui::timeline::{LatestEventValue, RoomExt, TimelineDetails};
 use tracing::warn;
 
+use crate::api::input::is_bidi_control;
 use crate::security;
 use crate::spaces::SpaceChildren;
 
@@ -23,7 +24,6 @@ use crate::api::{
     RoomListTab, RoomSummary, UserId,
 };
 
-/// Maps one SDK diff, converting each carried item with `f`.
 pub(crate) fn map_diff<T: Clone, U>(diff: VectorDiff<T>, mut f: impl FnMut(T) -> U) -> ListDiff<U> {
     match diff {
         VectorDiff::Append { values } => ListDiff::Append {
@@ -50,44 +50,30 @@ pub(crate) fn map_diff<T: Clone, U>(diff: VectorDiff<T>, mut f: impl FnMut(T) ->
     }
 }
 
-/// One building block of a room list filter. The filter of a query is the
-/// conjunction of its parts, in order.
+/// A query's filter is the conjunction of its parts, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FilterPart {
-    /// Rooms that were not left.
     NonLeft,
-    /// Direct messages (`RoomCategory::People`).
+    /// Direct messages.
     People,
-    /// Group rooms (`RoomCategory::Group`).
     Group,
-    /// Spaces.
     Space,
-    /// Anything but spaces.
     NotSpace,
-    /// Rooms with unread messages or marked unread
-    /// (`ReadReceiptsCategory::Messages`).
+    /// Unread messages, or marked unread.
     Unread,
-    /// Rooms with unread mentions or marked unread
-    /// (`ReadReceiptsCategory::Mentions`).
+    /// Unread mentions, or marked unread.
     Mention,
-    /// Rooms tagged `m.favourite`.
     Favourite,
-    /// Rooms tagged `m.lowpriority`.
     LowPriority,
-    /// Invitations.
     Invite,
     /// Only these rooms (the descendants of the selected space).
     Identifiers(Vec<OwnedRoomId>),
-    /// Case- and diacritic-insensitive substring of the room name. Holds the
-    /// trimmed, non-empty search text.
+    /// Case- and diacritic-insensitive substring; trimmed and non-empty.
     NameMatch(String),
 }
 
-/// The filter parts of `query`: its tab, then the rooms of its space, then a
-/// name match if the trimmed search is not empty.
-///
 /// `children` are the descendants of `query.space`; `None` means the core does
-/// not know that space, which shows nothing. Without a space they are unused.
+/// not know that space, which shows nothing.
 pub(crate) fn filter_spec(
     query: &RoomListQuery,
     children: Option<&[OwnedRoomId]>,
@@ -116,8 +102,7 @@ pub(crate) fn filter_spec(
     parts
 }
 
-/// Builds the SDK filter for `query` from the SDK's own filters; `children`
-/// as for [`filter_spec`].
+/// `children` as for [`filter_spec`].
 pub(crate) fn build_filter(
     query: &RoomListQuery,
     children: Option<&[OwnedRoomId]>,
@@ -150,8 +135,8 @@ pub(crate) fn build_filter(
     Box::new(new_filter_all(filters))
 }
 
-/// The SDK filter for `query`, with the descendants of its space taken from
-/// `spaces` (an unknown space has none).
+/// Takes the descendants of the query's space from `spaces`; an unknown space
+/// has none.
 pub(crate) fn filter_for(query: &RoomListQuery, spaces: &SpaceChildren) -> BoxedFilterFn {
     let children = query
         .space
@@ -162,31 +147,18 @@ pub(crate) fn filter_for(query: &RoomListQuery, spaces: &SpaceChildren) -> Boxed
     build_filter(query, children)
 }
 
-/// Longest preview body, in characters.
 const PREVIEW_MAX_CHARS: usize = 120;
 
-/// Highlight count of a room: the larger of the client-side mention count and
-/// the server's highlight count. Client-side counts can lag in encrypted
-/// rooms and server counts can be imprecise there, so the maximum never hides
-/// a mention.
+/// The larger of the client-side mention count and the server's highlight
+/// count. Either can be wrong in encrypted rooms, so the maximum never hides a
+/// mention.
 pub(crate) fn highlights_of(mentions: u64, server_highlights: u64) -> u64 {
     mentions.max(server_highlights)
 }
 
-/// Whether `c` could reorder or disguise the text around it (bidirectional
-/// controls) and so must not reach a one-line preview.
-pub(crate) fn is_bidi_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
-}
-
-/// Display form of a message body for the room list: the first line only,
-/// with control and bidirectional characters removed, at most
-/// [`PREVIEW_MAX_CHARS`] characters (cut on a character boundary).
-///
-/// The body is untrusted user content: never log the result.
+/// Whether `c` could reorder or disguise the text around it.
+/// The first line without control and bidirectional characters, at most
+/// [`PREVIEW_MAX_CHARS`] long. Untrusted user content: never log the result.
 pub(crate) fn preview_body(raw: &str) -> String {
     raw.lines()
         .next()
@@ -197,8 +169,8 @@ pub(crate) fn preview_body(raw: &str) -> String {
         .collect()
 }
 
-/// Picks the avatar of a room: its own, else (for a DM with exactly one hero)
-/// that hero's. Only valid MXC URIs are kept.
+/// The room's own avatar, else, for a DM with exactly one hero, that hero's.
+/// Only valid MXC URIs are kept.
 pub(crate) fn pick_avatar(
     room_avatar: Option<&str>,
     is_dm: bool,
@@ -218,23 +190,21 @@ pub(crate) fn pick_avatar(
     }
 }
 
-/// Room IDs already registered with the latest-events system.
+/// Rooms already registered with the latest-events system.
 #[derive(Default)]
 pub(crate) struct Registered(HashSet<RoomId>);
 
 impl Registered {
-    /// True the first time `id` is seen (the caller should register it).
+    /// True the first time `id` is seen: the caller should register it.
     pub(crate) fn first_sight(&mut self, id: &RoomId) -> bool {
         self.0.insert(id.clone())
     }
 
-    /// Forgets `id`, so that the next sighting registers it again.
     pub(crate) fn forget(&mut self, id: &RoomId) {
         self.0.remove(id);
     }
 }
 
-/// The event for a loading state, if it carries news: only `Loaded` does.
 pub(crate) fn loaded_event(state: &RoomListLoadingState) -> Option<CoreEvent> {
     match state {
         RoomListLoadingState::NotLoaded => None,
@@ -246,7 +216,6 @@ pub(crate) fn loaded_event(state: &RoomListLoadingState) -> Option<CoreEvent> {
     }
 }
 
-/// The items a diff carries, mutably.
 pub(crate) fn items_mut<T>(diff: &mut ListDiff<T>) -> &mut [T] {
     match diff {
         ListDiff::Append { values } | ListDiff::Reset { values } => values,
@@ -262,12 +231,9 @@ pub(crate) fn items_mut<T>(diff: &mut ListDiff<T>) -> &mut [T] {
     }
 }
 
-/// Folds the SDK's encryption state into the core's. Uses the SDK's own
-/// predicates so the feature-gated `StateEncrypted` counts as encrypted. Only
-/// the SDK's own `NotEncrypted` state gives `NotEncrypted`; anything else,
-/// including a variant added later, is `Unknown`, so the UI never claims a
-/// room is unencrypted without proof. Re-check this mapping on every SDK
-/// version bump.
+/// Only the SDK's own `NotEncrypted` state gives `NotEncrypted`; anything else,
+/// including a variant added later, is `Unknown`, so the UI never claims a room
+/// is unencrypted without proof. Re-check on every SDK version bump.
 fn encryption_of(state: &matrix_sdk::EncryptionState) -> RoomEncryption {
     if state.is_encrypted() {
         RoomEncryption::Encrypted
@@ -278,10 +244,8 @@ fn encryption_of(state: &matrix_sdk::EncryptionState) -> RoomEncryption {
     }
 }
 
-/// Builds the summary of a room, without the last-message preview (that needs
-/// an async lookup, see [`map_batch`]).
-///
-/// The name comes from the server and is untrusted display data.
+/// Leaves out the last-message preview, which needs an async lookup (see
+/// [`map_batch`]). The name is untrusted display data.
 pub(crate) fn summarize(item: &RoomListItem) -> RoomSummary {
     let id = RoomId::from(item.room_id().to_string());
     let name = name_or_id(item.cached_display_name().map(|n| n.to_string()), &id);
@@ -322,16 +286,13 @@ pub(crate) fn summarize(item: &RoomListItem) -> RoomSummary {
     }
 }
 
-/// The public form of a DM peer: the one other user the core watches the
-/// trust of (see `security::dm_peer_of`).
+/// The one other user of a DM, whose trust the core watches (see
+/// `security::dm_peer_of`).
 pub(crate) fn peer_field(peer: Option<matrix_sdk::ruma::OwnedUserId>) -> Option<UserId> {
     peer.map(|peer| UserId::from(peer.as_str()))
 }
 
-/// The preview of a room's latest message, if it is a message.
-///
-/// Invites and non-message content (state events, redactions, ...) give
-/// `None`.
+/// `None` for invites and non-message content (state events, redactions, ...).
 async fn last_message(room: &Room) -> Option<MessagePreview> {
     let (timestamp, sender, is_own, profile, content) = match RoomExt::latest_event(room).await {
         LatestEventValue::Remote {
@@ -364,12 +325,11 @@ async fn last_message(room: &Room) -> Option<MessagePreview> {
     })
 }
 
-/// Converts one batch of SDK diffs, registering each new room with the
-/// latest-events system and attaching last-message previews.
+/// Converts one batch of SDK diffs and attaches last-message previews.
 ///
 /// Latest events are lazy: nothing is computed for a room until it is
-/// registered, so a fresh room has no preview yet. Once computed, the
-/// room-info update reaches the list as a `Set` diff.
+/// registered, so a fresh room has no preview yet. Once computed, it reaches
+/// the list as a `Set` diff.
 pub(crate) async fn map_batch(
     diffs: Vec<VectorDiff<RoomListItem>>,
     registered: &mut Registered,
@@ -386,8 +346,8 @@ pub(crate) async fn map_batch(
             let id = room.room_id();
             if registered.first_sight(&RoomId::from(id.to_string())) {
                 let client = room.client();
-                // `None` when the client has no event cache: then there is no
-                // latest event to follow, and the room is not registered.
+                // `None` when the client has no event cache, so there is no
+                // latest event to follow.
                 let listened = match client.latest_events().await {
                     Some(latest) => latest.listen_to_room(id).await.is_ok(),
                     None => false,
@@ -406,7 +366,7 @@ pub(crate) async fn map_batch(
     out
 }
 
-/// Display name, or the room ID when the room has no cached name.
+/// Falls back to the room ID when the room has no cached name.
 pub(crate) fn name_or_id(name: Option<String>, id: &RoomId) -> String {
     name.unwrap_or_else(|| id.as_str().to_owned())
 }

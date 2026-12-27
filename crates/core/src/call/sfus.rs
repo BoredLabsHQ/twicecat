@@ -1,6 +1,5 @@
-//! Multi-SFU (Element Call's mode): one subscribe-only connection per
-//! other member's SFU (their own call service, e.g. another homeserver's),
-//! opened and closed as members come and go, retried with backoff.
+//! Multi-SFU (Element Call's mode): one subscribe-only connection per other
+//! member's SFU (their own call service, e.g. another homeserver's).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -14,16 +13,15 @@ use super::jwt;
 use super::media::{ConnectionShared, MediaNotice, SfuConnection};
 use crate::api::CoreError;
 
-/// Retry delays for another member's SFU: doubling from the first, capped.
+/// Doubling from the first, capped.
 const REMOTE_RETRY_FIRST: Duration = Duration::from_secs(2);
 const REMOTE_RETRY_MAX: Duration = Duration::from_secs(60);
 
-/// Call service URL → LiveKit identities expected on its SFU.
+/// Call service URL to the LiveKit identities expected on its SFU.
 pub(super) type Expected = BTreeMap<String, BTreeSet<String>>;
-/// Connected SFUs of other members, by call service URL.
+/// By call service URL.
 pub(super) type Remotes = Arc<StdMutex<HashMap<String, SfuConnection>>>;
 
-/// What the SFU manager needs.
 pub(super) struct SfuManager {
     pub(super) client: Client,
     pub(super) room_id: String,
@@ -32,11 +30,8 @@ pub(super) struct SfuManager {
     pub(super) remotes: Remotes,
 }
 
-/// One other member's SFU we want.
 struct Remote {
-    /// Who to play there.
     expected: watch::Sender<BTreeSet<String>>,
-    /// A connection attempt in flight.
     connecting: Option<AbortHandle>,
     /// After a failure: when to try again, and how many attempts failed.
     retry: Option<(Instant, u32)>,
@@ -48,10 +43,10 @@ fn retry_delay(failures: u32) -> Duration {
         .min(REMOTE_RETRY_MAX)
 }
 
-/// Keeps one subscribe-only connection per other member's SFU: opens them
-/// as members appear, retries failures with backoff, closes the ones nobody
-/// publishes to any more, and tells each connection who to play. Notices
-/// from our own SFU go to the engine; a lost remote SFU is reconnected.
+/// Opens the other members' SFUs as they appear, retries failures with backoff,
+/// closes the ones nobody publishes to any more, and tells each connection who
+/// to play. Notices from our own SFU go to the engine; a lost remote SFU is
+/// reconnected.
 pub(super) async fn manage_sfus(
     m: SfuManager,
     own_expected: watch::Sender<BTreeSet<String>>,
@@ -70,7 +65,6 @@ pub(super) async fn manage_sfus(
             *e = own;
             changed
         });
-        // SFUs nobody publishes to any more.
         let gone: Vec<String> = wanted
             .keys()
             .filter(|url| !now.contains_key(*url))

@@ -1,10 +1,9 @@
 //! MatrixRTC call memberships in Element Call's "compatibility" format
-//! (Element Call 0.26 default; matrix-js-sdk v43 `MembershipManager` for
-//! session events): one `org.matrix.msc3401.call.member` state event per
-//! device, with a delayed empty event as crash-safe leave.
+//! (matrix-js-sdk v43 session events): one `org.matrix.msc3401.call.member`
+//! state event per device, with a delayed empty event as crash-safe leave.
 //!
-//! Built and parsed as plain JSON because the content carries
-//! `membershipID`, which ruma's `SessionMembershipData` does not model.
+//! Plain JSON because the content carries `membershipID`, which ruma's
+//! `SessionMembershipData` does not model.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -13,22 +12,21 @@ use serde_json::{Value, json};
 
 use crate::api::CallIntent;
 
-/// The state event type (MSC3401, unstable prefix, as Element sends it).
+/// MSC3401, unstable prefix, as Element sends it.
 pub(crate) const CALL_MEMBER_EVENT: &str = "org.matrix.msc3401.call.member";
 
-/// Delay of the crash-safe leave event, and how often it is restarted
-/// (Element Call `delayed_leave` defaults).
+/// Delay of the crash-safe leave event, and how often it is restarted (Element
+/// Call `delayed_leave` defaults).
 pub(crate) const DELAYED_LEAVE: Duration = Duration::from_secs(18);
 pub(crate) const DELAYED_LEAVE_RESTART: Duration = Duration::from_secs(4);
 
-/// Validity of a membership, counted from when it was created
-/// (js-sdk `DEFAULT_EXPIRE_DURATION`, 4 h); refreshed before it runs out.
+/// Counted from when the membership was created (js-sdk
+/// `DEFAULT_EXPIRE_DURATION`); refreshed before it runs out.
 pub(crate) const MEMBERSHIP_EXPIRES: Duration = Duration::from_secs(4 * 3600);
 
-/// The state key of `user_id`'s membership on `device_id` for the room call:
 /// `_{user}_{device}_m.call`, without the leading `_` in room versions
-/// (MSC3757/MSC3779) that let state keys starting with a user ID be owned
-/// by that user.
+/// (MSC3757/MSC3779) that let state keys starting with a user ID be owned by
+/// that user.
 pub(crate) fn state_key(user_id: &str, device_id: &str, room_version: &str) -> String {
     let key = format!("{user_id}_{device_id}_m.call");
     if room_version.starts_with("org.matrix.msc3757")
@@ -40,14 +38,13 @@ pub(crate) fn state_key(user_id: &str, device_id: &str, room_version: &str) -> S
     }
 }
 
-/// The member ID (and, for this format, the LiveKit identity) of a device.
+/// The member ID, which for this format is also the LiveKit identity.
 pub(crate) fn member_id(user_id: &str, device_id: &str) -> String {
     format!("{user_id}:{device_id}")
 }
 
-/// Our join content. `created_ts` is copied from the first join when the
-/// membership is refreshed; `expires_ms` grows with each refresh. `intent`
-/// is what rings and call lists show (a voice or a video call).
+/// `created_ts` is copied from the first join when the membership is refreshed;
+/// `expires` is counted from it, so it grows with each refresh.
 pub(crate) fn join_content(
     user_id: &str,
     device_id: &str,
@@ -81,44 +78,41 @@ pub(crate) fn join_content(
 /// How a member picks its SFU (`focus_active.focus_selection`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FocusSelection {
-    /// Its own `foci_preferred[0]` (Element Call's default).
+    /// Its own `foci_preferred[0]`.
     MultiSfu,
     /// The oldest membership's SFU (older Element Call versions).
     OldestMembership,
 }
 
-/// One device's membership, as read from the room state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Membership {
     pub user_id: String,
     pub device_id: String,
     /// `membershipID`, or `user:device` when absent.
     pub member_id: String,
-    /// The LiveKit identity of this device: `sender:device_id`, as
-    /// matrix-js-sdk's `CallMembership.rtcBackendIdentity` for these
-    /// (session) memberships, whatever `membershipID` says.
+    /// The LiveKit identity: `sender:device_id` whatever `membershipID` says,
+    /// as matrix-js-sdk's `CallMembership.rtcBackendIdentity`.
     pub backend_identity: String,
     /// `foci_preferred[0]` when it is a LiveKit focus.
     pub livekit_service_url: Option<String>,
-    /// `None` when `focus_active` is missing or not understood: such a
-    /// member has no SFU we can find (as in Element Call).
+    /// `None` when `focus_active` is missing or not understood: such a member
+    /// has no SFU we can find (as in Element Call).
     pub focus: Option<FocusSelection>,
-    /// When the membership started, ms since the epoch.
+    /// Since the epoch.
     pub joined_ms: u64,
-    /// Validity from `joined_ms`.
+    /// Counted from `joined_ms`.
     pub expires_ms: u64,
 }
 
 impl Membership {
-    /// Still valid at `now_ms`.
     pub(crate) fn is_active(&self, now_ms: u64) -> bool {
         self.joined_ms.saturating_add(self.expires_ms) > now_ms
     }
 }
 
-/// Parses one state event's fields. `None` for left (empty) memberships,
-/// other applications or calls, malformed content, and state keys not owned
-/// by `sender` (another user cannot announce a membership for someone else).
+/// `None` for left (empty) memberships, other applications or calls, malformed
+/// content, and state keys not owned by `sender` (another user cannot announce
+/// a membership for someone else).
 pub(crate) fn parse(
     sender: &str,
     state_key: &str,
@@ -179,9 +173,8 @@ pub(crate) fn parse(
 }
 
 /// The SFU (call service URL) `member` publishes to, as matrix-js-sdk's
-/// `CallMembership.getTransport`: its own `foci_preferred[0]` in multi-SFU
-/// mode, the oldest membership's in `oldest_membership` mode. `oldest` is
-/// the active membership that joined first.
+/// `CallMembership.getTransport`. `oldest` is the active membership that joined
+/// first.
 pub(crate) fn transport_of<'a>(member: &'a Membership, oldest: &'a Membership) -> Option<&'a str> {
     match member.focus? {
         FocusSelection::MultiSfu => member.livekit_service_url.as_deref(),
@@ -193,8 +186,8 @@ pub(crate) fn transport_of<'a>(member: &'a Membership, oldest: &'a Membership) -
 }
 
 /// For each SFU, the LiveKit identities of the members publishing there,
-/// for every active member but `own_identity` (`active` oldest first). Our
-/// own service is always present, maybe empty: we publish there.
+/// without our own (`active` oldest first). Our own service is always present,
+/// maybe empty.
 pub(crate) fn expected_by_sfu(
     active: &[Membership],
     own_identity: &str,

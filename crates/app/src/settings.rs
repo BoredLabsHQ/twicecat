@@ -1,13 +1,6 @@
-//! The Settings screen's state and handlers (plan Q17, Task 15): the profile,
-//! the notification defaults and keywords, the three local toggles, the
-//! theme and the shortcut list.
-//!
-//! Account settings go to the core as commands. The local settings
-//! ([`UiSettings`]) live in this device's `settings.json`: every change is
-//! applied at once (notifications, previews, the tray badge and the theme read
-//! them live) and written by a task through a [`SettingsStore`], so `update`
-//! never touches the disk. Display names and keywords are user content: they
-//! are kept as [`MessageText`] and never reach `Debug` or a log.
+//! Account settings go to the core as commands; the local ones ([`UiSettings`]) live in this
+//! device's `settings.json`, apply at once and are written off the UI thread. Display names and
+//! keywords are user content and never reach `Debug` or a log.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -21,36 +14,24 @@ use twicecat_core::paths::DataPaths;
 
 use crate::blocking;
 use crate::media::SavePath;
-use crate::rooms::{AvatarRefusal, AvatarUpload, has_unsafe_char, read_avatar_file};
+use crate::rooms::{AvatarRefusal, AvatarUpload, read_avatar_file};
 use crate::sessions::SessionsMessage;
 use crate::state::{App, Message, Screen};
 use crate::text_safety::one_line_capped;
 use crate::themes::{self, Loaded};
+use twicecat_core::api::input::{MAX_KEYWORD_CHARS, MAX_KEYWORDS, MAX_NAME_CHARS, has_unsafe_char};
 
-/// Widget ID of the display name field.
 pub const NAME_INPUT_ID: &str = "settings-name-input";
-/// Widget ID of the keyword field.
 pub const KEYWORD_INPUT_ID: &str = "settings-keyword-input";
 
-/// Longest display name, in characters (the core's limit too).
-pub const MAX_NAME_CHARS: usize = 255;
-/// Longest keyword, in characters (the core's limit too).
-pub const KEYWORD_MAX_CHARS: usize = 64;
-/// Most keywords an account may have (the core's limit too).
-pub const MAX_KEYWORDS: usize = 50;
-/// How many events that disagree with a mode the user just picked are taken
-/// for late echoes of an earlier setting before the UI believes them.
+/// How many events that disagree with a mode the user just picked are taken for late echoes.
 pub const MAX_STALE_EVENTS: u8 = 3;
 
-/// The line on the Sessions page of Settings.
 pub const SESSIONS_LINE: &str = "See where you are signed in, which sessions are verified, and sign out of the ones you do not use.";
-/// The typeface line on the About page (SIL OFL 1.1 asks for the notice).
+/// SIL OFL 1.1 asks for the notice.
 pub const INTER_ATTRIBUTION: &str =
     "Inter typeface \u{a9} 2016 The Inter Project Authors, SIL Open Font License 1.1.";
-/// Where the typeface's licence is, shown under [`INTER_ATTRIBUTION`].
 pub const INTER_NOTICES: &str = "The licence text is in OFL.txt in the source (crates/app/assets/fonts/inter) and in THIRD-PARTY-NOTICES.md; see also https://openfontlicense.org";
-/// The note about dropping files, on the About page, with the keys that
-/// fire Attach now ("Use Attach (Ctrl+U) or paste instead.").
 pub fn drag_and_drop_note(keymap: &crate::keymap::Keymap) -> String {
     format!(
         "Dragging files into the window does not work on a native Wayland window (an upstream limit). Use {} or paste instead.",
@@ -58,38 +39,24 @@ pub fn drag_and_drop_note(keymap: &crate::keymap::Keymap) -> String {
     )
 }
 
-/// Why a field is not sent, or a change did not happen. The words are fixed;
-/// they never repeat the input.
+/// The words are fixed; they never repeat the input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsError {
-    /// The display name is empty.
     NameEmpty,
-    /// The display name is over 255 characters.
     NameTooLong,
-    /// The display name has control or direction characters.
     NameUnsafe,
-    /// The keyword is over 64 characters.
     KeywordTooLong,
-    /// The keyword has control or direction characters.
     KeywordUnsafe,
-    /// The account has 50 keywords already.
     TooManyKeywords,
-    /// The picture was refused.
     Picture(AvatarRefusal),
-    /// The core could not change the profile.
     ProfileFailed,
-    /// The core could not change a notification setting.
     NotificationFailed,
-    /// The settings file could not be written.
     SaveFailed,
-    /// The themes folder could not be created or opened.
     ThemesFolderFailed,
-    /// The saved sidebar layout could not be removed from this device.
     SidebarResetFailed,
 }
 
 impl SettingsError {
-    /// The line under the control.
     pub fn text(self) -> &'static str {
         match self {
             Self::NameEmpty => "Enter a display name.",
@@ -110,8 +77,6 @@ impl SettingsError {
     }
 }
 
-/// A display name: trimmed, 1 to 255 characters, no control or direction
-/// characters.
 pub fn check_display_name(raw: &str) -> Result<String, SettingsError> {
     let name = raw.trim();
     let count = name.chars().count();
@@ -127,10 +92,8 @@ pub fn check_display_name(raw: &str) -> Result<String, SettingsError> {
     Ok(name.to_owned())
 }
 
-/// A keyword typed in the field. `Ok(None)` for a blank field (nothing to do),
-/// `Ok(Some(keyword))` for one to send. `existing` is how many keywords the
-/// account has and `already_there` whether this one is among them (adding it
-/// again changes nothing, so it is allowed at the limit).
+/// `Ok(None)` for a blank field. `already_there`: adding a keyword again changes nothing, so it
+/// is allowed at the limit.
 pub fn check_keyword(
     raw: &str,
     existing: usize,
@@ -140,7 +103,7 @@ pub fn check_keyword(
     if keyword.is_empty() {
         return Ok(None);
     }
-    if keyword.chars().count() > KEYWORD_MAX_CHARS {
+    if keyword.chars().count() > MAX_KEYWORD_CHARS {
         return Err(SettingsError::KeywordTooLong);
     }
     if has_unsafe_char(keyword, false) {
@@ -152,22 +115,16 @@ pub fn check_keyword(
     Ok(Some(keyword.to_owned()))
 }
 
-/// A choice in a default-mode menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DefaultChoice {
-    /// Every message notifies.
     AllMessages,
-    /// Only mentions and keywords notify.
     MentionsAndKeywords,
-    /// Nothing notifies.
     Mute,
 }
 
 impl DefaultChoice {
-    /// The choices, in menu order.
     pub const ALL: [Self; 3] = [Self::AllMessages, Self::MentionsAndKeywords, Self::Mute];
 
-    /// The choice for a mode.
     pub fn from_mode(mode: RoomNotificationModeView) -> Self {
         match mode {
             RoomNotificationModeView::AllMessages => Self::AllMessages,
@@ -176,7 +133,6 @@ impl DefaultChoice {
         }
     }
 
-    /// The mode the choice stands for.
     pub fn mode(self) -> RoomNotificationModeView {
         match self {
             Self::AllMessages => RoomNotificationModeView::AllMessages,
@@ -196,18 +152,15 @@ impl fmt::Display for DefaultChoice {
     }
 }
 
-/// A default mode the user picked that the core's events have not confirmed.
+/// A default mode the user picked that the core has not confirmed.
 ///
-/// The SDK replaces its whole push-rule cache on every push-rules echo from
-/// sync, so a late echo of an earlier setting can follow the event of the
-/// latest one. The first event after a change is therefore not final: the
-/// picked mode is shown until an event agrees with it, and a disagreeing
-/// event counts as a late echo for up to [`MAX_STALE_EVENTS`] events.
+/// The SDK replaces its whole push-rule cache on every echo from sync, so a late echo of an
+/// earlier setting can follow the event of the latest one. The pick is shown until an event
+/// agrees with it or [`MAX_STALE_EVENTS`] disagree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PendingMode {
-    /// What the user picked.
     pub mode: RoomNotificationModeView,
-    /// Events seen that carried another mode.
+    /// How many events carried another mode.
     pub stale: u8,
 }
 
@@ -216,7 +169,7 @@ impl PendingMode {
         Self { mode, stale: 0 }
     }
 
-    /// Takes one event's mode into account; `None` once the pick is settled.
+    /// `None` once the pick is settled.
     fn observe(self, reported: RoomNotificationModeView) -> Option<Self> {
         if reported == self.mode {
             return None;
@@ -226,16 +179,13 @@ impl PendingMode {
     }
 }
 
-/// What the app keeps of the user's own profile.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProfileSummary {
-    /// The display name, when set.
     pub display_name: Option<String>,
-    /// Whether a picture is set.
     pub has_avatar: bool,
 }
 
-// Manual impl: the display name is user content.
+// The display name is user content.
 impl fmt::Debug for ProfileSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProfileSummary")
@@ -244,31 +194,19 @@ impl fmt::Debug for ProfileSummary {
     }
 }
 
-/// The Settings screen's state.
 pub struct SettingsModel {
-    /// The screen is open.
     pub open: bool,
-    /// The page shown.
     pub page: SettingsPage,
-    /// The display name field.
     pub name: MessageText,
-    /// The field was edited since the profile last filled it.
     pub name_edited: bool,
-    /// The profile the core last reported.
     pub profile: Option<ProfileSummary>,
     /// The picture is being chosen or read.
     pub avatar_busy: bool,
-    /// A profile command was sent and not answered yet.
     pub profile_pending: bool,
-    /// The keyword field.
     pub keyword_input: MessageText,
-    /// The default mode of group rooms the user just picked.
     pub pending_group: Option<PendingMode>,
-    /// The default mode of direct messages the user just picked.
     pub pending_dm: Option<PendingMode>,
-    /// The line shown under the sections.
     pub error: Option<SettingsError>,
-    /// **Reset sidebar layout...** was pressed and its question is showing.
     pub reset_sidebar_ask: bool,
 }
 
@@ -291,7 +229,7 @@ impl Default for SettingsModel {
     }
 }
 
-// Manual impl: the name and keyword fields stay out of `Debug`.
+// The name and keyword fields stay out of `Debug`.
 impl fmt::Debug for SettingsModel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SettingsModel")
@@ -308,8 +246,7 @@ impl fmt::Debug for SettingsModel {
 }
 
 impl SettingsModel {
-    /// Takes a profile report: it fills the name field unless the user is
-    /// editing it, and ends the wait for an answer.
+    /// Fills the name field unless the user is editing it.
     pub fn set_profile(&mut self, view: &OwnProfileView) {
         self.profile_pending = false;
         if !self.name_edited {
@@ -321,7 +258,6 @@ impl SettingsModel {
         });
     }
 
-    /// Takes the notification settings the core reported into account.
     pub fn observe(&mut self, settings: &NotificationSettingsView) {
         self.pending_group = self
             .pending_group
@@ -329,8 +265,7 @@ impl SettingsModel {
         self.pending_dm = self.pending_dm.and_then(|p| p.observe(settings.dm_default));
     }
 
-    /// The default mode to show: the user's pick until the core confirms it,
-    /// else what the core reported.
+    /// The user's pick until the core confirms it, else what the core reported.
     pub fn shown_default(
         &self,
         settings: Option<&NotificationSettingsView>,
@@ -345,15 +280,12 @@ impl SettingsModel {
     }
 }
 
-/// Where the local settings are written. The real store writes
-/// `settings.json`; tests use a fake.
 pub trait SettingsStore: Send {
-    /// Writes `settings`. The task yields whether it worked.
+    /// Yields whether it worked.
     fn save(&self, settings: UiSettings) -> Task<bool>;
 }
 
-/// A store that writes nothing; `App::new` installs it so tests never touch
-/// the disk.
+/// The default, so tests never touch the disk.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoSettingsStore;
 
@@ -363,11 +295,8 @@ impl SettingsStore for NoSettingsStore {
     }
 }
 
-/// The settings file in the data root.
-///
-/// Saves run on [`blocking`] threads, which can overtake one another: each
-/// job writes the newest settings handed to the store, under one lock, so the
-/// file always ends up with the last change.
+/// Saves run on [`blocking`] threads, which can overtake one another: each job writes the newest
+/// settings, under one lock, so the file always ends up with the last change.
 #[derive(Debug, Clone)]
 pub struct DiskSettings {
     paths: DataPaths,
@@ -376,7 +305,6 @@ pub struct DiskSettings {
 }
 
 impl DiskSettings {
-    /// A store for the settings file under `paths`.
     pub fn new(paths: DataPaths) -> Self {
         Self {
             paths,
@@ -410,28 +338,17 @@ impl SettingsStore for DiskSettings {
     }
 }
 
-/// Least text scale, in percent.
-pub const MIN_TEXT_SCALE: u16 = 80;
-/// Largest text scale, in percent.
-pub const MAX_TEXT_SCALE: u16 = 200;
-/// The step of the zoom buttons and keys, in percent.
-pub const TEXT_SCALE_STEP: u16 = 10;
-/// The text scale of a fresh install, in percent.
+pub use twicecat_core::api::input::{MAX_TEXT_SCALE, MIN_TEXT_SCALE, TEXT_SCALE_STEP};
 pub const DEFAULT_TEXT_SCALE: u16 = 100;
 
-/// A change of the text scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Zoom {
-    /// One step larger (Ctrl+=).
     In,
-    /// One step smaller (Ctrl+-).
     Out,
-    /// Back to 100 % (Ctrl+0).
     Reset,
 }
 
 impl Zoom {
-    /// The scale after this change, kept within the limits.
     pub fn apply(self, percent: u16) -> u16 {
         match self {
             Self::In => (percent + TEXT_SCALE_STEP).min(MAX_TEXT_SCALE),
@@ -441,12 +358,10 @@ impl Zoom {
     }
 }
 
-/// A density as a pick-list entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DensityOption(pub DensityChoice);
 
 impl DensityOption {
-    /// Both densities, in menu order.
     pub const ALL: [Self; 2] = [
         Self(DensityChoice::Comfortable),
         Self(DensityChoice::Compact),
@@ -462,7 +377,7 @@ impl fmt::Display for DensityOption {
     }
 }
 
-/// A theme as a pick-list entry: `None` is the built-in Twicecat.
+/// `None` is the built-in Twicecat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemeOption(pub Option<ThemeName>);
 
@@ -475,12 +390,10 @@ impl fmt::Display for ThemeOption {
     }
 }
 
-/// A room list layout as a pick-list entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoomListOption(pub RoomListChoice);
 
 impl RoomListOption {
-    /// Both layouts, in menu order.
     pub const ALL: [Self; 2] = [Self(RoomListChoice::Expanded), Self(RoomListChoice::Rail)];
 }
 
@@ -493,39 +406,23 @@ impl fmt::Display for RoomListOption {
     }
 }
 
-/// A page of the Settings card. Each section of the old single column is
-/// one page; nothing else about the settings changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SettingsPage {
-    /// Display name and picture. Settings opens here (Ctrl+, too).
     #[default]
     Profile,
-    /// Theme, colours, density, room list and text size.
     Appearance,
-    /// Default modes, keywords and the three local toggles.
     Notifications,
-    /// The microphone, the speakers, how to talk and noise reduction. With
-    /// the advanced switch on, the nine audio pages are listed under it (see
-    /// [`Self::AudioDetail`]).
+    /// The basics; the advanced switch lists the audio pages under it.
     VoiceAudio,
-    /// One of the audio pages (Devices, Talking, ...) that the advanced
-    /// switch lists under Voice & audio: the page is `App::audio_ui.page`.
-    /// It is never in [`Self::ALL`]: the list at the left of the card builds
-    /// the audio entries from `AudioPage::ALL`.
+    /// One of the audio pages; which one is `App::audio_ui.page`. Not in [`Self::ALL`].
     AudioDetail,
-    /// The camera and the picture quality; with the advanced switch on, every
-    /// option for the camera and for screen sharing.
     Video,
-    /// The shortcut list.
     Keyboard,
-    /// A button that opens the Sessions screen.
     Sessions,
-    /// The version, the drag-and-drop note and the font attribution.
     About,
 }
 
 impl SettingsPage {
-    /// Every page, in the order of the list at the left of the card.
     pub const ALL: [Self; 8] = [
         Self::Profile,
         Self::Appearance,
@@ -537,7 +434,6 @@ impl SettingsPage {
         Self::About,
     ];
 
-    /// The name in the list, and the page's title.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Profile => "Profile",
@@ -551,8 +447,7 @@ impl SettingsPage {
         }
     }
 
-    /// Where the page is in [`Self::ALL`]; an audio page counts as Voice &
-    /// audio.
+    /// The place in [`Self::ALL`]; an audio page counts as Voice & audio.
     pub fn index(self) -> usize {
         let top = if self == Self::AudioDetail {
             Self::VoiceAudio
@@ -565,13 +460,11 @@ impl SettingsPage {
             .expect("every page is in ALL")
     }
 
-    /// Whether the page is Voice & audio or one of its audio pages: the
-    /// audio controls are live there.
     pub const fn is_audio(self) -> bool {
         matches!(self, Self::VoiceAudio | Self::AudioDetail)
     }
 
-    /// The messages the page's controls send (by [`SettingsMessage::name`]).
+    /// The messages the page's controls send, by [`SettingsMessage::name`]; a test checks them.
     pub const fn sends(self) -> &'static [&'static str] {
         match self {
             Self::Profile => &["NameInput", "SaveName", "ChooseAvatar", "RemoveAvatar"],
@@ -596,8 +489,7 @@ impl SettingsPage {
                 "ShowMessageContent",
                 "TrayBadge",
             ],
-            // The controls of these pages send `Message::Audio` and
-            // `Message::VideoSettings`.
+            // These pages send `Message::Audio` and `Message::VideoSettings`.
             Self::VoiceAudio | Self::AudioDetail | Self::Video | Self::Keyboard | Self::About => {
                 &[]
             }
@@ -606,84 +498,53 @@ impl SettingsPage {
     }
 }
 
-/// A message of the Settings screen.
 #[derive(Debug, Clone)]
 pub enum SettingsMessage {
-    /// The account area's **Settings** button, or Ctrl+,.
     Open,
-    /// **Close**, Esc.
     Close,
-    /// A page of the list at the left of the card.
     Page(SettingsPage),
-    /// **Manage sessions**.
     OpenSessions,
-    /// The **Show advanced settings** switch.
     Advanced(bool),
-    /// The display name field changed.
     NameInput(MessageText),
-    /// **Save** next to the display name.
     SaveName,
-    /// **Change picture**.
     ChooseAvatar,
-    /// The picture dialog answered; `None` when cancelled.
+    /// `None` when cancelled.
     AvatarPicked(Option<SavePath>),
-    /// The picture was read and scaled off the UI thread.
     AvatarReady(Result<Box<AvatarUpload>, AvatarRefusal>),
-    /// **Remove picture**.
     RemoveAvatar,
-    /// A default mode menu changed.
     DefaultMode {
-        /// Direct messages (true) or group rooms (false).
         one_to_one: bool,
-        /// The mode picked.
         mode: RoomNotificationModeView,
     },
-    /// The keyword field changed.
     KeywordInput(MessageText),
-    /// **Add** next to the keyword field, or Enter in it.
     AddKeyword,
-    /// **Remove** on a keyword.
     RemoveKeyword(MessageText),
-    /// The desktop notifications toggle.
     DesktopNotifications(bool),
-    /// The show message content toggle.
     ShowMessageContent(bool),
-    /// The tray badge toggle.
     TrayBadge(bool),
-    /// A theme picked in the menu; `None` is the built-in Twicecat.
+    /// `None` is the built-in Twicecat.
     ThemePicked(Option<ThemeName>),
-    /// **Reload themes**.
     ReloadThemes,
-    /// The themes folder was read (`None` when the reading thread failed).
+    /// `None` when the reading thread failed.
     ThemesLoaded(Option<Loaded>),
-    /// **Open themes folder**.
     OpenThemesFolder,
-    /// The file manager was asked for the themes folder; whether it worked.
     ThemesFolderOpened(bool),
-    /// A choice of light or dark look, for a theme that has both.
+    /// For a theme that has both looks.
     Theme(ThemeChoice),
-    /// A density choice.
     Density(DensityChoice),
-    /// A room list layout choice.
     RoomList(RoomListChoice),
-    /// A change of the text scale (buttons and Ctrl+=, Ctrl+-, Ctrl+0).
     Zoom(Zoom),
-    /// The settings file was written (`true`) or not.
     Saved(bool),
-    /// **Reset sidebar layout...** on the Appearance page: shows the question.
     ResetSidebarAsk,
-    /// **Cancel** in the question.
     ResetSidebarCancel,
-    /// **Reset** in the question.
     ResetSidebarConfirm,
-    /// What the reset did to the account's sidebar file (an answer for
-    /// another account is ignored).
+    /// An answer for another account is ignored.
     SidebarReset(crate::sidebar_store::ResetAnswer),
 }
 
 impl SettingsMessage {
-    /// The variant's name. The match is exhaustive on purpose: a new message
-    /// cannot be added without a name, and a test then asks for its page.
+    /// The match is exhaustive on purpose: a new message cannot be added without a name, and a
+    /// test then asks for its page.
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Open => "Open",
@@ -721,8 +582,7 @@ impl SettingsMessage {
         }
     }
 
-    /// The names of every message (kept by hand beside [`Self::name`]; a test
-    /// checks that each belongs to a page, the card or [`Self::NOT_FROM_A_CONTROL`]).
+    /// Kept by hand beside [`Self::name`].
     pub const ALL_NAMES: [&'static str; 32] = [
         "Open",
         "Close",
@@ -758,12 +618,9 @@ impl SettingsMessage {
         "SidebarReset",
     ];
 
-    /// The messages of the card itself, on every page: its Close button, its
-    /// list of pages and the advanced switch.
+    /// The messages of the card itself, on every page.
     pub const CARD_WIDE: [&'static str; 3] = ["Close", "Page", "Advanced"];
 
-    /// Messages that no control of a page sends: the account area and
-    /// Ctrl+, open the card, a dialog and a task answer, a write ends.
     pub const NOT_FROM_A_CONTROL: [&'static str; 7] = [
         "Open",
         "AvatarPicked",
@@ -776,12 +633,10 @@ impl SettingsMessage {
 }
 
 impl App {
-    /// Whether the audio sub-pages are listed: the one switch is on.
     pub(crate) fn audio_pages_listed(&self) -> bool {
         self.ui_settings.advanced_settings
     }
 
-    /// Whether another modal screen or dialog is open, so Settings stays shut.
     fn other_modal_open(&self) -> bool {
         self.sessions.open
             || self.verification.is_some()
@@ -792,9 +647,7 @@ impl App {
             || self.security.visible() != crate::security::Visible::Nothing
     }
 
-    /// Whether the sidebar layout can be reset now: it is loaded. A file made
-    /// by a newer Twicecat or for another account is never touched, so its
-    /// Reset is off.
+    /// The layout is loaded; a newer or foreign file is never touched.
     pub fn sidebar_reset_allowed(&self) -> bool {
         matches!(
             self.sidebar.state(),
@@ -802,17 +655,14 @@ impl App {
         )
     }
 
-    /// Whether the Settings screen covers the window.
     pub fn settings_open(&self) -> bool {
         self.settings_ui.open
     }
 
-    /// Takes the core's report of the user's own profile.
     pub(crate) fn on_own_profile(&mut self, view: &OwnProfileView) {
         self.settings_ui.set_profile(view);
     }
 
-    /// The core could not change the profile.
     pub(crate) fn on_profile_failed(&mut self) {
         let ui = &mut self.settings_ui;
         ui.profile_pending = false;
@@ -820,8 +670,6 @@ impl App {
         ui.error = Some(SettingsError::ProfileFailed);
     }
 
-    /// The core could not change an account-wide notification setting: show
-    /// what it reports again.
     pub(crate) fn on_account_notification_failed(&mut self) {
         let ui = &mut self.settings_ui;
         ui.pending_group = None;
@@ -829,7 +677,6 @@ impl App {
         ui.error = Some(SettingsError::NotificationFailed);
     }
 
-    /// The core's notification settings changed.
     pub(crate) fn on_notification_settings(&mut self, settings: NotificationSettingsView) {
         self.settings_ui.observe(&settings);
         self.notification_settings = Some(settings);
@@ -846,10 +693,8 @@ impl App {
             }
             M::Page(page) => {
                 if self.settings_ui.open {
-                    // A key pressed on another page would become the
-                    // binding unseen.
+                    // A key pressed on another page would become the binding unseen.
                     self.stop_capture();
-                    // The audio pages are chosen with `AudioMessage::Page`.
                     self.settings_ui.page = match page {
                         SettingsPage::AudioDetail if !self.ui_settings.advanced_settings => {
                             SettingsPage::VoiceAudio
@@ -860,8 +705,6 @@ impl App {
                 self.after_settings_page()
             }
             M::Advanced(on) => {
-                // The audio pages are listed by the switch: with it off the
-                // page on show falls back to the basics.
                 if !on && self.settings_ui.page == SettingsPage::AudioDetail {
                     self.stop_capture();
                     self.settings_ui.page = SettingsPage::VoiceAudio;
@@ -922,8 +765,6 @@ impl App {
             M::ShowMessageContent(on) => self.change_local(|s| &mut s.show_message_content, on),
             M::TrayBadge(on) => {
                 let task = self.change_local(|s| &mut s.tray_badge, on);
-                // The icon follows the toggle now, not at the next unread
-                // count.
                 self.tray.refresh(self.ui_settings.tray_badge);
                 task
             }
@@ -948,9 +789,7 @@ impl App {
             M::ResetSidebarConfirm => self.reset_sidebar(),
             M::SidebarReset(answer) => {
                 use crate::sidebar_store::ResetOutcome;
-                // A late answer of a session that is over says nothing about
-                // this one. An overtaken reset failed at nothing: the file
-                // correctly holds the newer layout.
+                // An overtaken reset is no failure: the file correctly holds the newer layout.
                 if self.user_id.as_ref() == Some(&answer.account)
                     && answer.outcome == ResetOutcome::Failed
                 {
@@ -961,8 +800,7 @@ impl App {
             M::ReloadThemes => self.reload_themes(),
             M::ThemesLoaded(loaded) => {
                 self.themes_loading = false;
-                // A load that failed keeps the list; before any list there is
-                // an empty one, so that the page can say what it has.
+                // A failed load keeps the list, or leaves an empty one if there was none.
                 match loaded {
                     Some(loaded) => self.themes = Some(loaded),
                     None => {
@@ -992,8 +830,7 @@ impl App {
                 let before = self.room_row_height();
                 self.ui_settings.density = choice;
                 let rows = self.keep_list_place(before);
-                // Rows change height: the measured ones are stale. The place
-                // in the timeline (the offset from the bottom) stays.
+                // The measured rows are stale; the place, an offset from the bottom, stays.
                 let density = self.density();
                 self.timeline.set_density(density);
                 if let Some(panel) = self.threads.panel.as_mut() {
@@ -1035,12 +872,11 @@ impl App {
         ui.open = true;
         ui.page = SettingsPage::Profile;
         ui.error = None;
-        // Keyboard focus moves off the composer, under the screen.
+        // Focus moves off the composer, under the screen.
         iced::widget::operation::focus(NAME_INPUT_ID)
     }
 
-    /// Settings on `page`, opened if need be (a button of the call dock that
-    /// that the dock's audio buttons ask for).
+    /// Opens Settings if need be.
     pub(crate) fn show_settings_page(&mut self, page: SettingsPage) -> Task<Message> {
         if self.screen != Screen::Main {
             return Task::none();
@@ -1056,10 +892,8 @@ impl App {
         self.after_settings_page()
     }
 
-    /// The page on screen changed (or Settings closed): the pages that hold
-    /// live controls start or stop being live.
+    /// The pages that hold live controls start or stop being live.
     pub(crate) fn after_settings_page(&mut self) -> Task<Message> {
-        // A question left on a page is gone with the page.
         self.settings_ui.reset_sidebar_ask = false;
         let ui = &self.settings_ui;
         let (open, page) = (ui.open, ui.page);
@@ -1073,10 +907,8 @@ impl App {
         ])
     }
 
-    /// **Reset** in the question: the logged-in account's layout goes back to
-    /// the default and its file is removed. Only the question can confirm,
-    /// and nothing happens for a layout that is not loaded or a protected
-    /// file. The rail and the sections redraw from the default layout.
+    /// Only the question can confirm. Nothing happens for a layout that is not loaded or for a
+    /// protected file.
     fn reset_sidebar(&mut self) -> Task<Message> {
         if !std::mem::take(&mut self.settings_ui.reset_sidebar_ask) {
             return Task::none();
@@ -1085,8 +917,7 @@ impl App {
             Ok(done) => {
                 self.settings_ui.error = None;
                 let account = self.user_id.clone();
-                // Folders and sections are gone: forget what was worked out
-                // from them (hover, drags, a card about one of them).
+                // Forget what was worked out from the folders and sections that are gone.
                 self.sidebar_menu = None;
                 self.clear_stale_rail_keys();
                 match account {
@@ -1140,7 +971,6 @@ impl App {
             .map(|path| Message::Settings(SettingsMessage::AvatarPicked(path.map(SavePath::from))))
     }
 
-    /// The dialog answered: read and scale the picture off the UI thread.
     fn own_avatar_picked(&mut self, path: Option<SavePath>) -> Task<Message> {
         let ui = &mut self.settings_ui;
         if !ui.avatar_busy {
@@ -1236,7 +1066,7 @@ impl App {
         }
     }
 
-    /// Sets one local flag; nothing is written when it already has the value.
+    /// Nothing is written when the flag already has the value.
     fn change_local(
         &mut self,
         field: impl FnOnce(&mut UiSettings) -> &mut bool,
@@ -1250,10 +1080,8 @@ impl App {
         self.save_local()
     }
 
-    /// After the room list's row height changed from `before`: keeps the
-    /// first visible room at the top by scaling the offset, moves the
-    /// scrollable there (it only clamps its own offset), and asks for what
-    /// the new window needs (avatars, paging).
+    /// Keeps the first visible room at the top after the row height changed from `before`, and asks
+    /// for what the new window needs. The scrollable itself only clamps its offset.
     pub(crate) fn keep_list_place(&mut self, before: f32) -> Task<Message> {
         let after = self.room_row_height();
         self.shown_row_height = after;
@@ -1273,14 +1101,11 @@ impl App {
         ])
     }
 
-    /// The factor the whole window is scaled by (the text scale).
     pub fn scale_factor(&self) -> f32 {
         f32::from(self.ui_settings.text_scale_percent) / 100.0
     }
 
-    /// Writes the local settings through the store, in a task.
-    /// The entries of the theme menu: the built-in theme first, then the
-    /// custom themes by name, each once (a light and dark pair is one).
+    /// The built-in theme first, then the custom ones by name; a light and dark pair is one entry.
     pub fn theme_options(&self) -> Vec<ThemeOption> {
         let mut names: Vec<ThemeName> = self
             .themes
@@ -1295,9 +1120,7 @@ impl App {
             .collect()
     }
 
-    /// The menu entry to show as chosen: the stored theme when it loaded
-    /// (spelled as the file has it), else the built-in one, which is what the
-    /// window shows then.
+    /// The stored theme when it loaded (spelled as the file has it), else the built-in one.
     pub fn selected_theme_option(&self) -> ThemeOption {
         let loaded = self.themes.as_ref().and_then(|loaded| {
             let stored = self.ui_settings.theme_name?;
@@ -1310,8 +1133,6 @@ impl App {
         ThemeOption(loaded)
     }
 
-    /// Reads the themes folder on a thread of its own, unless a read is
-    /// running.
     pub(crate) fn reload_themes(&mut self) -> Task<Message> {
         if self.themes_loading {
             return Task::none();
@@ -1323,8 +1144,6 @@ impl App {
         })
     }
 
-    /// Creates the themes folder (private) and shows it in the file manager.
-    /// Both happen in a task, never in `update`.
     fn open_themes_folder(&mut self) -> Task<Message> {
         let paths = self.data_paths.clone();
         Task::perform(
@@ -1341,8 +1160,6 @@ impl App {
         )
     }
 
-    /// Makes `keymap` the keyboard shortcuts and saves its changed rows with
-    /// the other local settings.
     pub fn set_keymap(&mut self, keymap: crate::keymap::Keymap) -> Task<Message> {
         self.ui_settings.shortcuts = keymap.saved();
         self.keymap = keymap;
@@ -1356,9 +1173,6 @@ impl App {
             .map(|ok| Message::Settings(SettingsMessage::Saved(ok)))
     }
 
-    /// Flips the saved choice of the wide or the narrow spaces rail and saves
-    /// it, as the room list's choice is (a failed save shows the usual save
-    /// error). Nothing else changes, and the core is not asked.
     pub(crate) fn toggle_spaces_rail(&mut self) -> Task<Message> {
         self.ui_settings.spaces_rail = match self.ui_settings.spaces_rail {
             SpacesRailChoice::Expanded => SpacesRailChoice::Collapsed,
@@ -1367,8 +1181,7 @@ impl App {
         self.save_local()
     }
 
-    /// The keywords to draw: the account's, each as one capped line, with the
-    /// text to send back on **Remove**.
+    /// Each keyword as drawn, with the text to send back on **Remove**.
     pub fn keyword_rows(&self) -> Vec<(String, MessageText)> {
         self.notification_settings
             .as_ref()
@@ -1378,7 +1191,7 @@ impl App {
                     .take(MAX_KEYWORDS)
                     .map(|k| {
                         (
-                            one_line_capped(k, KEYWORD_MAX_CHARS),
+                            one_line_capped(k, MAX_KEYWORD_CHARS),
                             MessageText::from(k.clone()),
                         )
                     })

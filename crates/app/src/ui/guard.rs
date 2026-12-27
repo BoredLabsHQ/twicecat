@@ -1,12 +1,10 @@
-//! A guard for menus that are pick lists.
+//! Keeps the mouse wheel away from closed pick lists.
 //!
-//! Ctrl + wheel is the zoom gesture, but iced's `pick_list` takes it as
-//! "select the next option" while it is closed and the pointer is over it
-//! (`iced_widget-0.14.2/src/pick_list.rs:480-520`). Over a menu whose choice
-//! changes something, zooming would change it without a click: a room muted,
-//! an audio device swapped. [`no_wheel`] hides wheel events from the menu
-//! (an open menu's own list scrolls through its overlay, which this does not
-//! touch) and leaves them to whatever scrolls around it.
+//! Ctrl + wheel is the zoom gesture, but a closed iced `pick_list` under the
+//! pointer takes it as "select the next option"
+//! (`iced_widget-0.14.2/src/pick_list.rs:480-520`), so zooming would mute a
+//! room or swap an audio device. An open menu still scrolls: its list is an
+//! overlay.
 
 use iced::advanced::widget::{Operation, Tree, tree};
 use iced::advanced::{Clipboard, Layout, Shell, Widget, layout, mouse, overlay, renderer};

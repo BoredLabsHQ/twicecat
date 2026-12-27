@@ -1,6 +1,5 @@
-//! Mapping of the SDK's room timeline to the public timeline types.
-//!
-//! Senders and bodies are untrusted server data: nothing here logs them.
+//! Mapping of the SDK's room timeline to the public timeline types. Senders and
+//! bodies are untrusted server data: nothing here logs them.
 
 use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
 use matrix_sdk::ruma::events::{AnySyncTimelineEvent, StateEventContentChange, TimelineEventType};
@@ -22,23 +21,19 @@ use crate::api::{
 };
 use crate::{media, rich_text};
 
-/// Longest quoted line of a reply, in characters.
 const REPLY_BODY_CHARS: usize = 200;
 /// Most reacting users kept per reaction group.
 const REACTION_SENDERS: usize = 5;
-/// Most readers listed on one item.
+/// Per item.
 const MAX_READERS: usize = 20;
-/// Most reaction groups kept per message; a hostile room can add thousands.
+/// Per message; a hostile room can add thousands.
 pub(crate) const MAX_REACTION_GROUPS: usize = 24;
-/// Longest reaction key, in bytes. Longer incoming keys are dropped, and an
-/// outgoing key is cut to this length.
+/// Longer incoming keys are dropped, and an outgoing key is cut to this length.
 pub(crate) const MAX_REACTION_KEY_BYTES: usize = 64;
-/// Most members returned by a member search.
 pub(crate) const MAX_MEMBER_RESULTS: usize = 8;
-/// Longest member-search query, in bytes; a longer one matches nobody.
+/// A longer query matches nobody.
 const MAX_MEMBER_QUERY_BYTES: usize = 256;
 
-/// Maps the send state of a local echo.
 pub(crate) fn map_send_state(state: &EventSendState) -> SendStatus {
     match state {
         EventSendState::NotSentYet { .. } => SendStatus::Sending,
@@ -47,7 +42,6 @@ pub(crate) fn map_send_state(state: &EventSendState) -> SendStatus {
     }
 }
 
-/// The upload progress of a local echo, when the SDK reports one.
 pub(crate) fn map_upload_progress(state: Option<&EventSendState>) -> Option<UploadProgress> {
     match state {
         Some(EventSendState::NotSentYet {
@@ -60,12 +54,11 @@ pub(crate) fn map_upload_progress(state: Option<&EventSendState>) -> Option<Uplo
     }
 }
 
-/// Parses a room ID; a malformed ID cannot name a known room.
+/// A malformed ID cannot name a known room.
 pub(crate) fn parse_room_id(id: &RoomId) -> Result<OwnedRoomId, CoreError> {
     matrix_sdk::ruma::RoomId::parse(id.as_str()).map_err(|_| CoreError::UnknownRoom(id.clone()))
 }
 
-/// Maps one SDK timeline item. `own` is the logged-in user.
 pub(crate) fn map_item(item: &SdkItem, own: Option<&SdkUserId>) -> TimelineItem {
     let id = item.unique_id().0.clone();
     if let Some(virtual_item) = item.as_virtual() {
@@ -123,8 +116,8 @@ fn map_event(event: &EventTimelineItem, own: Option<&SdkUserId>) -> TimelineItem
                     MessageType::Text(_) => MessageKind::Text,
                     MessageType::Notice(_) => MessageKind::Notice,
                     MessageType::Emote(_) => MessageKind::Emote,
-                    // Media is a text message with a description of the file;
-                    // the body is the caption or the file name.
+                    // Media is a text message whose body is the caption or the
+                    // file name.
                     MessageType::Image(_)
                     | MessageType::Video(_)
                     | MessageType::Audio(_)
@@ -231,15 +224,14 @@ fn map_event(event: &EventTimelineItem, own: Option<&SdkUserId>) -> TimelineItem
     }
 }
 
-/// What the timelines show: the SDK's choice, without MatrixRTC call
-/// memberships (`org.matrix.msc3401.call.member`). A call client sends one on
-/// every join, leave and refresh, which buried the messages. The room list's
-/// call pill and the call bar show who is in a call.
+/// The SDK's choice, without MatrixRTC call memberships: a call client sends
+/// one on every join, leave and refresh, which would bury the messages. The
+/// room list's call pill and the call bar show who is in a call.
 pub(crate) fn event_filter(event: &AnySyncTimelineEvent, rules: &RoomVersionRules) -> bool {
     default_event_filter(event, rules) && event.event_type() != TimelineEventType::CallMember
 }
 
-/// Maps the SDK's non-strict shield to the public one.
+/// Expects the SDK's non-strict shield.
 pub(crate) fn map_shield(state: TimelineEventShieldState) -> Option<Shield> {
     use TimelineEventShieldStateCode as S;
     let code = |c: S| match c {
@@ -258,10 +250,8 @@ pub(crate) fn map_shield(state: TimelineEventShieldState) -> Option<Shield> {
     }
 }
 
-/// Maps the SDK's guess at why a Megolm message could not be decrypted.
 pub(crate) fn map_utd_cause(cause: UtdCause) -> UtdReason {
     match cause {
-        // `Malformed` is new in 0.20; before it these events were `Unknown`.
         UtdCause::Unknown | UtdCause::Malformed => UtdReason::Unknown,
         UtdCause::SentBeforeWeJoined => UtdReason::SentBeforeWeJoined,
         UtdCause::VerificationViolation => UtdReason::VerificationViolation,
@@ -280,7 +270,7 @@ pub(crate) fn map_utd_cause(cause: UtdCause) -> UtdReason {
     }
 }
 
-/// The reason for an undecryptable message; anything but Megolm is `Unknown`.
+/// Anything but Megolm is `Unknown`.
 pub(crate) fn map_utd(message: &EncryptedMessage) -> UtdReason {
     match message {
         EncryptedMessage::MegolmV1AesSha2 { cause, .. } => map_utd_cause(*cause),
@@ -311,7 +301,6 @@ fn map_other_state(content: &AnyOtherStateEventContentChange) -> StateChange {
     }
 }
 
-/// Maps a membership change of `target` (named `target_name`, when known).
 pub(crate) fn map_membership(
     change: MembershipChange,
     target: &SdkUserId,
@@ -359,8 +348,7 @@ pub(crate) fn map_membership(
     }
 }
 
-/// Maps the reply details of a message. When the quoted event is not loaded
-/// its sender is unknown and left empty.
+/// When the quoted event is not loaded its sender is unknown and left empty.
 fn map_reply(reply: &InReplyToDetails) -> ReplyPreview {
     let event_id = EventId::from(reply.event_id.to_string());
     match &reply.event {
@@ -403,7 +391,6 @@ enum QuotedKind {
     Other,
 }
 
-/// The short description of a quoted event that has no text of its own.
 fn quote_word(kind: QuotedKind) -> &'static str {
     match kind {
         QuotedKind::Sticker => "Sticker",
@@ -415,9 +402,9 @@ fn quote_word(kind: QuotedKind) -> &'static str {
     }
 }
 
-/// The line of a quoted message: its first non-blank line, or for a file with
-/// no caption (its body is the file name) the kind of file. A text that is
-/// all blank gives an empty line, which the app words itself.
+/// The first non-blank line, or the kind of file for a file with no caption
+/// (its body is the file name). An all-blank text gives an empty line, which
+/// the app words itself.
 fn message_quote(msgtype: &MessageType) -> String {
     let word = match msgtype {
         MessageType::Text(_) | MessageType::Notice(_) | MessageType::Emote(_) => None,
@@ -434,7 +421,6 @@ fn message_quote(msgtype: &MessageType) -> String {
     }
 }
 
-/// The one line a reply quotes from the original event.
 fn quote_line(content: &TimelineItemContent) -> String {
     let TimelineItemContent::MsgLike(content) = content else {
         return quote_word(QuotedKind::Other).to_owned();
@@ -451,16 +437,14 @@ fn quote_line(content: &TimelineItemContent) -> String {
     quote_word(kind).to_owned()
 }
 
-/// What the thread summary needs of the latest reply.
 struct LatestReply<'a> {
     sender: &'a SdkUserId,
     sender_name: Option<String>,
-    /// The reply's text; `None` for anything that is not a message.
+    /// `None` for anything that is not a message.
     body: Option<&'a str>,
 }
 
-/// Builds the summary of a thread from its reply count and latest reply.
-/// `None` means the latest reply is not known (yet).
+/// `latest` is `None` while the latest reply is not known.
 fn thread_view(replies: u32, latest: Option<LatestReply<'_>>) -> ThreadSummaryView {
     ThreadSummaryView {
         replies,
@@ -473,8 +457,6 @@ fn thread_view(replies: u32, latest: Option<LatestReply<'_>>) -> ThreadSummaryVi
     }
 }
 
-/// Maps the thread summary of a root message. A latest reply that is not
-/// loaded leaves the sender and preview empty; the count stays.
 pub(crate) fn map_thread_summary(summary: &ThreadSummary) -> ThreadSummaryView {
     let latest = match &summary.latest_event {
         TimelineDetails::Ready(embedded) => Some(LatestReply {
@@ -487,8 +469,8 @@ pub(crate) fn map_thread_summary(summary: &ThreadSummary) -> ThreadSummaryView {
     thread_view(summary.num_replies, latest)
 }
 
-/// Whether `c` can be seen: not White_Space and not a zero-width, bidi
-/// control or filler character (the app draws such a line as nothing).
+/// Not whitespace, zero-width, a bidi control or a filler character: the app
+/// draws a line of only those as nothing.
 fn is_visible(c: char) -> bool {
     !(c.is_whitespace()
         || matches!(
@@ -507,8 +489,7 @@ fn is_visible(c: char) -> bool {
         ))
 }
 
-/// The first non-blank line of `body`, cut to 200 characters (never inside
-/// one).
+/// The first non-blank line of `body`, cut to [`REPLY_BODY_CHARS`].
 pub(crate) fn reply_body(body: &str) -> String {
     body.lines()
         .find(|line| line.chars().any(is_visible))
@@ -518,8 +499,8 @@ pub(crate) fn reply_body(body: &str) -> String {
         .collect()
 }
 
-/// Groups reactions, keeping the SDK order. `count` is the number of senders,
-/// `own` says whether `own` is among them, and at most 5 senders are kept.
+/// Keeps the SDK's order. `count` covers every sender, though only the first
+/// few are kept.
 pub(crate) fn reaction_groups<'a, I, S>(groups: I, own: Option<&SdkUserId>) -> Vec<ReactionGroup>
 where
     I: IntoIterator<Item = (&'a str, S)>,
@@ -550,8 +531,8 @@ where
         .collect()
 }
 
-/// Trims a reaction key and cuts it to [`MAX_REACTION_KEY_BYTES`] at a
-/// character boundary. An empty key is refused.
+/// Trims a reaction key and cuts it to [`MAX_REACTION_KEY_BYTES`]; an empty one
+/// is refused.
 pub(crate) fn normalize_reaction_key(key: &str) -> Result<String, CoreError> {
     let key = key.trim();
     if key.is_empty() {
@@ -564,11 +545,9 @@ pub(crate) fn normalize_reaction_key(key: &str) -> Result<String, CoreError> {
     Ok(key[..end].to_owned())
 }
 
-/// The members matching a mention query: at most 8, those whose display name
-/// or ID localpart starts with the query before those that merely contain it
-/// in the display name or ID, each group sorted by name (the display name, or
-/// the user ID when there is none). Matching ignores case and a leading `@`.
-/// An empty or over-long query matches nobody.
+/// The members matching a mention query, at most [`MAX_MEMBER_RESULTS`]: those
+/// whose display name or ID localpart starts with it, then those that merely
+/// contain it, each group sorted by name. Ignores case and a leading `@`.
 pub(crate) fn rank_members(query: &str, members: Vec<Member>) -> Vec<Member> {
     let query = query.trim();
     let query = query.strip_prefix('@').unwrap_or(query).to_lowercase();
@@ -602,7 +581,7 @@ pub(crate) fn rank_members(query: &str, members: Vec<Member>) -> Vec<Member> {
         .collect()
 }
 
-/// The users who read up to an item, without the logged-in user, at most 20.
+/// Without the logged-in user, at most [`MAX_READERS`].
 pub(crate) fn receipts_without_own<'a>(
     readers: impl IntoIterator<Item = &'a SdkUserId>,
     own: Option<&SdkUserId>,
@@ -615,7 +594,7 @@ pub(crate) fn receipts_without_own<'a>(
         .collect()
 }
 
-/// The SDK's sanitized HTML body of a text-like message.
+/// Only for text-like messages.
 fn sdk_formatted_html(msgtype: &MessageType) -> Option<&str> {
     let formatted = match msgtype {
         MessageType::Text(m) => m.formatted.as_ref(),
@@ -629,18 +608,14 @@ fn sdk_formatted_html(msgtype: &MessageType) -> Option<&str> {
 /// Whether a message is media, as far as editing is concerned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MediaInput {
-    /// Not a media message.
     NotMedia,
-    /// Media with a caption.
     Captioned,
-    /// Media without a caption: there is nothing to edit.
+    /// Without a caption there is nothing to edit.
     Bare,
 }
 
-/// What the user may do with a message. Redacting is offered on own and on
-/// remote events (the server decides about other people's), reacting on
-/// remote events and local echoes. Media can be edited only through its
-/// caption.
+/// Redacting is offered on every remote event, because the server decides about
+/// other people's. Media can be edited only through its caption.
 pub(crate) fn item_actions(
     can_reply: bool,
     can_edit: bool,

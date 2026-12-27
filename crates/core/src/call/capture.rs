@@ -1,13 +1,9 @@
-//! Our screen and camera as captured (plan Phase 9 Tasks 8 and 9): what
-//! the connection that publishes a track holds while it sends one, the sink
-//! the capturer hands frames to, and the camera preview's.
+//! Our screen and camera as captured, before and while their track is sent.
 //!
-//! A capture starts before its track is published: the portal's picker
-//! must be answered first, and the track takes the captured size. Its frames
-//! wait in a [`PusherSlot`] until the track exists (until then they are
-//! dropped). A capture that ends by itself (the person stopped sharing from
-//! the compositor, the window closed) says so with its serial, so the
-//! engine stops that share, never a newer one.
+//! A capture starts before its track is published: the portal's picker must be
+//! answered first, and the track takes the captured size. Until then frames
+//! sent to its [`PusherSlot`] are dropped. A capture that ends by itself says
+//! so with its serial, so the engine stops that share, never a newer one.
 //!
 //! Frames and window titles are never logged.
 
@@ -26,22 +22,21 @@ use twicecat_video::capture::FrameSink;
 use super::video::FramePusher;
 use crate::api::VideoKind;
 
-/// A running capture.
 pub(crate) enum Capture {
-    /// Through the ScreenCast portal (Wayland).
+    /// The ScreenCast portal (Wayland).
     #[cfg(target_os = "linux")]
     Portal(twicecat_video::capture::portal::ScreenShare),
-    /// Through MIT-SHM (X11).
+    /// MIT-SHM (X11).
     #[cfg(target_os = "linux")]
     X11(twicecat_video::capture::x11::X11Capture),
-    /// A camera, through PipeWire.
+    /// PipeWire.
     #[cfg(target_os = "linux")]
     Camera(twicecat_video::capture::camera::Camera),
 }
 
 impl Capture {
-    /// Stops the frames (and closes the portal session), off the async
-    /// threads where it waits for the capture thread.
+    /// Also closes the portal session. Runs off the async threads where it
+    /// waits for the capture thread.
     pub(crate) async fn stop(self) {
         match self {
             #[cfg(target_os = "linux")]
@@ -58,17 +53,15 @@ impl Capture {
     }
 }
 
-/// Where a capture's frames go once its track is published.
+/// Where a capture's frames go; dropped while it is empty.
 #[derive(Clone, Default)]
 pub(crate) struct PusherSlot(Arc<StdMutex<Option<FramePusher>>>);
 
 impl PusherSlot {
-    /// Frames go to `pusher` from now on.
     pub(crate) fn set(&self, pusher: FramePusher) {
         *self.0.lock().expect("pusher slot lock") = Some(pusher);
     }
 
-    /// No more frames go anywhere (the track is being taken down).
     pub(crate) fn clear(&self) {
         self.0.lock().expect("pusher slot lock").take();
     }
@@ -77,17 +70,14 @@ impl PusherSlot {
 /// Identifies one capture, to match its end to the share it belongs to.
 pub(crate) type CaptureSerial = u64;
 
-/// A new serial.
 #[cfg(target_os = "linux")]
 pub(crate) fn next_serial() -> CaptureSerial {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// A capture's end, for the engine.
 pub(crate) type CaptureEnded = (VideoKind, CaptureSerial, CaptureEnd);
 
-/// The capturer's side: frames into the slot, the end to the engine.
 #[cfg(target_os = "linux")]
 pub(crate) struct CaptureSink {
     pub slot: PusherSlot,
@@ -109,8 +99,8 @@ impl FrameSink for CaptureSink {
     }
 }
 
-/// The camera preview's side: frames to its feed, BT.709 limited range as
-/// the self-view's, the end to the engine.
+/// Feeds the camera preview, converted to what the self-view shows (BT.709
+/// limited range).
 #[cfg(target_os = "linux")]
 pub(crate) struct PreviewSink {
     pub feed: crate::api::VideoFeedSender,
@@ -138,11 +128,10 @@ impl FrameSink for PreviewSink {
     }
 }
 
-/// A started capture, ready to be published.
 pub(crate) struct Captured {
     pub capture: Capture,
     pub slot: PusherSlot,
     pub serial: CaptureSerial,
-    /// What is captured, in physical pixels, when known.
+    /// In physical pixels, when known.
     pub size: Option<(u32, u32)>,
 }

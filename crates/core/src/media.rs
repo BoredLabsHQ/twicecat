@@ -1,10 +1,9 @@
-//! Media messages: what the timeline shows of them, which rendition to
-//! fetch, and saving a file to disk.
+//! Media messages: what the timeline shows of them, which rendition to fetch,
+//! and saving a file to disk.
 //!
-//! File names, captions and the bytes themselves are untrusted user content:
-//! nothing here logs them, and no error text quotes server data. No MXC URI
-//! or encryption key leaves this module; the API addresses media by timeline
-//! item only.
+//! File names, captions and bytes are untrusted user content: nothing here logs
+//! them, and no error text quotes server data. No MXC URI or encryption key
+//! leaves this module; the API addresses media by timeline item only.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -21,28 +20,23 @@ use tokio::task::JoinSet;
 use crate::api::{CoreError, CoreEvent, MediaBytes, MediaContent, MediaKind, MediaSize};
 use crate::upload::UploadQueue;
 
-/// Fetches running at the same time (thumbnails and files together).
+/// Thumbnails and files together.
 pub(crate) const MAX_CONCURRENT_FETCHES: usize = 4;
-/// Fetches waiting for a permit or running; more are answered `Busy`, so a
-/// flood of commands cannot pile up tasks.
+/// Waiting or running; more are answered `Busy`, so a flood of commands cannot
+/// pile up tasks.
 pub(crate) const MAX_PENDING_FETCHES: usize = 128;
-/// Deadline of one thumbnail fetch. The SDK download has no timeout of its
-/// own (matrix-sdk 0.21.0 media.rs:990 sets `Duration::MAX`).
+/// The SDK download has no timeout of its own.
 pub(crate) const THUMBNAIL_DEADLINE: Duration = Duration::from_secs(30);
-/// Deadline of one full-file fetch.
 pub(crate) const FULL_DEADLINE: Duration = Duration::from_secs(600);
-/// Largest declared size for which an encrypted image without a thumbnail is
-/// fetched whole to serve as its own preview. Also the largest thumbnail the
-/// core hands out.
+/// The largest thumbnail the core hands out, and the largest declared size for
+/// which an encrypted image without a thumbnail is fetched whole as its own
+/// preview.
 pub(crate) const MAX_THUMBNAIL_BYTES: u64 = 10 * 1024 * 1024;
-/// Largest file the core fetches: the SDK holds the whole body in memory.
+/// The SDK holds the whole body in memory.
 pub(crate) const MAX_FULL_BYTES: u64 = 512 * 1024 * 1024;
-/// Suffix of the file a save is written to before it is renamed.
 const PART_SUFFIX: &str = ".twicecat-part";
-/// Deadline of the server limits request.
 const LIMITS_DEADLINE: Duration = Duration::from_secs(15);
 
-/// The parts of a media message the core needs, borrowed from the event.
 struct Parts<'a> {
     kind: MediaKind,
     filename: &'a str,
@@ -55,15 +49,13 @@ struct Parts<'a> {
     duration_ms: Option<u64>,
 }
 
-/// Where a thumbnail comes from.
 #[derive(Debug)]
 pub(crate) enum ThumbnailPlan<'a> {
-    /// A source scaled to a preview: the sender's thumbnail, or the image
-    /// itself when it is not encrypted (the server scales it).
+    /// The sender's thumbnail, or the unencrypted image itself: the server
+    /// scales it.
     Source(&'a MediaSource),
-    /// The whole (small, encrypted) image, used as its own preview.
+    /// The whole image, small and encrypted, as its own preview.
     FullFile(&'a MediaSource),
-    /// No preview: show a card.
     None,
 }
 
@@ -132,8 +124,7 @@ fn parts(msgtype: &MessageType) -> Option<Parts<'_>> {
     })
 }
 
-/// Maps an image, video, audio or file message to its description; `None`
-/// for every other message type.
+/// `None` for anything but an image, video, audio or file message.
 pub(crate) fn map_media(msgtype: &MessageType) -> Option<MediaContent> {
     let parts = parts(msgtype)?;
     let has_thumbnail = !matches!(plan(&parts), ThumbnailPlan::None);
@@ -150,7 +141,6 @@ pub(crate) fn map_media(msgtype: &MessageType) -> Option<MediaContent> {
     })
 }
 
-/// The message has a caption: the body differs from the file name.
 pub(crate) fn has_caption(msgtype: &MessageType) -> bool {
     match msgtype {
         MessageType::Image(c) => c.caption().is_some(),
@@ -161,7 +151,6 @@ pub(crate) fn has_caption(msgtype: &MessageType) -> bool {
     }
 }
 
-/// How a thumbnail of this message is made.
 pub(crate) fn thumbnail_plan(msgtype: &MessageType) -> ThumbnailPlan<'_> {
     match parts(msgtype) {
         Some(parts) => plan(&parts),
@@ -169,15 +158,14 @@ pub(crate) fn thumbnail_plan(msgtype: &MessageType) -> ThumbnailPlan<'_> {
     }
 }
 
+/// Only the key holder can scale an encrypted image, so a small one is its own
+/// preview; the server scales a plain one.
 fn plan<'a>(parts: &Parts<'a>) -> ThumbnailPlan<'a> {
     if let Some(thumbnail) = parts.thumbnail_source {
         return ThumbnailPlan::Source(thumbnail);
     }
     match (parts.kind, parts.source) {
-        // The server scales a plain image.
         (MediaKind::Image, MediaSource::Plain(_)) => ThumbnailPlan::Source(parts.source),
-        // An encrypted image can only be scaled by whoever holds the key, so
-        // a small one is its own preview.
         (MediaKind::Image, MediaSource::Encrypted(_))
             if parts.size.is_some_and(|size| size <= MAX_THUMBNAIL_BYTES) =>
         {
@@ -187,13 +175,13 @@ fn plan<'a>(parts: &Parts<'a>) -> ThumbnailPlan<'a> {
     }
 }
 
-/// The declared size allows fetching the whole file.
 pub(crate) fn allowed_full(size: Option<u64>) -> bool {
     size.is_none_or(|size| size <= MAX_FULL_BYTES)
 }
 
-/// A source the core may request: a well-formed MXC URI, and a `.localhost`
-/// server (the SDK's local media for pending uploads) only for a local echo.
+/// Whether the core may request a source: a well-formed MXC URI, on a
+/// `.localhost` server (the SDK's local media for pending uploads) only for a
+/// local echo.
 pub(crate) fn source_permitted(source: &MediaSource, local_echo: bool) -> bool {
     let uri = match source {
         MediaSource::Plain(uri) => uri,
@@ -208,8 +196,7 @@ pub(crate) fn source_permitted(source: &MediaSource, local_echo: bool) -> bool {
     }
 }
 
-/// Where content bytes come from. Production uses the SDK media API; tests
-/// use a fake.
+/// Tests use a fake.
 pub(crate) trait ContentFetcher: Send + Sync + 'static {
     /// Fetches (and decrypts) one rendition of already validated media, and
     /// stops reading past `cap` bytes.
@@ -220,14 +207,12 @@ pub(crate) trait ContentFetcher: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Vec<u8>, ()>> + Send;
 }
 
-/// Fetches through `Client::media().get_media_content` with the cache on.
-/// The client carries [`crate::media_fetch::CappedMediaFetcher`], which stops
-/// reading at the cap given here.
+/// The client carries [`crate::media_fetch::CappedMediaFetcher`], which
+/// enforces the cap. The SDK's error text is dropped: it can quote server data.
 pub(crate) struct SdkContentFetcher(pub(crate) Client);
 
 impl ContentFetcher for SdkContentFetcher {
     async fn fetch(&self, request: &MediaRequestParameters, cap: u64) -> Result<Vec<u8>, ()> {
-        // The SDK's error text is dropped: it can quote server data.
         crate::media_fetch::with_cap(
             cap,
             self.0
@@ -240,14 +225,12 @@ impl ContentFetcher for SdkContentFetcher {
     }
 }
 
-/// Extra bytes allowed over the declared size, for senders and bridges that
-/// count a little differently from the file the server stores.
+/// Allowed over the declared size, for senders and bridges that count a little
+/// differently from the server.
 const DECLARED_SIZE_SLACK: u64 = 1024 * 1024;
 
-/// The most one download may read: [`MAX_THUMBNAIL_BYTES`] for a preview;
-/// for the file, the sender's declared size (plus a little slack) when given
-/// and at most [`MAX_FULL_BYTES`], else [`MAX_FULL_BYTES`]. The declared size
-/// is only the sender's word, so it can lower the cap but never raise it.
+/// The most one download may read. The declared size is only the sender's word,
+/// so it can lower the cap but never raise it.
 fn read_cap(msgtype: &MessageType, size: MediaSize) -> u64 {
     match size {
         MediaSize::Thumbnail => MAX_THUMBNAIL_BYTES,
@@ -261,7 +244,6 @@ fn read_cap(msgtype: &MessageType, size: MediaSize) -> u64 {
     }
 }
 
-/// The request for a rendition, or the reason there is none.
 fn request_for(
     msgtype: &MessageType,
     size: MediaSize,
@@ -295,8 +277,7 @@ fn request_for(
     })
 }
 
-/// Fetches one rendition: at most [`MAX_CONCURRENT_FETCHES`] at a time, each
-/// within `deadline`. A thumbnail over [`MAX_THUMBNAIL_BYTES`] is refused.
+/// The deadline does not include the wait for a permit.
 async fn fetch_vec<F: ContentFetcher>(
     fetcher: &F,
     msgtype: &MessageType,
@@ -326,7 +307,6 @@ async fn fetch_vec<F: ContentFetcher>(
     Ok(bytes)
 }
 
-/// Fetches the thumbnail or the file of a media message.
 pub(crate) async fn fetch_media<F: ContentFetcher>(
     fetcher: &F,
     msgtype: &MessageType,
@@ -339,7 +319,6 @@ pub(crate) async fn fetch_media<F: ContentFetcher>(
     Ok(MediaBytes::from(bytes))
 }
 
-/// Fetches the file and writes it to `path` (see [`write_atomically`]).
 pub(crate) async fn save_media<F: ContentFetcher>(
     fetcher: &F,
     msgtype: &MessageType,
@@ -357,15 +336,14 @@ pub(crate) async fn save_media<F: ContentFetcher>(
         deadline,
     )
     .await?;
-    // Blocking file work stays off the async threads.
     tokio::task::spawn_blocking(move || write_atomically(&path, &bytes))
         .await
         .map_err(|_| CoreError::Internal("background task failed".into()))?
         .map_err(|_| CoreError::Storage("could not write the file".into()))
 }
 
-/// Writes `bytes` to `<path>.twicecat-part`, syncs it and renames it to
-/// `path`. On any failure the part file is removed.
+/// Writes to `<path>.twicecat-part`, syncs and renames it to `path`; on failure
+/// the part file is removed.
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if path.file_name().is_none() {
@@ -374,7 +352,7 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()>
     let mut part = path.as_os_str().to_owned();
     part.push(PART_SUFFIX);
     let part = PathBuf::from(part);
-    // A stale part file of an earlier attempt; removing a link removes the
+    // A stale part file of an earlier attempt. Removing a link removes the
     // link, never its target.
     let _ = std::fs::remove_file(&part);
     let written = (|| {
@@ -391,7 +369,7 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()>
         let _ = std::fs::remove_file(&part);
         return written;
     }
-    // Make the rename durable. Best effort: not every platform can open a
+    // Makes the rename durable. Best effort: not every platform can open a
     // directory.
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
         && let Ok(dir) = std::fs::File::open(parent)
@@ -401,12 +379,11 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()>
     Ok(())
 }
 
-/// The media work of one session: the permits shared by all fetches and the
-/// tasks that run them.
+/// The media work of one session.
 pub(crate) struct MediaTasks {
     pub(crate) permits: std::sync::Arc<Semaphore>,
     tasks: JoinSet<()>,
-    /// Queues attachments in order; started by the first upload.
+    /// Started by the first upload.
     uploads: Option<UploadQueue>,
 }
 
@@ -419,8 +396,8 @@ impl MediaTasks {
         }
     }
 
-    /// Queues an upload behind the earlier ones. The worker starts with the
-    /// first call; `limit_override` replaces the server's limit.
+    /// Queues an upload behind the earlier ones. `limit_override` replaces the
+    /// server's limit.
     pub(crate) fn queue_upload(
         &mut self,
         client: &Client,
@@ -435,7 +412,7 @@ impl MediaTasks {
             .submit(job)
     }
 
-    /// Runs `work` in the background. `false` when too many are pending.
+    /// `false` when too many are pending.
     pub(crate) fn spawn(&mut self, work: impl Future<Output = ()> + Send + 'static) -> bool {
         while self.tasks.try_join_next().is_some() {}
         if self.tasks.len() >= MAX_PENDING_FETCHES {
@@ -445,7 +422,6 @@ impl MediaTasks {
         true
     }
 
-    /// Reports the server's upload limit once.
     pub(crate) fn send_limits(&mut self, client: &Client, events: &mpsc::Sender<CoreEvent>) {
         let client = client.clone();
         let events = events.clone();
@@ -456,7 +432,6 @@ impl MediaTasks {
                     .ok()
                     .and_then(Result::ok)
                     .map(u64::from);
-            // A dropped receiver just means nobody listens any more.
             let _ = events
                 .send(CoreEvent::MediaLimits {
                     max_upload_bytes: limit,

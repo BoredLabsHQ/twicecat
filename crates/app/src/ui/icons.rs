@@ -1,106 +1,61 @@
-//! The only place glyphs are defined.
-//!
-//! Icons are Unicode text today. [`icon`] is the single place that turns one
-//! into a widget, so a later move to SVG or an icon font changes this file
-//! only. A test fails when any other source file writes a symbol from the
-//! arrows-to-dingbats or pictograph ranges outside a comment or a test.
+//! The only place glyphs are defined: a test fails when another source file
+//! writes a symbol. Icons are Unicode text today, and only [`icon`] turns one
+//! into a widget.
 
 use iced::Element;
 use iced::widget::text;
 
-/// An icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
-    /// An encrypted room.
     Lock,
-    /// An open lock: media that is not encrypted.
+    /// Media that is not encrypted.
     LockOpen,
-    /// A call, or a room with a call going.
     Call,
-    /// A speaker or the sound level.
     Speaker,
-    /// A muted person.
     Muted,
-    /// A deafened person.
     Deafened,
-    /// The microphone.
     Mic,
-    /// The microphone, off.
     MicOff,
-    /// Leave a call.
     Leave,
-    /// Close a panel.
     Close,
-    /// Add, or more.
     Plus,
-    /// Remove, or less.
     Minus,
-    /// Search.
     Search,
-    /// Settings.
     Settings,
-    /// People, the member list.
     People,
-    /// A thread.
     Thread,
-    /// Reply to a message.
     Reply,
-    /// React to a message.
     React,
-    /// Edit a message.
     Edit,
-    /// Delete a message.
     Delete,
-    /// Copy.
     Copy,
-    /// Attach a file.
     Attach,
-    /// The emoji picker.
     Emoji,
-    /// Send a message.
     Send,
-    /// A security mark.
     Shield,
-    /// A warning.
     Warning,
-    /// Done, or on.
     Check,
-    /// Back, or collapse.
     ChevronLeft,
-    /// Forward, or expand.
     ChevronRight,
-    /// More actions.
     More,
-    /// The graphics card.
     Gpu,
-    /// A keyboard key.
     Keyboard,
-    /// A gamepad button.
     Gamepad,
-    /// A small status dot.
     Dot,
-    /// The home view, with no space chosen.
     Home,
-    /// The members of a room.
     Members,
-    /// A camera.
     Camera,
-    /// Sharing a screen or window.
     ScreenShare,
-    /// A picture shown over the whole window.
     Fullscreen,
-    /// A picture kept in the big place.
+    /// Keeps a picture in the big place.
     Pin,
-    /// Video, as a settings page.
     Video,
-    /// A section of the room list, collapsed.
     SectionClosed,
-    /// A section of the room list, open.
     SectionOpen,
 }
 
 impl Icon {
-    /// Every icon, in declaration order.
+    /// In declaration order.
     pub const ALL: [Self; 43] = [
         Self::Lock,
         Self::LockOpen,
@@ -147,7 +102,6 @@ impl Icon {
         Self::SectionOpen,
     ];
 
-    /// The Unicode text that draws the icon today.
     pub const fn glyph(self) -> &'static str {
         match self {
             Self::Lock => "\u{1F512}",
@@ -196,7 +150,7 @@ impl Icon {
         }
     }
 
-    /// The words for the icon's tooltip.
+    /// For the icon's tooltip.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Lock => "Encrypted",
@@ -246,28 +200,23 @@ impl Icon {
     }
 }
 
-/// The size iced drew icon glyphs at before icons had their own size.
 const PREVIOUS_ICON_SIZE: f32 = 16.0;
 
-/// The size of an icon's glyph: at least running-text size and never smaller
-/// than the 16 px icons were drawn at before, so raising the type scale can
-/// not shrink them; it follows `BODY` upward if `BODY` ever grows past 16.
+/// Never smaller than 16 px, whatever the type scale; it follows `BODY` if that
+/// ever grows past 16.
 pub const ICON_SIZE: f32 = if crate::ui::tokens::BODY > PREVIOUS_ICON_SIZE {
     crate::ui::tokens::BODY
 } else {
     PREVIOUS_ICON_SIZE
 };
 
-/// The widget for `icon`: the one place an [`Icon`] becomes something drawn.
 pub fn icon<'a, M: 'a>(icon: Icon) -> Element<'a, M> {
     text(icon.glyph()).size(ICON_SIZE).into()
 }
 
-/// The symbols of `source` that sit outside comments and test code, with
-/// their 1-based line numbers. Symbols are the characters of U+2190 to
-/// U+2BFF and U+1F300 to U+1FAFF; the ellipsis and the middle dot used in
-/// words are outside those ranges. Scanning stops at the first
-/// `#[cfg(test)]`, where the test module starts.
+/// The symbols of `source` outside comments and test code, with their 1-based
+/// line numbers. The ellipsis and the middle dot used in words are outside the
+/// ranges.
 #[cfg(test)]
 fn symbols_in_code(source: &str) -> Vec<(usize, char)> {
     let is_symbol = |c: char| matches!(c, '\u{2190}'..='\u{2BFF}' | '\u{1F300}'..='\u{1FAFF}');

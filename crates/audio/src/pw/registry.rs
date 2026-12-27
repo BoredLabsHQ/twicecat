@@ -1,6 +1,5 @@
 //! Devices from the PipeWire registry: a one-shot list, and a watcher that
-//! reports changes as they happen (devices added or removed, defaults
-//! moved), instead of polling.
+//! reports changes as they happen.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,7 +20,6 @@ use super::graph::{DEFAULT_METADATA, Graph, Node};
 use crate::AudioError;
 use crate::devices::DeviceList;
 
-/// How long a one-shot list may take before it gives up.
 const LIST_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A connection to the PipeWire daemon, on the current thread.
@@ -33,7 +31,7 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    /// The real-time module's thread utilities, if the context loaded it.
+    /// `None` when the context did not load the real-time module.
     pub(crate) fn thread_utils(&self) -> Option<super::thread::ThreadUtils> {
         super::thread::ThreadUtils::of(&self._context)
     }
@@ -53,15 +51,15 @@ impl Session {
     }
 }
 
-/// What keeps a registry follow running.
+/// Keeps the listeners of [`follow`] registered.
 struct Following {
     _registry: RegistryListener,
     _metadata: Rc<RefCell<Vec<(Metadata, MetadataListener)>>>,
 }
 
-/// Mirrors the registry's device nodes and default devices into `graph`;
-/// `changed` runs after each change. `bound` runs when the default metadata
-/// is bound, whose properties then arrive.
+/// Mirrors the device nodes and default devices into `graph`; `changed` runs
+/// after each change. `bound` runs when the default metadata is bound: its
+/// properties arrive after that.
 fn follow(
     session: &Session,
     graph: Rc<RefCell<Graph>>,
@@ -129,8 +127,7 @@ fn follow(
     }
 }
 
-/// Waits for the server to have answered everything asked so far: each
-/// `sync` adds a sequence, and the loop quits when all came back.
+/// Quits the loop once the server has answered every `sync`.
 struct Roundtrips {
     pending: Rc<RefCell<Vec<AsyncSeq>>>,
     _listener: pw::core::Listener,
@@ -170,7 +167,7 @@ impl Roundtrips {
     }
 }
 
-/// The devices now. Blocking, at most [`LIST_TIMEOUT`].
+/// Blocking, at most [`LIST_TIMEOUT`].
 pub(crate) fn list() -> Result<DeviceList, AudioError> {
     let session = Session::connect().map_err(|_| AudioError::Enumerate)?;
     let graph: Rc<RefCell<Graph>> = Rc::default();
@@ -205,16 +202,14 @@ pub(crate) fn list() -> Result<DeviceList, AudioError> {
     Ok(devices)
 }
 
-/// Reports every change of the device list, from registry and metadata
-/// events, on its own thread. Dropping it stops the thread.
+/// Dropping it stops its thread.
 pub(crate) struct Watcher {
     stop: pw::channel::Sender<()>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Watcher {
-    /// Calls `on_change` with the new list after each change (not for the
-    /// list at start).
+    /// `on_change` is not called for the list at start.
     pub(crate) fn spawn(
         on_change: impl FnMut(DeviceList) + Send + 'static,
     ) -> Result<Self, AudioError> {

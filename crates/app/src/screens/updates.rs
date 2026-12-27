@@ -1,7 +1,4 @@
-//! The update bars at the top of the main view (Phase 7 Task 9): the
-//! question asked once, the newer version with its release page (and, in an
-//! AppImage that can update itself, its install), the restart once it is
-//! installed, and a failed install.
+//! The update bars at the top of the main view.
 
 use iced::Element;
 
@@ -13,8 +10,6 @@ fn msg(message: UpdateMessage) -> Message {
     Message::Update(message)
 }
 
-/// The update bars, for the main view's banner slot (none when there is
-/// nothing to say).
 pub fn bars(app: &App) -> Vec<Element<'_, Message>> {
     let mut bars: Vec<Element<'_, Message>> = Vec::new();
     if app.update_question_shown() {

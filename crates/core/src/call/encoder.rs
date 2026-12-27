@@ -1,20 +1,13 @@
-//! Which encoder sends our video, and how (plan Phase 9 Task 6; Q6 as
-//! amended 2026-10-14): LiveKit's own encoders, with their simulcast.
-//!
-//! - NVENC (H.264, three layers) when LiveKit's CUDA build finds it at run
-//!   time: NVIDIA on Linux with the proprietary driver.
-//! - VideoToolbox (H.264) on macOS.
-//! - Otherwise libwebrtc's software VP8, at most 1080p30.
+//! Which encoder sends our video, and how: LiveKit's own encoders, with their
+//! simulcast.
 //!
 //! We always name the encoder: LiveKit's `Auto` and `Hardware` would pick
-//! VA-API on an Intel or AMD machine, and LiveKit's VA-API encoder crashes
-//! (the plan's encoder spike). VA-API comes back when that is fixed.
+//! VA-API on an Intel or AMD machine, and LiveKit's VA-API encoder crashes.
 //!
 //! NVENC is told H.264 level 3.1 by LiveKit's factory, which it refuses at
-//! 4K60, so the hardware modes stop at 4K30 and 1440p60 for now.
+//! 4K60, so the hardware modes stop at 4K30 and 1440p60.
 //! `TWICECAT_VIDEO_UNCAPPED=1` lifts that cap, to try a LiveKit build that
-//! takes 4K60 (and, today, to see the software fallback when NVENC refuses
-//! it).
+//! takes 4K60.
 
 use livekit::options::VideoEncoderBackend;
 use twicecat_video::ladder::{self, Codec, Content, Layer, Source};
@@ -25,30 +18,25 @@ use crate::api::{
     VideoCodecChoice, VideoEncoderInfo, VideoEncoders, VideoKind, VideoQuality, VideoTuning,
 };
 
-/// The software path's largest picture and rate (plan Q3 a).
 const SOFTWARE_MAX: (u32, u32, u32) = (1920, 1080, 30);
 
-/// What LiveKit can encode with on this machine.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Available {
-    /// NVENC, with the name of the GPU it runs on when the probe found one.
+    /// The inner name is the GPU's, when the probe found one.
     nvenc: Option<Option<String>>,
-    /// VideoToolbox (macOS).
     video_toolbox: bool,
 }
 
 impl Available {
-    /// Asks LiveKit and the GPU probe (blocking: the probe opens the
-    /// drivers' libraries; a fraction of a second).
+    /// Blocking: the probe opens the drivers' libraries.
     pub(crate) fn detect() -> Self {
         let backends: Vec<_> = VideoEncoderBackend::list_available().into_iter().collect();
         Self::from_parts(&backends, &twicecat_video::probe::probe())
     }
 
-    /// From LiveKit's list and the probe. LiveKit's list decides: it says
-    /// what its build has and what loaded at run time. The probe names the
-    /// GPU (LiveKit uses CUDA's first device; with one NVIDIA GPU that is
-    /// the one the probe finds).
+    /// LiveKit's list decides: it says what its build has and what loaded at
+    /// run time. The probe only names the GPU (LiveKit uses CUDA's first
+    /// device).
     pub(crate) fn from_parts(backends: &[VideoEncoderBackend], probe: &Probe) -> Self {
         let nvidia = probe
             .gpus
@@ -63,7 +51,7 @@ impl Available {
         }
     }
 
-    /// The encoders, best first: what `ProbeVideoEncoders` answers.
+    /// Best first.
     pub(crate) fn encoders(&self, in_use: Option<EncoderBackend>) -> VideoEncoders {
         let mut encoders = Vec::new();
         if let Some(gpu) = &self.nvenc {
@@ -91,14 +79,13 @@ impl Available {
         VideoEncoders { encoders, in_use }
     }
 
-    /// The encoder for `choice`: the one preferred when this machine has
-    /// it, else the best one.
+    /// The encoder preferred when this machine has it, else the best one.
     pub(crate) fn choose(&self, choice: EncoderChoice) -> EncoderBackend {
         let has = |backend| match backend {
             EncoderBackend::Nvenc => self.nvenc.is_some(),
             EncoderBackend::VideoToolbox => self.video_toolbox,
             EncoderBackend::Software => true,
-            // Not offered by LiveKit, or not safe yet (VA-API, Windows).
+            // Not offered by LiveKit, or not safe yet (VA-API).
             EncoderBackend::VulkanVideo
             | EncoderBackend::MediaFoundation
             | EncoderBackend::V4l2 => false,
@@ -112,17 +99,12 @@ impl Available {
     }
 }
 
-/// What `backend` encodes through LiveKit today, by codec.
+/// What `backend` encodes through LiveKit, by codec.
 ///
-/// - NVENC and VideoToolbox: H.264 at 4K30 and 1440p60 (level 3.1, see the
-///   module docs); NVENC also AV1 at 4K60 (the encoder spike), which
-///   livekit-client cannot decrypt, so in practice it is for calls between
-///   Twicecat clients and unencrypted ones.
-/// - Software: VP8 up to 1080p30, the path that is tested. VP9 (libvpx),
-///   H.264 (OpenH264, where the libwebrtc build has it) and AV1 (libaom,
-///   where it has it) are in libwebrtc's encoder factory and are offered at
-///   the same size (AV1 at 720p30: it is slow), but have not been tried on
-///   a call here, so `tested` is off.
+/// NVENC's AV1 cannot be decrypted by livekit-client, so it is for unencrypted
+/// calls and calls between Twicecat clients. Software VP9, H.264 (where the
+/// libwebrtc build has it) and AV1 have not been tried on a call, so `tested`
+/// is off; AV1 is capped lower because it is slow.
 pub(crate) fn codec_limits(backend: EncoderBackend) -> Vec<CodecLimits> {
     let limits = |codec, max_width, max_height, max_fps, tested| CodecLimits {
         codec,
@@ -153,7 +135,6 @@ pub(crate) fn codec_limits(backend: EncoderBackend) -> Vec<CodecLimits> {
     }
 }
 
-/// LiveKit's name for one of our encoders.
 pub(crate) fn livekit_backend(backend: EncoderBackend) -> VideoEncoderBackend {
     match backend {
         EncoderBackend::Nvenc => VideoEncoderBackend::Nvenc,
@@ -163,8 +144,8 @@ pub(crate) fn livekit_backend(backend: EncoderBackend) -> VideoEncoderBackend {
 }
 
 /// Whether LiveKit's encoder report (`encoderImplementation`) names the
-/// hardware encoder we asked for: "NVIDIA H264 Encoder" (inside
-/// `SimulcastEncoderAdapter (…)` when there are layers) or VideoToolbox's.
+/// hardware encoder we asked for. "NVIDIA H264 Encoder" is wrapped in
+/// `SimulcastEncoderAdapter (…)` when there are layers.
 pub(crate) fn is_running(backend: EncoderBackend, implementation: &str) -> bool {
     match backend {
         EncoderBackend::Nvenc => implementation.contains("NVIDIA"),
@@ -173,8 +154,6 @@ pub(crate) fn is_running(backend: EncoderBackend, implementation: &str) -> bool 
     }
 }
 
-/// How one track is sent: its size and rate, codec, encoder, and the
-/// simulcast layers (top first, bitrates from the plan's ladder, Q12).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Sending {
     pub backend: EncoderBackend,
@@ -189,15 +168,13 @@ pub(crate) struct Sending {
 }
 
 impl Sending {
-    /// The track's size and rate.
     pub(crate) fn mode(&self) -> (u32, u32, u32) {
         let top = self.layers[0];
         (top.width, top.height, top.fps)
     }
 }
 
-/// How `kind` at `quality` is sent with `backend`, as the quality ladder
-/// says: nothing tuned.
+/// As the quality ladder says: nothing tuned.
 pub(crate) fn sending(backend: EncoderBackend, kind: VideoKind, quality: VideoQuality) -> Sending {
     let hardware = backend != EncoderBackend::Software;
     let (width, height, fps) = if hardware {
@@ -230,7 +207,6 @@ pub(crate) fn sending(backend: EncoderBackend, kind: VideoKind, quality: VideoQu
     }
 }
 
-/// The ladder's codec for ours.
 fn ladder_codec(codec: VideoCodec) -> Codec {
     match codec {
         VideoCodec::Av1 => Codec::Av1,
@@ -251,10 +227,9 @@ fn codec_words(codec: VideoCodec) -> &'static str {
     }
 }
 
-/// `mode` (width, height, fps) brought inside what `limits` allow. A mode
-/// that one entry takes is left alone; one whose size fits but whose rate is
-/// too high gets the highest rate those entries take; a size too big for
-/// every entry is scaled down (same shape) to the biggest one.
+/// Brings `mode` (width, height, fps) inside what `limits` allow. A size that
+/// fits with a rate too high gets the highest rate those entries take; a size
+/// too big for every entry is scaled down (same shape) to the biggest one.
 fn fit_limits(limits: &[CodecLimits], mode: (u32, u32, u32)) -> (u32, u32, u32) {
     let (w, h, fps) = mode;
     if limits.is_empty()
@@ -285,11 +260,11 @@ fn fit_limits(limits: &[CodecLimits], mode: (u32, u32, u32)) -> (u32, u32, u32) 
     )
 }
 
-/// How `kind` is sent with `backend` when the person tuned it: the quality
-/// gives the starting size, rate, codec and layers, and what the tuning names
-/// replaces them. Whatever the encoder cannot do is brought inside what it
-/// can, and said in the returned adjustments (never silently). `codec_choice`
-/// is the settings' general codec choice, used where the tuning names none.
+/// How `kind` is sent when the person tuned it: `quality` gives the starting
+/// point, and what the tuning names replaces it. Whatever the encoder cannot do
+/// is brought inside what it can, and said in the returned adjustments (never
+/// silently). `codec_choice` is the general codec setting, used where the
+/// tuning names none.
 pub(crate) fn tuned(
     backend: EncoderBackend,
     kind: VideoKind,
@@ -304,8 +279,6 @@ pub(crate) fn tuned(
     let mut notes = Vec::new();
     let base = sending(backend, kind, quality);
     let limits = codec_limits(backend);
-    // The codec: the tuning's, else AV1 where the general choice asks for it
-    // and the encoder has it, else what the encoder does best.
     let wanted = tuning.codec.or(match codec_choice {
         // "When possible" is a hardware encoder that has it: software AV1 is
         // too slow to be a default, and is only sent when asked for.
@@ -330,7 +303,6 @@ pub(crate) fn tuned(
         }
         None => base.codec,
     };
-    // The top picture.
     let (quality_w, quality_h, quality_fps) = base.mode();
     let custom = tuning.width.zip(tuning.height);
     let asked = (
@@ -376,7 +348,6 @@ pub(crate) fn tuned(
             |kbps| kbps.saturating_mul(1000),
         ),
     };
-    // One SVC stream, or the simulcast layers.
     let svc = tuning.scalability_mode.clone().filter(|_| {
         let ok = matches!(codec, VideoCodec::Vp9 | VideoCodec::Av1);
         if !ok {
@@ -466,9 +437,8 @@ pub(crate) fn tuned(
     )
 }
 
-/// The size and rate asked for. `Auto` is 1440p60 (plan Q12's cap until the
-/// human raises it); 4K60 is sent at 4K30 until LiveKit's NVENC takes it,
-/// unless `uncapped`.
+/// `Auto` is 1440p60; 4K60 is sent at 4K30 unless `uncapped` (see the module
+/// docs).
 fn hardware_mode(quality: VideoQuality, uncapped: bool) -> (u32, u32, u32) {
     match quality {
         VideoQuality::Hd720p30 => (1280, 720, 30),
@@ -479,12 +449,11 @@ fn hardware_mode(quality: VideoQuality, uncapped: bool) -> (u32, u32, u32) {
     }
 }
 
-/// `TWICECAT_VIDEO_UNCAPPED=1`: see the module docs.
 fn uncapped() -> bool {
     std::env::var_os("TWICECAT_VIDEO_UNCAPPED").is_some_and(|v| v == "1")
 }
 
-/// The size and rate asked for, capped at 1080p30. `Auto` is the cap.
+/// Capped at 1080p30; `Auto` is the cap.
 fn software_mode(quality: VideoQuality) -> (u32, u32, u32) {
     let (w, h, fps) = match quality {
         VideoQuality::Hd720p30 => (1280, 720, 30),

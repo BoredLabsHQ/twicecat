@@ -1,16 +1,5 @@
-//! The Info tab of the room panel (plan Q13, Task 12; restyled in UI/UX
-//! rework Task 15; moved from a modal into the room panel in UI review fixes
-//! Task 5). From the top: the room's picture and name, its topic in full, its
-//! address, whether it is encrypted (in words), how many members it has and
-//! its notification menu, all read-only. Below them are the fields the room's
-//! power levels allow (name, topic, picture), then turning encryption on and
-//! leaving. Each control works only when `RoomDetails.permissions` allows it.
-//!
-//! The two questions that cannot be undone (turn encryption on, leave) keep
-//! their confirmation: the button that asks sits at the left, in a different
-//! place from the one that confirms, which is red, has words, and sits at the
-//! right with at least [`tokens::M`] between it and **Cancel**. Esc cancels the
-//! question first and only then closes the panel.
+//! The Info tab of the room panel: the room's facts, then the controls its
+//! power levels allow (`RoomDetails.permissions`).
 
 use iced::widget::{Column, column, container, row, scrollable, text_input};
 use iced::{Element, Fill};
@@ -29,25 +18,19 @@ use crate::ui::kit::{
 use crate::ui::tokens;
 use crate::verification::elide_middle;
 
-/// Longest address shown, in characters; a longer one is cut in the middle,
-/// so its server name stays.
+/// A longer address is cut in the middle, so its server name stays.
 const ADDRESS_CHARS: usize = 128;
-/// Longest topic shown, in characters (Matrix allows far more than a page).
 const TOPIC_CHARS: usize = 2000;
-/// Most lines of the topic shown.
 const TOPIC_LINES: usize = 40;
-/// Side of the room's picture at the top of the tab.
 const PICTURE: f32 = 56.0;
-/// The note under the picture button of an encrypted room.
 pub const AVATAR_NOTE: &str =
     "Room pictures are stored unencrypted on the server, even in an encrypted room.";
-/// The warning before turning encryption on.
 pub const ENCRYPT_WARNING: &str = "Turning on encryption cannot be undone. Messages sent \
     before stay readable by the server, and bots or bridges that cannot use encryption may \
     stop working in this room.";
 
-/// The Info state of the selected room, only while it is that room's: a panel
-/// left over for another room is never drawn.
+/// The Info state, only while it is the selected room's: a panel left over for
+/// another room is never drawn.
 pub fn shown(app: &App) -> Option<&SettingsPanel> {
     app.rooms_ui
         .settings
@@ -55,7 +38,6 @@ pub fn shown(app: &App) -> Option<&SettingsPanel> {
         .filter(|panel| app.selected.as_ref() == Some(&panel.room))
 }
 
-/// The Info tab of the room panel.
 pub fn view(app: &App) -> Element<'_, Message> {
     match shown(app) {
         Some(panel) => card(app, panel),
@@ -66,8 +48,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 }
 
-/// The name of the panel's room as the room list has it (cleaned), or its
-/// ID, cut in the middle.
+/// The room list's name for the panel's room, or its ID.
 fn room_title(app: &App, panel: &SettingsPanel) -> String {
     app.rooms
         .iter()
@@ -78,8 +59,8 @@ fn room_title(app: &App, panel: &SettingsPanel) -> String {
         )
 }
 
-/// The Info tab's line on encryption. Only a room known to be unencrypted
-/// gets the warning; an unknown one gets no claim either way.
+/// Only a room known to be unencrypted gets the warning; an unknown one gets no
+/// claim either way.
 fn encryption_words(encryption: RoomEncryption) -> &'static str {
     match encryption {
         RoomEncryption::Encrypted => {
@@ -90,7 +71,6 @@ fn encryption_words(encryption: RoomEncryption) -> &'static str {
     }
 }
 
-/// The picture and the name of the room, then the read-only facts.
 fn summary<'a>(app: &'a App, panel: &'a SettingsPanel) -> Element<'a, Message> {
     let details = app
         .rooms_ui
@@ -206,20 +186,18 @@ fn card<'a>(app: &'a App, panel: &'a SettingsPanel) -> Element<'a, Message> {
     body = body.push(error_line(panel.error));
     body = body.push(divider());
     body = body.push(leave_section(app, panel));
-    // The scrollbar sits beside the content, not over it.
     scrollable(container(body).padding(iced::Padding::ZERO.right(tokens::M)))
         .height(Fill)
         .into()
 }
 
-/// `part`, or an empty slot: a column keeps its widget types as parts come
+/// An empty slot for `None`: the column keeps its widget types as parts come
 /// and go.
 fn slot<'a>(part: Option<Element<'a, Message>>) -> Element<'a, Message> {
     part.unwrap_or_else(|| iced::widget::space().into())
 }
 
-/// A question that cannot be undone: a titled card with its words, and
-/// **Cancel** then the red action, `tokens::M` apart.
+/// A question that cannot be undone, with **Cancel** and then the red action.
 fn question<'a>(
     title: &'static str,
     lines: Vec<String>,
@@ -273,8 +251,8 @@ fn encryption_section(
 
 fn leave_section<'a>(app: &'a App, panel: &SettingsPanel) -> Element<'a, Message> {
     if !panel.leave_ask {
-        // The question's button is at the left; the red **Leave** that
-        // confirms comes up at the right, so one click never does both.
+        // The red **Leave** that confirms comes up at the right, so a double
+        // click here never leaves.
         return row![danger_button(
             "Leave room\u{2026}",
             Some(msg(RoomsMessage::LeaveAsk))

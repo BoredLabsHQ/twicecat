@@ -1,15 +1,11 @@
-//! Playing a call cue from the call's tasks.
-
 use tokio::sync::watch;
 
 use crate::api::CallSounds;
 use crate::audio_session::{Voice, voice_control};
 use crate::call_sounds::{self, Cue};
 
-/// What a call's tasks need to play a cue: the call's voice engine and the
-/// live call-sound settings, so a change applies without a restart. Playing
-/// is local only: it queues the cue in the voice engine's playback and
-/// nothing is sent.
+/// Plays call cues from the call's tasks, locally only: nothing is sent. The
+/// settings are live, so a change applies without a restart.
 #[derive(Clone)]
 pub(crate) struct CueHandle {
     voice: Option<Voice>,
@@ -21,8 +17,8 @@ impl CueHandle {
         Self { voice, sounds }
     }
 
-    /// Plays `cue` if the current settings allow it (and 0 % is silent).
-    /// Returns whether it was queued. Never blocks: it only queues a command.
+    /// Plays `cue` if the current settings allow it; returns whether it was
+    /// queued. Never blocks.
     pub(crate) fn play(&self, cue: Cue) -> bool {
         let Some(voice) = &self.voice else {
             return false;

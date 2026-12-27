@@ -1,9 +1,8 @@
 //! Tracing setup for front ends.
 //!
-//! Nothing in the core logs tokens, passwords, passphrases, or message bodies.
-//! The SDK's own `debug` and `trace` levels can log request details, so keep
-//! them off outside of local debugging. Targets that carry call keys are off
-//! whatever the filter says.
+//! Nothing in the core logs tokens, passwords, passphrases or message bodies,
+//! but the SDK's `debug` and `trace` levels can log request details: use them
+//! only for local debugging.
 
 use thiserror::Error;
 use tracing_subscriber::EnvFilter;
@@ -11,30 +10,22 @@ use tracing_subscriber::filter::Directive;
 
 use crate::call::SECRET_LOG_TARGETS;
 
-/// Default filter: warnings from everything, info from the core.
 pub const DEFAULT_FILTER: &str = "warn,twicecat_core=info";
 
-/// Why [`init`] failed.
 #[derive(Debug, Error)]
 pub enum LogInitError {
-    /// `default_filter` is not a valid filter directive list.
     #[error("invalid default log filter")]
     InvalidDefaultFilter,
-    /// A global tracing subscriber is already installed.
     #[error("a tracing subscriber is already installed")]
     AlreadyInstalled,
 }
 
-/// The filter [`init`] installs: `env` (the value of `RUST_LOG`) if it is
-/// set, non-empty and valid, otherwise `default_filter`; either way with the
-/// targets that carry call keys turned off, even when `env` names them.
-///
-/// # Errors
-/// Fails if `default_filter` is invalid.
+/// The filter [`init`] installs: `env` (the value of `RUST_LOG`) when it is
+/// set, non-empty and valid, otherwise `default_filter`. The targets that carry
+/// call keys are off either way, even when `env` names them.
 pub fn filter(default_filter: &str, env: Option<&str>) -> Result<EnvFilter, LogInitError> {
     let default =
         EnvFilter::try_new(default_filter).map_err(|_| LogInitError::InvalidDefaultFilter)?;
-    // An unset, empty or invalid `RUST_LOG` is ignored rather than fatal.
     let chosen = match env
         .filter(|value| !value.is_empty())
         .map(EnvFilter::try_new)
@@ -42,7 +33,6 @@ pub fn filter(default_filter: &str, env: Option<&str>) -> Result<EnvFilter, LogI
         Some(Ok(from_env)) => from_env,
         _ => default,
     };
-    // A directive for the same target replaces the one already there.
     Ok(SECRET_LOG_TARGETS.iter().fold(chosen, |f, target| {
         f.add_directive(
             format!("{target}=off")
@@ -52,11 +42,7 @@ pub fn filter(default_filter: &str, env: Option<&str>) -> Result<EnvFilter, LogI
     }))
 }
 
-/// Installs a `fmt` subscriber on stderr. `RUST_LOG` overrides
-/// `default_filter` (use [`DEFAULT_FILTER`]).
-///
-/// # Errors
-/// Fails if `default_filter` is invalid or a global subscriber exists.
+/// Logs to stderr. `RUST_LOG` overrides `default_filter`.
 pub fn init(default_filter: &str) -> Result<(), LogInitError> {
     let env = std::env::var(EnvFilter::DEFAULT_ENV).ok();
     tracing_subscriber::fmt()

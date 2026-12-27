@@ -1,22 +1,14 @@
-//! A screen share's sound on Linux (plan Task 8): what other applications
-//! play, without our own call audio.
+//! A screen share's sound on Linux: what other applications play, without our own
+//! call audio.
 //!
-//! The portal's screen cast has no sound, and a sink's monitor would carry
-//! the call we play back too (the other people would hear themselves). So
-//! we open one stereo capture stream that the session manager leaves alone
-//! (`node.autoconnect = false`) and link it ourselves to the output ports
-//! of every application stream (`Stream/Output/Audio`) except our own
-//! process's. PipeWire mixes what is linked to an input port. Streams that
-//! come and go while sharing are followed from the registry.
+//! A sink's monitor would carry the call we play back too, so we open one stereo
+//! capture stream that the session manager leaves alone
+//! (`node.autoconnect = false`) and link it ourselves to every application's output
+//! stream but our own process's, following the registry as streams come and go.
 //!
-//! "Our process" is the one behind our capture stream's client, by the
-//! process ID PipeWire read from the socket (`pipewire.sec.pid`): every
-//! connection we make shares it, and it is the daemon's view, so it holds
-//! inside a Flatpak sandbox too (where our own `getpid` differs). Nothing is
-//! linked before it is known.
-//!
-//! The samples are handed over on the stream's thread (the main loop, not
-//! the real-time data loop), 48 kHz stereo `f32`, interleaved.
+//! Our process is the one behind our capture stream's client, by the process ID
+//! PipeWire read from the socket (`pipewire.sec.pid`): it also holds inside a
+//! Flatpak sandbox, where `getpid` differs. Nothing is linked before it is known.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,16 +33,14 @@ use pw::types::ObjectType;
 
 use crate::capture::CaptureError;
 
-/// The sample rate handed over.
 pub const SAMPLE_RATE: u32 = 48_000;
-/// Channels, interleaved.
+/// Interleaved.
 pub const CHANNELS: u32 = 2;
 
-/// Where the samples go: interleaved stereo at [`SAMPLE_RATE`], in blocks
-/// of the graph's size.
+/// Takes interleaved stereo at [`SAMPLE_RATE`], on the stream's thread (the main
+/// loop, not the real-time data loop).
 pub type AudioSink = Box<dyn FnMut(&[f32]) + Send>;
 
-/// A node we may link from or to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct NodeInfo {
     media_class: String,
@@ -58,7 +48,6 @@ struct NodeInfo {
     client: Option<u32>,
 }
 
-/// A port of a node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PortInfo {
     node: u32,
@@ -67,35 +56,34 @@ struct PortInfo {
     channel: String,
 }
 
-/// What we keep of the graph.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Graph {
-    /// Clients and their process, by ID.
+    /// Client ID to process ID.
     clients: BTreeMap<u32, u32>,
     nodes: BTreeMap<u32, NodeInfo>,
     ports: BTreeMap<u32, PortInfo>,
 }
 
-/// Which of our two input channels a source channel feeds.
+/// Which of our two input channels a source channel feeds. Mono, centre, LFE and
+/// unnamed ones feed both.
 fn sides(channel: &str) -> &'static [&'static str] {
     match channel {
         "FL" | "SL" | "RL" | "SIDE_L" | "REAR_L" => &["FL"],
         "FR" | "SR" | "RR" | "SIDE_R" | "REAR_R" => &["FR"],
-        // Mono, centre, LFE and the unnamed feed both.
         _ => &["FL", "FR"],
     }
 }
 
 impl Graph {
-    /// The process behind a node, when its client is known.
+    /// `None` while the node's client is not known.
     fn process_of(&self, node: u32) -> Option<u32> {
         let client = self.nodes.get(&node)?.client?;
         self.clients.get(&client).copied()
     }
 
-    /// The links we want: (output port, input port of `ours`), from every
-    /// application output stream that is not from our own process (the
-    /// one behind `ours`). None while that process is not known.
+    /// The links we want, as (output port, input port of `ours`): every
+    /// application output stream not from the process behind `ours`. A stream
+    /// whose process is not known yet waits, as it may be ours.
     fn wanted(&self, ours: u32) -> BTreeSet<(u32, u32)> {
         let Some(own) = self.process_of(ours) else {
             return BTreeSet::new();
@@ -114,7 +102,6 @@ impl Graph {
             let Some(node) = self.nodes.get(&port.node) else {
                 continue;
             };
-            // A stream whose process is not known yet waits: it may be ours.
             let process = self.process_of(port.node);
             if node.media_class != "Stream/Output/Audio" || process.is_none_or(|p| p == own) {
                 continue;
@@ -131,7 +118,7 @@ impl Graph {
     }
 }
 
-/// The share's sound, captured until dropped.
+/// Captures until dropped.
 pub struct ShareAudio {
     stop: pw::channel::Sender<()>,
     thread: Option<JoinHandle<()>>,
@@ -153,12 +140,7 @@ impl Drop for ShareAudio {
 }
 
 impl ShareAudio {
-    /// Starts capturing what other applications play; samples go to
-    /// `sink`.
-    ///
-    /// # Errors
-    /// [`CaptureError::Unavailable`] without a PipeWire daemon,
-    /// [`CaptureError::Failed`] when the stream cannot be made.
+    /// [`CaptureError::Unavailable`] without a PipeWire daemon.
     pub fn start(sink: AudioSink) -> Result<Self, CaptureError> {
         let (stop, stopped) = pw::channel::channel::<()>();
         let (ready_tx, ready) = mpsc::sync_channel(1);
@@ -202,7 +184,7 @@ fn format_param() -> Option<Vec<u8>> {
         .map(|(cursor, _)| cursor.into_inner())
 }
 
-/// Our links, kept alive (dropping a proxy destroys its link).
+/// Dropping a link's proxy destroys the link.
 #[derive(Default)]
 struct Linker {
     graph: Graph,
@@ -211,7 +193,6 @@ struct Linker {
 }
 
 impl Linker {
-    /// Makes the links the graph wants and drops the others.
     fn update(&mut self, core: &CoreRc) {
         let Some(ours) = self.ours else {
             return;
@@ -328,7 +309,6 @@ fn run(
                 let node = l.graph.nodes.remove(&id).is_some();
                 let port = l.graph.ports.remove(&id).is_some();
                 if node || port {
-                    // Links to a port that is gone are gone too.
                     l.links.retain(|(o, i), _| *o != id && *i != id);
                 }
             }

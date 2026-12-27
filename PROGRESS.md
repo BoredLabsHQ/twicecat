@@ -4942,3 +4942,9 @@ Plan: `docs/plans/clear-notifications-on-read.md`; ledger: `docs/plans/clear-not
 - [ ] Human: Copy puts the selection on the clipboard (greyed out with no selection); Select all highlights the whole block and a middle-click paste gives it.
 - [ ] Human: Esc closes the menu and does only that: with the menu and a dialog, the room switcher or the room panel open, the first Esc closes the menu and the layer stays open. Check it with a dialog, the switcher and the room panel.
 - [ ] Human: the menu looks right in the light, dark and a custom theme (surface, border, hover and disabled colours).
+
+## Code review steps (no plan; branch fix/code-review; 2026-12-27)
+
+A review of all source code (not tests, scripts or configuration): bugs, comments, duplicates and long functions.
+
+- [x] 1. Comments: only those that explain something hard to see in the code, above the function and short. A few small duplicates merged on the way. (review.1)

@@ -1,14 +1,11 @@
-//! Our own Vulkan device (plan Task 4): one compute queue for conversion
-//! and scaling, with the extensions DMA-BUF import needs where the driver
-//! has them. Uses `ash` 0.38 (Vulkan 1.3.281 headers).
+//! Our own Vulkan device: one compute queue, with the extensions DMA-BUF import
+//! needs where the driver has them.
 //!
-//! `unsafe`: every Vulkan call is FFI into the loader and driver. Handles
-//! passed to a call were made from this device (or its instance) and are
-//! alive; structures and their `p_next` chains live until the call
-//! returns. Objects are destroyed by the wrapper that made them, after the
-//! work using them has finished (the converter waits on a fence before
-//! reusing or dropping anything), and the device itself last, when
-//! the last `Arc<Shared>` goes.
+//! `unsafe`: every Vulkan call is FFI into the loader and driver. Handles passed to
+//! a call were made from this device (or its instance) and are alive; structures and
+//! their `p_next` chains live until the call returns. Objects are destroyed by the
+//! wrapper that made them, after the work using them has finished, and the device
+//! itself last, with the last `Arc<Shared>`.
 
 use std::{
     ffi::{CStr, c_char},
@@ -20,7 +17,6 @@ use ash::vk;
 
 use super::{GpuError, VkContext};
 
-/// A Vulkan device for conversion, scaling and DMA-BUF import.
 #[derive(Clone)]
 pub struct GpuDevice {
     pub(crate) shared: Arc<Shared>,
@@ -42,8 +38,8 @@ impl std::fmt::Debug for GpuDevice {
 )]
 pub(crate) struct DmaBuf {
     pub memory_fd: ash::khr::external_memory_fd::Device,
-    /// `VK_EXT_queue_family_foreign` is on: imported images are acquired
-    /// from the foreign queue family (otherwise the external one).
+    /// `VK_EXT_queue_family_foreign` is on: imported images come from the
+    /// foreign queue family, otherwise from the external one.
     pub foreign: bool,
 }
 
@@ -91,13 +87,8 @@ impl Drop for InstanceGuard {
 }
 
 impl GpuDevice {
-    /// Opens the GPU whose Vulkan device UUID is `uuid` (from
-    /// [`crate::probe`]), or the first GPU when `None`.
-    ///
-    /// # Errors
-    /// [`GpuError::NoVulkan`] without a loader or a Vulkan 1.3 device;
-    /// [`GpuError::NotSupported`] when the GPU lacks R8/RG8 storage images;
-    /// [`GpuError::Vulkan`] when the driver fails.
+    /// Opens the GPU with the Vulkan device UUID `uuid`, or the first one when
+    /// `None`. It needs Vulkan 1.3 and R8/RG8 storage images.
     pub fn open(uuid: Option<[u8; 16]>) -> Result<Self, GpuError> {
         // SAFETY: loads the system's Vulkan loader; nothing runs code from
         // it before `create_instance`.
@@ -218,37 +209,30 @@ impl GpuDevice {
         })
     }
 
-    /// The GPU's name as the driver gives it.
     pub fn name(&self) -> &str {
         &self.shared.name
     }
 
-    /// The Vulkan device UUID (as [`crate::probe::Gpu::uuid`]).
+    /// As [`crate::probe::Gpu::uuid`].
     pub fn uuid(&self) -> [u8; 16] {
         self.shared.uuid
     }
 
-    /// Whether DMA-BUF frames can be imported.
     pub fn can_import_dma_buf(&self) -> bool {
         self.shared.dma_buf.is_some()
     }
 
-    /// The DRM format modifiers of `fourcc` (a DRM fourcc such as
-    /// [`crate::gpu::XRGB8888`]) this device imports; empty when it imports
-    /// none.
+    /// The DRM format modifiers of `fourcc` this device imports; empty when it
+    /// imports none.
     #[cfg(target_os = "linux")]
     pub fn dma_buf_modifiers(&self, fourcc: u32) -> Vec<u64> {
         super::dmabuf::importable_modifiers(&self.shared, fourcc)
     }
 
-    /// Opens the GPU a desktop most likely renders on, for frames the
-    /// compositor shares as DMA-BUFs: the integrated GPU of a laptop with
-    /// two (compositors render there unless told otherwise), else the first.
-    /// A buffer from the other GPU fails to import and the capture falls
-    /// back to shared memory.
-    ///
-    /// # Errors
-    /// As [`GpuDevice::open`].
+    /// Opens the GPU a desktop most likely renders on, for the compositor's
+    /// DMA-BUFs: the integrated one of a laptop with two, else the first. A
+    /// buffer from another GPU fails to import and the capture falls back to
+    /// shared memory.
     pub fn open_for_capture() -> Result<Self, GpuError> {
         let gpus = crate::probe::vulkan_gpus();
         let integrated = gpus
@@ -275,8 +259,8 @@ fn compute_family(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Opt
 }
 
 impl Shared {
-    /// A memory type in `bits` with `required`, preferring one that also
-    /// has `preferred`.
+    /// A memory type in `bits` with `required`, and with `preferred` too when
+    /// there is one.
     pub fn memory_type(
         &self,
         bits: u32,
@@ -294,7 +278,6 @@ impl Shared {
         find(required | preferred).or_else(|| find(required))
     }
 
-    /// Allocates memory for `requirements`.
     pub fn allocate(
         &self,
         requirements: vk::MemoryRequirements,
@@ -315,7 +298,7 @@ impl Shared {
         ))
     }
 
-    /// Submits `cmd` to `queue` and signals `fence`.
+    /// Signals `fence` when `cmd` is done.
     pub fn submit(
         &self,
         queue: &Mutex<vk::Queue>,
@@ -332,8 +315,7 @@ impl Shared {
     }
 }
 
-/// A command pool with one command buffer and a fence, for one queue
-/// family.
+/// A command pool with one command buffer and a fence.
 pub(crate) struct Commands {
     shared: Arc<Shared>,
     pool: vk::CommandPool,
@@ -384,7 +366,6 @@ impl Commands {
         })
     }
 
-    /// Resets and begins the command buffer for one submission.
     pub fn begin(&mut self) -> Result<vk::CommandBuffer, GpuError> {
         if self.pending {
             self.wait()?;
@@ -405,7 +386,6 @@ impl Commands {
         Ok(self.cmd)
     }
 
-    /// Ends the command buffer and submits it to `queue`.
     pub fn submit(&mut self, queue: &Mutex<vk::Queue>) -> Result<(), GpuError> {
         // SAFETY: the buffer is recording (after `begin`).
         unsafe { self.shared.device.end_command_buffer(self.cmd) }.vk("end command buffer")?;
@@ -414,7 +394,7 @@ impl Commands {
         Ok(())
     }
 
-    /// Waits for the last submission (up to 2 s) and resets the fence.
+    /// Up to 2 s; resets the fence.
     pub fn wait(&mut self) -> Result<(), GpuError> {
         if !self.pending {
             return Ok(());
@@ -446,18 +426,18 @@ impl Drop for Commands {
     }
 }
 
-/// How the CPU uses a mapped buffer: the memory type follows (on Intel's
-/// iGPU the cached type is not coherent, and reading the coherent one,
-/// write-combined, made a 4K readback take 40 ms).
+/// How the CPU uses a mapped buffer; the memory type follows. On Intel's iGPU the
+/// cached type is not coherent, and reading the coherent one (write-combined) made
+/// a 4K readback take 40 ms.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Host {
-    /// The CPU writes, the GPU reads (coherent, write-combined is fine).
+    /// The CPU writes: coherent, write-combined is fine.
     Upload,
-    /// The GPU writes, the CPU reads (cached; invalidated before reads).
+    /// The CPU reads: cached, invalidated before reads.
     Readback,
 }
 
-/// A buffer and its memory, mapped when host-visible.
+/// Mapped when host-visible.
 pub(crate) struct Buffer {
     shared: Arc<Shared>,
     pub buffer: vk::Buffer,
@@ -474,8 +454,7 @@ pub(crate) struct Buffer {
 unsafe impl Send for Buffer {}
 
 impl Buffer {
-    /// A buffer of `size` bytes, mapped when `host` says how the CPU uses
-    /// it.
+    /// Mapped when `host` says how the CPU uses it.
     pub fn new(
         shared: &Arc<Shared>,
         size: u64,
@@ -534,7 +513,7 @@ impl Buffer {
         Ok(out)
     }
 
-    /// The mapped bytes, for writing before a submission.
+    /// For writing before a submission.
     pub fn bytes_mut(&mut self) -> &mut [u8] {
         assert!(!self.mapped.is_null(), "buffer is not host-visible");
         let len = usize::try_from(self.size).unwrap_or(usize::MAX);
@@ -556,8 +535,7 @@ impl Buffer {
         unsafe { self.shared.device.flush_mapped_memory_ranges(&[range]) }.vk("flush memory")
     }
 
-    /// The mapped bytes, for reading after the GPU wrote them and the
-    /// owner waited on its fence.
+    /// For reading, once the owner waited on the fence of the GPU's writes.
     pub fn bytes(&self) -> Result<&[u8], GpuError> {
         assert!(!self.mapped.is_null(), "buffer is not host-visible");
         if !self.coherent {
@@ -585,7 +563,6 @@ impl Drop for Buffer {
     }
 }
 
-/// An image, its memory and its views.
 pub(crate) struct Image {
     shared: Arc<Shared>,
     pub image: vk::Image,
@@ -595,8 +572,8 @@ pub(crate) struct Image {
 }
 
 impl Image {
-    /// An image in device memory with one view per entry of `views`
-    /// (format, aspect, array layer).
+    /// In device memory, with one view per (format, aspect, array layer) of
+    /// `views`.
     pub fn new(
         shared: &Arc<Shared>,
         info: &vk::ImageCreateInfo<'_>,
@@ -638,7 +615,7 @@ impl Image {
         Ok(out)
     }
 
-    /// An image that owns memory made elsewhere (DMA-BUF import).
+    /// Owns memory made elsewhere (DMA-BUF import).
     #[cfg(target_os = "linux")]
     pub fn from_parts(
         shared: &Arc<Shared>,
@@ -656,7 +633,7 @@ impl Image {
     }
 }
 
-/// A 2D view of one array layer of `image`.
+/// A 2D view of one array layer.
 pub(crate) fn view(
     shared: &Shared,
     image: vk::Image,
@@ -693,7 +670,6 @@ impl Drop for Image {
     }
 }
 
-/// An image barrier for `cmd` (synchronization2).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn barrier(
     shared: &Shared,

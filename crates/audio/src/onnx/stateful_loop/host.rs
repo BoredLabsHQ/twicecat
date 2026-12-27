@@ -1,5 +1,4 @@
-//! The state on the host: fed to the session and fetched back on each call
-//! (the CPU, accelerators without a device loop, or when capture fails).
+//! The state on the host, fed to the session and fetched back on each call.
 
 use std::ops::Range;
 use std::path::Path;
@@ -10,7 +9,6 @@ use ort::value::Tensor;
 use super::{LoopSpec, session_config, state_len};
 use crate::onnx::{Accelerator, open_session};
 
-/// The state on the host, fed and fetched on each call.
 pub(super) struct HostLoop {
     session: Session,
     names: [String; 2],
@@ -18,7 +16,7 @@ pub(super) struct HostLoop {
     rows: usize,
     /// Every row's, one after the other.
     state: Vec<f32>,
-    /// The output's and the next state's places in the model's outputs.
+    /// Places of the output and the next state in the model's outputs.
     outputs: [usize; 2],
 }
 
@@ -77,7 +75,6 @@ impl HostLoop {
         Ok(())
     }
 
-    /// Back to the initial (zero) state for `rows`.
     pub(super) fn reset(&mut self, rows: Range<usize>) -> Result<(), String> {
         let len = self.state.len() / self.rows;
         self.state[rows.start * len..rows.end * len].fill(0.0);

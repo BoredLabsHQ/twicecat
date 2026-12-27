@@ -1,9 +1,5 @@
-//! On-demand avatar thumbnails through the SDK media API.
-//!
-//! An avatar ID is untrusted text (it comes from room state). It is parsed as
-//! an MXC URI before anything else happens, and only the parsed value reaches
-//! the SDK, which builds the request URL itself. The image bytes are never
-//! logged.
+//! On-demand avatar thumbnails. An avatar ID is untrusted room state: only its
+//! parsed MXC URI reaches the SDK, and the image bytes are never logged.
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -19,28 +15,22 @@ use tokio::task::JoinSet;
 
 use crate::api::{AvatarId, AvatarImage, CoreEvent};
 
-/// Largest avatar the core hands out (thumbnail or original).
+/// Thumbnail or original.
 pub(crate) const MAX_AVATAR_BYTES: usize = 1024 * 1024;
-/// Fetches running at the same time.
 pub(crate) const MAX_CONCURRENT_FETCHES: usize = 4;
-/// IDs looked at per `FetchAvatars` command; the rest are ignored, so a huge
-/// list cannot stall the command loop.
+/// The rest are ignored, so a huge list cannot stall the command loop.
 pub(crate) const MAX_IDS_PER_COMMAND: usize = 256;
-/// Client-side deadline for one fetch. The SDK's media download has no timeout
-/// of its own (matrix-sdk 0.21.0 media.rs:990 sets `Duration::MAX`).
+/// The SDK's media download has no timeout of its own.
 pub(crate) const FETCH_DEADLINE: Duration = Duration::from_secs(20);
 /// Most IDs remembered as in flight or answered; the set is cleared when full.
 pub(crate) const MAX_SEEN: usize = 4096;
-/// Longest accepted ID in bytes. Real MXC URIs are far shorter; the bound
-/// also keeps the validator's length arithmetic in range.
+/// In bytes. Real MXC URIs are far shorter.
 pub(crate) const MAX_ID_LEN: usize = 255;
 
-/// Parses an avatar ID as `mxc://server/media`; anything else is `None`.
-///
-/// Server names `localhost`-suffixed (`*.localhost`, any case) are refused: the
-/// SDK serves `mxc://send-queue.localhost/<txn>` from the local media store
-/// (matrix-sdk 0.21.0 media.rs, `is_local_uri` :753), i.e. the user's own
-/// pending uploads. The bare name `localhost` (a local homeserver) stays valid.
+/// Refuses anything but `mxc://server/media`, and `*.localhost` servers: the
+/// SDK serves `mxc://send-queue.localhost/<txn>`, the user's own pending
+/// uploads, from its local store. The bare name `localhost` (a local
+/// homeserver) stays valid.
 pub(crate) fn parse_avatar_id(id: &AvatarId) -> Option<OwnedMxcUri> {
     let raw = id.as_str();
     if raw.len() > MAX_ID_LEN {
@@ -57,7 +47,7 @@ pub(crate) fn parse_avatar_id(id: &AvatarId) -> Option<OwnedMxcUri> {
     }
 }
 
-/// Takes at most [`MAX_IDS_PER_COMMAND`] IDs and drops repeats, keeping order.
+/// Keeps the order.
 pub(crate) fn bounded_unique(ids: Vec<AvatarId>) -> Vec<AvatarId> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -73,28 +63,23 @@ pub(crate) fn bounded_unique(ids: Vec<AvatarId>) -> Vec<AvatarId> {
     out
 }
 
-/// Where image bytes come from. Production uses the SDK media API; tests
-/// use a fake.
+/// Tests use a fake.
 pub(crate) trait Fetcher: Send + Sync + 'static {
     /// Fetches the 96x96 thumbnail of an already validated MXC URI.
     fn fetch(&self, mxc: &OwnedMxcUri) -> impl Future<Output = Result<Vec<u8>, ()>> + Send;
 }
 
-/// Fetches through `Client::media().get_media_content` with the cache on.
 pub(crate) struct SdkFetcher(pub(crate) Client);
 
 impl Fetcher for SdkFetcher {
+    /// Asks for a thumbnail only, never the original, and stops reading at
+    /// [`MAX_AVATAR_BYTES`]. The SDK's error text is dropped: it can quote
+    /// server data.
     async fn fetch(&self, mxc: &OwnedMxcUri) -> Result<Vec<u8>, ()> {
-        // Thumbnails only: the server bounds their size, the original file
-        // would be bounded by nothing.
         let request = MediaRequestParameters {
             source: MediaSource::Plain(mxc.clone()),
             format: MediaFormat::Thumbnail(MediaThumbnailSettings::new(uint!(96), uint!(96))),
         };
-        // The SDK builds the request URL from the parsed URI. Its error text
-        // is dropped: it can quote server data.
-        // A server that sends more than an avatar can be is not read to the
-        // end: the capped fetcher of the client stops at the limit.
         crate::media_fetch::with_cap(
             u64::try_from(MAX_AVATAR_BYTES).unwrap_or(u64::MAX),
             self.0
@@ -107,9 +92,8 @@ impl Fetcher for SdkFetcher {
     }
 }
 
-/// The thumbnail, within `deadline`; anything empty, over [`MAX_AVATAR_BYTES`],
-/// failed or too slow is unavailable. There is no fallback to the original
-/// file.
+/// `None` for anything empty, over [`MAX_AVATAR_BYTES`], failed or too slow;
+/// there is no fallback to the original file.
 pub(crate) async fn fetch_capped<F: Fetcher>(
     f: &F,
     mxc: &OwnedMxcUri,
@@ -122,18 +106,17 @@ pub(crate) async fn fetch_capped<F: Fetcher>(
     (!bytes.is_empty() && bytes.len() <= MAX_AVATAR_BYTES).then(|| AvatarImage::from(bytes))
 }
 
-/// Answers `ids` with "unavailable" (no session to fetch with).
+/// For when there is no session to fetch with.
 pub(crate) async fn answer_unavailable(ids: Vec<AvatarId>, events: &mpsc::Sender<CoreEvent>) {
     for id in bounded_unique(ids) {
-        // A dropped receiver just means nobody listens any more.
         let _ = events.send(CoreEvent::Avatar { id, image: None }).await;
     }
 }
 
-/// In-flight and answered avatar requests of one session.
+/// The avatar requests of one session.
 pub(crate) struct Avatars {
-    /// In flight or answered with an image. Shared with the tasks, which
-    /// remove their ID when the fetch fails so that it can be asked again.
+    /// In flight or answered with an image. A failed fetch removes its ID, so
+    /// that it can be asked for again.
     seen: Arc<Mutex<HashSet<AvatarId>>>,
     deadline: Duration,
     tasks: JoinSet<()>,
@@ -154,18 +137,14 @@ impl Avatars {
         }
     }
 
-    /// Starts answering `ids`. Never waits: every answer is sent from a task.
-    ///
-    /// IDs in flight or answered with an image get no second answer; an ID
-    /// whose fetch failed or timed out may be asked for again. At most
-    /// [`MAX_IDS_PER_COMMAND`] IDs are looked at.
+    /// Never waits: every answer is sent from a task. IDs in flight or answered
+    /// with an image get no second answer; a failed one may be asked for again.
     pub(crate) fn request<F: Fetcher>(
         &mut self,
         ids: Vec<AvatarId>,
         fetcher: &Arc<F>,
         events: &mpsc::Sender<CoreEvent>,
     ) {
-        // Reap finished tasks so the set does not grow without bound.
         while self.tasks.try_join_next().is_some() {}
         for id in bounded_unique(ids) {
             {
@@ -189,14 +168,13 @@ impl Avatars {
             let seen = Arc::clone(&self.seen);
             let deadline = self.deadline;
             self.tasks.spawn(async move {
-                // The permit covers only the fetch, not the send below.
                 let image = match permits.acquire_owned().await {
                     Ok(_permit) => fetch_capped(&*fetcher, &mxc, deadline).await,
                     Err(_) => None,
                 };
                 if image.is_none() {
-                    // Forget the failure before announcing it, so a request
-                    // sent on seeing the answer is not deduplicated.
+                    // Before announcing the failure, so a request sent on
+                    // seeing the answer is not deduplicated.
                     seen.lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .remove(&id);
@@ -206,10 +184,8 @@ impl Avatars {
         }
     }
 
-    /// Aborts every task and forgets all answers (logout, shutdown).
     pub(crate) async fn stop(&mut self) {
         self.tasks.abort_all();
-        // Aborted tasks end with a cancellation error; that is expected.
         while self.tasks.join_next().await.is_some() {}
         self.seen
             .lock()

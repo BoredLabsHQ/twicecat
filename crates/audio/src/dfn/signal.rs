@@ -1,7 +1,6 @@
-//! One voice's signal side of DeepFilterNet3: the STFT, the features the
-//! networks take, and the filters their outputs drive. The networks run
-//! between [`Dsp::analyse`] and [`Dsp::synthesise`], reading and writing
-//! [`NetIo`]; nothing here allocates once made.
+//! One voice's signal side of DeepFilterNet3. The networks run between
+//! [`Dsp::analyse`] and [`Dsp::synthesise`], reading and writing [`NetIo`];
+//! nothing here allocates once made.
 
 use std::collections::VecDeque;
 
@@ -13,14 +12,12 @@ use super::{MAX_DB_DF, MAX_DB_ERB, MIN_DB};
 use crate::AudioError;
 use crate::frame::{FRAME_LEN, Frame};
 
-/// What the network's local SNR estimate asks for in a frame.
+/// What the local SNR estimate asks for in a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Stages {
-    /// Apply the ERB gains.
     pub gains: bool,
-    /// The frame is noise only: silence it.
+    /// Noise only: silence the frame.
     pub zero_gains: bool,
-    /// Apply the deep filter.
     pub deep_filter: bool,
 }
 
@@ -48,17 +45,16 @@ impl Stages {
     }
 }
 
-/// The networks' input and output for one frame of one voice, kept from
-/// frame to frame.
+/// The networks' input and output for one frame of one voice.
 pub(crate) struct NetIo {
-    /// In: the ERB features.
+    /// In.
     pub erb: Vec<f32>,
-    /// In: the complex features, real parts then imaginary ones.
+    /// In: real parts, then imaginary ones.
     pub feat_spec: Vec<f32>,
-    /// Out: the ERB gains, when the stages ask for them.
+    /// Out, when the stages ask for them.
     pub gains: Vec<f32>,
-    /// Out: the deep filter's coefficients, `[bin][tap]` as interleaved
-    /// real and imaginary parts, when the stages ask for them.
+    /// Out, when the stages ask for them: `[bin][tap]`, interleaved real and
+    /// imaginary parts.
     pub coefs: Vec<f32>,
     /// Out: the local SNR estimate, dB.
     pub lsnr: f32,
@@ -75,18 +71,17 @@ impl NetIo {
         }
     }
 
-    /// The stages this frame's local SNR asks for.
     pub(crate) fn stages(&self) -> Stages {
         Stages::of(self.lsnr)
     }
 }
 
-/// Values in the deep filter's coefficients (interleaved complex).
+/// Interleaved complex values.
 pub(crate) fn coefficient_len(cfg: &Config) -> usize {
     cfg.nb_df * cfg.df_order * 2
 }
 
-/// Copies `values` into `out`, which must be as long.
+/// Fails unless `values` is as long as `out`.
 pub(crate) fn fill(
     out: &mut [f32],
     values: impl ExactSizeIterator<Item = f32>,
@@ -111,7 +106,6 @@ pub(crate) fn mix_back(limit_db: f32) -> Option<f32> {
     }
 }
 
-/// See the module docs.
 pub(crate) struct Dsp {
     stft: Stft,
     features: Features,
@@ -120,7 +114,7 @@ pub(crate) struct Dsp {
     pub(crate) net: NetIo,
     /// Spectra for the ERB gains: the target frame is `df_order - 1`.
     enhanced: VecDeque<Vec<Complex32>>,
-    /// Noisy spectra for the deep filter, oldest first.
+    /// For the deep filter, oldest first.
     noisy: VecDeque<Vec<Complex32>>,
     out: Vec<Complex32>,
     lookahead: usize,
@@ -151,8 +145,7 @@ impl Dsp {
         }
     }
 
-    /// Back to silence before the first frame, without allocating (a new
-    /// voice in a `DeepFilterBank` row).
+    /// Without allocating: a new voice in a `DeepFilterBank` row.
     #[cfg(feature = "onnxruntime")]
     pub(crate) fn reset(&mut self) {
         self.stft.reset();
@@ -165,13 +158,11 @@ impl Dsp {
         self.net.lsnr = 0.0;
     }
 
-    /// Most attenuation applied, dB (100 or more: no limit).
+    /// dB (100 or more: no limit).
     pub(crate) fn set_attenuation_limit(&mut self, db: f32) {
         self.mix_back = mix_back(db);
     }
 
-    /// Takes one frame in: its spectrum, and the networks' input in
-    /// [`NetIo`].
     pub(crate) fn analyse(&mut self, cfg: &Config, frame: &Frame) {
         self.stft.analysis(&frame[..], &mut self.spec);
         for ring in [&mut self.enhanced, &mut self.noisy] {
@@ -190,8 +181,7 @@ impl Dsp {
         }
     }
 
-    /// Applies the networks' outputs in [`NetIo`] and writes the cleaned
-    /// frame (it comes out a hop and the lookahead late).
+    /// The frame comes out a hop and the lookahead late.
     pub(crate) fn synthesise(&mut self, cfg: &Config, frame: &mut Frame) {
         let stages = self.net.stages();
         let order = cfg.df_order;
@@ -215,8 +205,7 @@ impl Dsp {
         self.stft.synthesis(&self.out, &mut frame[..]);
     }
 
-    /// How late the output is, in samples: one hop for the STFT, plus the
-    /// networks' lookahead.
+    /// One hop for the STFT, plus the networks' lookahead.
     pub(crate) fn latency_samples(&self) -> usize {
         FRAME_LEN * (1 + self.lookahead)
     }

@@ -1,12 +1,9 @@
-//! The ringtone (Phase 6 call UI plan, Task 4, decision Q3b): while a
-//! direct call rings and this device is not in a call, a tone plays on the
-//! output device at the master volume.
+//! The ringtone: a tone on the output device while a direct call rings and this
+//! device is not in a call.
 //!
 //! The call watcher says whether a ring should sound
-//! ([`CallWatch::loud`](crate::call::watcher::CallWatch::loud)), the engine says
-//! whether it may and where ([`RingGate`]); [`Ringer`] opens a playback-only
-//! device while both agree and closes it as soon as they don't. The tone is
-//! made here (two sines, 440 and 480 Hz, one second on and two off, the North
+//! ([`CallWatch::loud`](crate::call::watcher::CallWatch::loud)), the engine
+//! whether it may and where ([`RingGate`]). The tone is synthesised (the North
 //! American ring), so there is no sound file to ship or license.
 
 use std::f32::consts::TAU;
@@ -18,29 +15,24 @@ use twicecat_audio::{AudioIo, Frame, FrameProcessor, IoConfig, SAMPLE_RATE};
 use crate::api::{AudioBackend, AudioSettings};
 use crate::audio_session::Virtual;
 
-/// The two frequencies of the tone, Hz.
 const TONES_HZ: [f32; 2] = [440.0, 480.0];
-/// How long the tone sounds, then the whole cycle, in samples.
+/// How long the tone sounds, then the whole cycle.
 const ON_SAMPLES: u32 = SAMPLE_RATE;
 const CYCLE_SAMPLES: u32 = 3 * SAMPLE_RATE;
-/// Fade in and out over 10 ms, so the tone starts and stops without a click.
+/// Fades in and out, so the tone starts and stops without a click.
 const FADE_SAMPLES: u32 = SAMPLE_RATE / 100;
-/// The level of each sine at 100 % volume: both together peak at 0.3
-/// (about -10 dBFS), loud enough to hear from across a room without
-/// startling someone wearing headphones.
+/// Of each sine at 100 % volume. Both together peak at 0.3 (about -10 dBFS):
+/// loud enough to hear from across a room without startling someone wearing
+/// headphones.
 const LEVEL: f32 = 0.15;
 
-/// What the engine allows: no ringtone during a call or when turned off, and
-/// the device and volume it plays at.
+/// Whether the engine allows the tone, and the device and volume it plays at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RingGate {
-    /// This device is joining or in a call.
+    /// Joining counts too.
     pub(crate) in_call: bool,
-    /// [`AudioSettings::ringtone`].
     pub(crate) enabled: bool,
-    /// [`AudioSettings::output_device`].
     pub(crate) output_device: Option<String>,
-    /// [`AudioSettings::output_volume_percent`].
     pub(crate) volume_percent: u16,
 }
 
@@ -63,18 +55,17 @@ impl RingGate {
         }
     }
 
-    /// The device and volume the tone plays with, when it may play.
+    /// The device and volume, when the tone may play.
     fn playable(&self) -> Option<(Option<String>, u16)> {
         (self.enabled && !self.in_call).then(|| (self.output_device.clone(), self.volume_percent))
     }
 }
 
-/// The ring tone, one 10 ms frame at a time.
 #[derive(Debug)]
 pub(crate) struct Tone {
     /// Position in the cycle, in samples.
     at: u32,
-    /// The level of each sine.
+    /// Of each sine.
     gain: f32,
 }
 
@@ -109,8 +100,7 @@ impl FrameProcessor for Tone {
     }
 }
 
-/// Plays the ringtone while the watcher's `loud` and the engine's gate
-/// agree. Stop it with [`Ringer::stop`].
+/// Plays the ringtone while the watcher's `loud` and the engine's gate agree.
 pub(crate) struct Ringer {
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
@@ -130,7 +120,7 @@ impl Ringer {
         }
     }
 
-    /// Stops the tone and waits until the device is closed.
+    /// Returns once the device is closed.
     pub(crate) async fn stop(mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
@@ -139,7 +129,6 @@ impl Ringer {
     }
 }
 
-/// A tone playing, and what it was opened with.
 struct Playing {
     io: AudioIo,
     with: (Option<String>, u16),
@@ -174,7 +163,8 @@ async fn run(
     }
 }
 
-/// Opens the output device with the tone; `None` (logged) when it fails.
+/// `None` (logged) when it fails. The audio crate's messages are fixed text (no
+/// user data).
 async fn open((device, volume): &(Option<String>, u16), backend: &AudioBackend) -> Option<AudioIo> {
     let tone = Tone::new(*volume);
     let config = IoConfig {
@@ -195,7 +185,6 @@ async fn open((device, volume): &(Option<String>, u16), backend: &AudioBackend) 
             tracing::info!("ringtone playing");
             Some(io)
         }
-        // The audio crate's messages are fixed text (no user data).
         Ok(Err(e)) => {
             tracing::warn!("the ringtone could not play: {e}");
             None
@@ -207,7 +196,7 @@ async fn open((device, volume): &(Option<String>, u16), backend: &AudioBackend) 
     }
 }
 
-/// Closes the device off the async threads (dropping it joins its thread).
+/// Dropping the device joins its thread, so it happens off the async threads.
 async fn close(io: AudioIo) {
     let _ = tokio::task::spawn_blocking(move || drop(io)).await;
     tracing::info!("ringtone stopped");

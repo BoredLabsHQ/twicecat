@@ -1,10 +1,5 @@
-//! Room avatars: bounded decoding of untrusted thumbnails, the per-session
-//! request bookkeeping, and the initials placeholder (plan Q11, Task 11).
-//!
-//! Avatar bytes come from other users through the homeserver, so they are
-//! never handed to the renderer as they are. [`decode_avatar`] decodes them
-//! here, with explicit limits on dimensions and memory, into plain pixels;
-//! anything that fails shows the placeholder.
+//! Room avatars. The bytes come from other users, so they are decoded here with
+//! limits on size and memory, and anything that fails shows the initials.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Cursor;
@@ -16,28 +11,25 @@ use twicecat_core::api::{AvatarId, AvatarImage, RoomId};
 
 use crate::text_safety;
 
-/// The widest or tallest avatar accepted, in pixels. The core asks for 96 px
-/// thumbnails; this leaves room for servers that return larger ones.
+/// In pixels. The core asks for 96 px thumbnails; this leaves room for servers
+/// that return larger ones.
 pub const MAX_AVATAR_SIDE: u32 = 512;
 
-/// The most memory the decoder may use for one avatar, in bytes. A
-/// `MAX_AVATAR_SIDE` square in RGBA is 1 MiB; the rest is decoder scratch.
+/// In bytes. A `MAX_AVATAR_SIDE` square in RGBA is 1 MiB; the rest is decoder
+/// scratch.
 pub const MAX_DECODE_ALLOC: u64 = 8 * 1024 * 1024;
 
-/// The most avatar IDs sent in one `FetchAvatars`. Rows beyond it stay
-/// unrequested and are sent by a later list change or scroll.
+/// The most IDs in one `FetchAvatars`; the rest go with a later list change.
 pub const MAX_REQUEST_BATCH: usize = 128;
 
-/// The most decoded avatars kept. The cap limits decoded images only: every
-/// ID is still requested once per session (`requested` is a set of IDs, not
-/// images), and the core never answers an ID twice. An evicted avatar falls
-/// back to its initials until logout or [`Avatars::clear`].
+/// Limits decoded images only. An evicted avatar is not requested again: it
+/// shows its initials until [`Avatars::clear`].
 pub const MAX_CACHED: usize = 512;
 
-/// What the placeholder shows for an empty or letterless name.
+/// For an empty or letterless name.
 pub const NEUTRAL_INITIALS: &str = "?";
 
-/// Fills of the initials placeholder; white text reads on every one.
+/// White text reads on every one.
 pub const PLACEHOLDER_COLORS: [Color; 8] = [
     Color::from_rgb(0.76, 0.22, 0.20),
     Color::from_rgb(0.80, 0.38, 0.05),
@@ -49,13 +41,10 @@ pub const PLACEHOLDER_COLORS: [Color; 8] = [
     Color::from_rgb(0.72, 0.22, 0.52),
 ];
 
-/// What is known about one avatar.
 #[derive(Clone)]
 pub enum AvatarState {
-    /// Decoded and ready to draw.
     Ready(Handle),
-    /// The core had no image, or the bytes failed validation. Not retried
-    /// this session.
+    /// No image, or the bytes failed validation. Not retried this session.
     Unavailable,
 }
 
@@ -68,10 +57,7 @@ impl std::fmt::Debug for AvatarState {
     }
 }
 
-/// The avatar bookkeeping of one session.
-///
-/// Every avatar ID is requested at most once per session: an ID that is in
-/// flight, answered, or answered with `None` is never asked for again, so
+/// Every ID is requested at most once per session, whatever the answer, so
 /// scrolling cannot cause a retry storm against a failing homeserver.
 #[derive(Default)]
 pub struct Avatars {
@@ -92,8 +78,7 @@ impl std::fmt::Debug for Avatars {
 }
 
 impl Avatars {
-    /// Of `ids`, those not requested yet (each once, in order, at most
-    /// [`MAX_REQUEST_BATCH`]), now marked as requested.
+    /// Marks the returned IDs as requested; at most [`MAX_REQUEST_BATCH`].
     pub fn take_unrequested(&mut self, ids: impl IntoIterator<Item = AvatarId>) -> Vec<AvatarId> {
         let mut fresh = Vec::new();
         for id in ids {
@@ -107,9 +92,7 @@ impl Avatars {
         fresh
     }
 
-    /// Stores the core's answer for `id`. An answer for an ID that was never
-    /// requested is ignored. Bytes that fail [`decode_avatar`] count as
-    /// unavailable.
+    /// Ignores an ID that was never requested.
     pub fn answer(&mut self, id: &AvatarId, image: Option<AvatarImage>) {
         if !self.requested.contains(id) {
             return;
@@ -130,17 +113,14 @@ impl Avatars {
         }
     }
 
-    /// What is known about `id`, if it was answered.
     pub fn state(&self, id: &AvatarId) -> Option<&AvatarState> {
         self.states.get(id)
     }
 
-    /// How many IDs were requested this session.
     pub fn requested_len(&self) -> usize {
         self.requested.len()
     }
 
-    /// Forgets everything (logout, expired session).
     pub fn clear(&mut self) {
         self.requested.clear();
         self.states.clear();
@@ -148,10 +128,9 @@ impl Avatars {
     }
 }
 
-/// Decodes untrusted avatar bytes into an image handle of plain RGBA pixels,
-/// or `None` when the bytes are not a PNG, JPEG or WebP image, are corrupt,
-/// or exceed [`MAX_AVATAR_SIDE`] or [`MAX_DECODE_ALLOC`]. The limits are
-/// checked from the header, before the pixel buffer is allocated.
+/// Decodes untrusted bytes; PNG, JPEG and WebP only. The limits are checked from
+/// the header, before the pixel buffer is allocated. The result is a centered
+/// square, so the round clip covers the whole circle.
 pub fn decode_avatar(bytes: &[u8]) -> Option<Handle> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -168,8 +147,6 @@ pub fn decode_avatar(bytes: &[u8]) -> Option<Handle> {
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
     reader.limits(limits);
     let mut rgba = reader.decode().ok()?.into_rgba8();
-    // A centered square, so the round clip of the picture covers the circle
-    // and not only the smaller rectangle a wide or tall picture would fill.
     let (width, height) = rgba.dimensions();
     let side = width.min(height);
     if width != height {
@@ -180,12 +157,9 @@ pub fn decode_avatar(bytes: &[u8]) -> Option<Handle> {
     Some(Handle::from_rgba(side, side, rgba.into_raw()))
 }
 
-/// Up to two uppercase initials for the placeholder, from the first two words
-/// of `name`, which must already be sanitised (see
-/// [`crate::room_list::row_name`]). A leading `#`, `@` or `!` is skipped. A
-/// word counts only if it starts with a letter or digit, so emoji and marks
-/// never produce a half glyph; with no such word the result is
-/// [`NEUTRAL_INITIALS`].
+/// Up to two uppercase initials from the first two words of a sanitised `name`.
+/// A word counts only if it starts with a letter or digit, so emoji and marks
+/// never produce a half glyph.
 ///
 /// ```
 /// use twicecat_app::avatars::initials;
@@ -216,10 +190,8 @@ pub fn initials(name: &str) -> String {
     }
 }
 
-/// The placeholder fill for a room: stable for the same ID, from
-/// [`PLACEHOLDER_COLORS`].
+/// Stable for the same ID: FNV-1a, so it does not depend on the standard hasher.
 pub fn placeholder_color(room_id: &RoomId) -> Color {
-    // FNV-1a, so the choice does not depend on the standard hasher.
     let hash = room_id
         .as_str()
         .bytes()

@@ -1,13 +1,8 @@
-//! The room list of a space as collapsible sections (sidebar plan, decision 4,
-//! Task 8): where each room goes, the rolled-up badge of a collapsed section,
-//! and the windowing of a list whose lines differ in height.
+//! The room list of a space as collapsible sections: where each room goes, the
+//! badge of a collapsed section, and the windowing of lines that differ in
+//! height. [`App::sections_shown`] says when it replaces the flat list.
 //!
-//! Sections show only with a space selected, the All tab, a blank search and
-//! the expanded list ([`App::sections_shown`]). Anything else keeps the flat
-//! list of `room_list`.
-//!
-//! Room names and IDs belong to people: nothing here logs them, and no
-//! `Debug` of a type here shows one.
+//! No `Debug` here shows a room's ID or a name.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -25,29 +20,20 @@ use crate::ui::tokens::Density;
 
 #[cfg(test)]
 thread_local! {
-    /// How many times [`build`] ran on this thread (tests count rebuilds).
     static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How many times [`build`] ran on this thread.
 #[cfg(test)]
 pub(crate) fn build_runs() -> usize {
     BUILDS.with(std::cell::Cell::get)
 }
 
-/// One line of the sectioned list. `Debug` shows no room: a room's ID and name
-/// belong to people and must not reach a log.
 #[derive(Clone, PartialEq)]
 pub enum Line<'a> {
-    /// The header of a section.
     Header(Header<'a>),
-    /// A room.
     Room(&'a RoomSummary),
-    /// The hint under an empty custom section.
     EmptyHint(SectionKey),
-    /// A person in a voice room's call, under the room.
     Participant(Person<'a>),
-    /// "and N more" after [`MAX_PEOPLE_SHOWN`] people of a voice room.
     More(More<'a>),
 }
 
@@ -63,25 +49,18 @@ impl std::fmt::Debug for Line<'_> {
     }
 }
 
-/// How many people of a voice room's call are drawn under it; the rest are
-/// "and N more".
+/// The rest are "and N more".
 pub const MAX_PEOPLE_SHOWN: usize = 8;
 
-/// One person in a voice room's call. `Debug` shows only the marks: a user
-/// ID, a name and a room ID belong to people.
 #[derive(Clone, PartialEq)]
 pub struct Person<'a> {
-    /// The voice room.
     pub room: &'a RoomId,
-    /// Who: the core's view.
     pub member: &'a CallMemberView,
-    /// The name to draw: [`crate::calls::member_names`] of the room's people
-    /// (the user ID is a remote server's raw string and the name may be
-    /// missing or shared, so it is worked out once for the whole room).
+    /// From [`crate::calls::member_names`], worked out for the whole room, as
+    /// names can be missing or shared.
     pub name: String,
-    /// Speaking now: known only for the call this device is in.
+    /// This and `muted` are known only for the call this device is in.
     pub speaking: bool,
-    /// Muted: known only for the call this device is in.
     pub muted: bool,
 }
 
@@ -94,12 +73,9 @@ impl std::fmt::Debug for Person<'_> {
     }
 }
 
-/// The "and N more" line of a voice room. `Debug` shows only the number.
 #[derive(Clone, PartialEq)]
 pub struct More<'a> {
-    /// The voice room (a click selects it).
     pub room: &'a RoomId,
-    /// How many people are not drawn.
     pub hidden: usize,
 }
 
@@ -111,23 +87,17 @@ impl std::fmt::Debug for More<'_> {
     }
 }
 
-/// Height of a person's line under a voice room, comfortable.
 pub const PERSON_HEIGHT: f32 = 28.0;
-/// Height of a person's line under a voice room, compact.
 pub const COMPACT_PERSON_HEIGHT: f32 = 26.0;
 
-/// The header of a section. `Debug` of the key hides a room ID; the name is
-/// not shown by `Debug`.
 #[derive(Clone, PartialEq)]
 pub struct Header<'a> {
-    /// Which section.
     pub key: SectionKey,
-    /// The name as stored or reported: sub-space names come from other
-    /// people and pass through `text_safety` where they are drawn.
+    /// As stored or reported: pass it through `text_safety` before drawing,
+    /// since sub-space names come from other people.
     pub name: &'a str,
-    /// Whether the section is collapsed.
     pub collapsed: bool,
-    /// The rolled-up badge of its rooms: [`Badge::None`] unless collapsed.
+    /// [`Badge::None`] unless collapsed.
     pub badge: Badge,
 }
 
@@ -141,46 +111,30 @@ impl std::fmt::Debug for Header<'_> {
     }
 }
 
-/// Height of a section header, comfortable.
 pub const HEADER_HEIGHT: f32 = 32.0;
-/// Height of a section header, compact.
 pub const COMPACT_HEADER_HEIGHT: f32 = 28.0;
-/// Height of the hint under an empty custom section, comfortable.
 pub const HINT_HEIGHT: f32 = 36.0;
-/// Height of the hint under an empty custom section, compact.
 pub const COMPACT_HINT_HEIGHT: f32 = 32.0;
 
-/// The words under an empty custom section.
 pub const EMPTY_HINT: &str = "Drop or move rooms here";
 
-/// One section while the rooms are being placed.
 struct Bucket<'a> {
     key: SectionKey,
     name: &'a str,
-    /// Hidden while empty (every section but the user's own).
+    /// Every section but the user's own.
     hide_empty: bool,
-    /// The rooms with their sort key: the order the user gave in Starred and
-    /// custom sections, else the order of the list.
+    /// With their sort key: the user's order in Starred and custom sections,
+    /// else the order of the list.
     rooms: Vec<(usize, &'a RoomSummary)>,
 }
 
-/// Places the rooms of `space` in sections and returns the lines to draw
-/// (decision 4).
+/// Places the rooms of `space` in sections and returns the lines to draw.
 ///
-/// `spaces` are all the spaces the core reports: the level 1 ones whose ID is
-/// among `space.rooms` are its sub-spaces. `rooms` are the rooms of the list
-/// in its own (recent activity) order. Each room is placed once, in the first
-/// of: Starred, Favourites (the room's `m.favourite` tag), a custom section,
-/// Low priority (`m.lowpriority`), its sub-space's section, Direct messages
-/// (when it is a DM), Channels. The default order of the sections is Starred,
-/// Favourites, Channels, the sub-spaces, the custom sections, Direct messages
-/// and Low priority (plan L4). Spaces are never rows, and the selected
-/// space's own ID, which a level 1 space lists among its rooms, is left out.
-/// Every section but a custom one is hidden while empty; an empty custom one
-/// is followed by [`Line::EmptyHint`]. A collapsed section keeps its header,
-/// with the badge of its rooms, and drops its rooms (but see [`build_open`]).
-/// Inside a section the user does not order, text rooms come first and voice
-/// rooms after them, each group in the chosen order (plan C3).
+/// A room goes in the first that applies: Starred, Favourites (`m.favourite`),
+/// a custom section, Low priority (`m.lowpriority`), its sub-space, Direct
+/// messages, Channels. The sub-spaces are the level 1 `spaces` among
+/// `space.rooms`; spaces are never rows. Only custom sections show while empty.
+/// In a section the user does not order, voice rooms come after text rooms.
 pub fn build<'a>(
     space: &'a SpaceView,
     spaces: &'a [SpaceView],
@@ -190,12 +144,7 @@ pub fn build<'a>(
     build_with(space, spaces, rooms, layout, None)
 }
 
-/// [`build`] that also lists, under each voice room (`is_call_room`) of an
-/// expanded section, the people `calls` knows are in its call: one
-/// [`Line::Participant`] each, at most [`MAX_PEOPLE_SHOWN`], then a
-/// [`Line::More`]. Their marks come from `calls` for the call this device is
-/// in only. A collapsed section hides them with its rooms. `None` draws no
-/// people (the drop planner's defaults).
+/// [`build`] that also lists the people of each voice room's call under it.
 pub fn build_with<'a>(
     space: &'a SpaceView,
     spaces: &'a [SpaceView],
@@ -206,9 +155,8 @@ pub fn build_with<'a>(
     build_sorted(space, spaces, rooms, layout, calls, Sorting::default())
 }
 
-/// [`build_with`] with the rooms of every section the user does not order
-/// (all but Starred and the custom ones) put in `sorting`'s order (plan L2).
-/// Starred and the custom sections keep the user's order under every setting.
+/// [`build_with`] in `sorting`'s order, which Starred and the custom sections
+/// ignore.
 pub fn build_sorted<'a>(
     space: &'a SpaceView,
     spaces: &'a [SpaceView],
@@ -220,11 +168,8 @@ pub fn build_sorted<'a>(
     build_open(space, spaces, rooms, layout, calls, sorting, None)
 }
 
-/// [`build_sorted`] for the list as it is drawn: `selected` is the open
-/// room. A collapsed section still draws it, and the voice room of the call
-/// this device is in with that room's people, after its header; any other room
-/// of the section stays hidden and only counts in the header's badge (plan
-/// C4).
+/// The list as it is drawn. A collapsed section still draws the `selected` room
+/// and the voice room of this device's call; its badge counts them all.
 pub fn build_open<'a>(
     space: &'a SpaceView,
     spaces: &'a [SpaceView],
@@ -241,11 +186,8 @@ pub fn build_open<'a>(
     build_placed(space, spaces, rooms, layout, calls, sorting, placing)
 }
 
-/// The lines with no layout and no tags: every room in the section that is
-/// its default one (Channels, a sub-space or Direct messages), whatever
-/// Matrix tags it carries. A drop uses it to tell which section is a room's
-/// own default one, also for a room that is drawn in Favourites or Low
-/// priority now.
+/// Every room in its default section, whatever its tags, so a drop can tell
+/// where a room belongs.
 pub fn build_defaults<'a>(
     space: &'a SpaceView,
     spaces: &'a [SpaceView],
@@ -266,17 +208,13 @@ pub fn build_defaults<'a>(
     )
 }
 
-/// How [`build_placed`] places and draws the rooms.
 #[derive(Clone, Copy)]
 struct Placing<'a> {
-    /// Whether a room's Favourite and Low priority tags place it (always,
-    /// except for [`build_defaults`]).
+    /// Whether a room's Favourite and Low priority tags place it.
     tags: bool,
-    /// The open room, which a collapsed section keeps drawn.
     selected: Option<&'a RoomId>,
 }
 
-/// [`build_sorted`] with the choices of `placing`.
 fn build_placed<'a>(
     space: &'a SpaceView,
     spaces: &'a [SpaceView],
@@ -290,8 +228,7 @@ fn build_placed<'a>(
     #[cfg(test)]
     BUILDS.with(|n| n.set(n.get() + 1));
     let own = &space.id;
-    // The sub-spaces: level 1 children of a level 0 space. A level 1 space
-    // has none, whatever its list holds.
+    // A level 1 space has no sub-spaces, whatever its list holds.
     let held: HashSet<&RoomId> = space.rooms.iter().collect();
     let mut seen_subs: HashSet<&RoomId> = HashSet::new();
     let subs: Vec<&SpaceView> = if space.level == 0 {
@@ -304,8 +241,8 @@ fn build_placed<'a>(
     } else {
         Vec::new()
     };
-    // Which sub-space holds a room (the first one, in the core's order). A
-    // sub-space's own ID and the selected space's are not rooms.
+    // The first sub-space that holds each room, in the core's order. A space's
+    // own ID is not a room.
     let mut sub_of: HashMap<&RoomId, &RoomId> = HashMap::new();
     for sub in &subs {
         for id in &sub.rooms {
@@ -330,7 +267,7 @@ fn build_placed<'a>(
         }
     }
 
-    // The sections in their default order.
+    // In their default order.
     let mut buckets: Vec<Bucket<'a>> = Vec::new();
     let mut slot: HashMap<SectionKey, usize> = HashMap::new();
     let mut add = |key: SectionKey, name: &'a str, hide_empty: bool| {
@@ -382,17 +319,16 @@ fn build_placed<'a>(
     }
     for bucket in &mut buckets {
         if matches!(bucket.key, SectionKey::Starred | SectionKey::Custom(_)) {
-            // The user's own order, whatever the sort setting.
             bucket.rooms.sort_by_key(|(at, _)| *at);
         } else if !sorting.is_default() {
-            // Low priority last is a rule of the flat list only (plan L3).
+            // Low priority last is a rule of the flat list only.
             let refs: Vec<&RoomSummary> = bucket.rooms.iter().map(|(_, room)| *room).collect();
             let picked = order(&refs, sorting.by, sorting.unread_first, false);
             bucket.rooms = picked.into_iter().map(|i| bucket.rooms[i]).collect();
         }
         if !matches!(bucket.key, SectionKey::Starred | SectionKey::Custom(_)) {
-            // Voice after text (plan C3): a stable partition, so each group
-            // keeps the order the sort gave it.
+            // Voice after text; stable, so each group keeps the order the sort
+            // gave it.
             let (voice, text): (Vec<_>, Vec<_>) =
                 bucket.rooms.iter().partition(|(_, room)| voice_badge(room));
             bucket.rooms = text.into_iter().chain(voice).copied().collect();
@@ -420,8 +356,6 @@ fn build_placed<'a>(
             badge,
         }));
         if is_collapsed {
-            // It keeps the open room and the room of this device's call,
-            // with its people (plan C4); the badge above counts them all.
             for (_, room) in &bucket.rooms {
                 if selected == Some(&room.id) || call_room == Some(&room.id) {
                     push_room(&mut lines, room, calls);
@@ -440,7 +374,6 @@ fn build_placed<'a>(
     lines
 }
 
-/// The line of `room`, and under a voice room the people of its call.
 fn push_room<'a>(lines: &mut Vec<Line<'a>>, room: &'a RoomSummary, calls: Option<&'a CallModel>) {
     lines.push(Line::Room(room));
     if let Some(calls) = calls.filter(|_| room.is_call_room) {
@@ -448,14 +381,12 @@ fn push_room<'a>(lines: &mut Vec<Line<'a>>, room: &'a RoomSummary, calls: Option
     }
 }
 
-/// The people of `room`'s call under its line: at most [`MAX_PEOPLE_SHOWN`]
-/// and then "and N more".
 fn push_people<'a>(lines: &mut Vec<Line<'a>>, room: &'a RoomSummary, calls: &'a CallModel) {
     let Some(members) = calls.members.get(&room.id) else {
         return;
     };
-    // Over everyone in the call, not only those drawn, so a name does not
-    // change when someone behind "and N more" joins or leaves.
+    // Over everyone in the call, so a name does not change when someone behind
+    // "and N more" joins or leaves.
     let names = crate::calls::member_names(members);
     for (member, name) in members.iter().zip(names).take(MAX_PEOPLE_SHOWN) {
         let (speaking, muted) = calls.member_marks(&room.id, &member.user_id);
@@ -475,9 +406,9 @@ fn push_people<'a>(lines: &mut Vec<Line<'a>>, room: &'a RoomSummary, calls: &'a 
     }
 }
 
-/// The sections to draw, in order: the stored order for the keys it names
-/// (unknown ones are skipped, and kept in the file), and each drawn section it
-/// does not name right after the section that precedes it by default.
+/// The stored order for the keys it names; any other drawn section goes right
+/// after the one that precedes it by default. Unknown stored keys are skipped
+/// here and kept in the file.
 fn section_order(buckets: &[Bucket<'_>], layout: Option<&SpaceLayout>) -> Vec<SectionKey> {
     let defaults: Vec<&SectionKey> = buckets
         .iter()
@@ -503,10 +434,8 @@ fn section_order(buckets: &[Bucket<'_>], layout: Option<&SpaceLayout>) -> Vec<Se
     order
 }
 
-/// The badge of a collapsed section over its rooms: `badge_for`'s priority
-/// (highlights, then notifications, then a dot) over the sums. Muted rooms
-/// are left out, as the core leaves them out of a space's totals; the sums
-/// saturate.
+/// `badge_for`'s priority over the sums. Muted rooms are left out, as the core
+/// leaves them out of a space's totals.
 pub fn section_badge(rooms: &[&RoomSummary]) -> Badge {
     let (mut notifications, mut highlights, mut unread) = (0u64, 0u64, false);
     for room in rooms {
@@ -528,7 +457,6 @@ pub fn section_badge(rooms: &[&RoomSummary]) -> Badge {
     }
 }
 
-/// The sections the lines draw, in order: what a move up or down swaps among.
 pub fn drawn_sections(lines: &[Line<'_>]) -> Vec<SectionKey> {
     lines
         .iter()
@@ -539,14 +467,10 @@ pub fn drawn_sections(lines: &[Line<'_>]) -> Vec<SectionKey> {
         .collect()
 }
 
-/// Where a room is drawn.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Spot {
-    /// The section that holds it.
     pub section: SectionKey,
-    /// The rooms drawn in that section, in order.
     pub rooms: Vec<RoomId>,
-    /// Its place among them.
     pub index: usize,
 }
 
@@ -560,8 +484,7 @@ impl std::fmt::Debug for Spot {
     }
 }
 
-/// Where `room` is drawn, or `None` when no line shows it (its section is
-/// collapsed, or it is not in the list).
+/// `None` when its section hides it, or it is not in the list.
 pub fn spot_of(lines: &[Line<'_>], room: &RoomId) -> Option<Spot> {
     let mut section: Option<&SectionKey> = None;
     let mut rooms: Vec<RoomId> = Vec::new();
@@ -594,7 +517,6 @@ pub fn spot_of(lines: &[Line<'_>], room: &RoomId) -> Option<Spot> {
     })
 }
 
-/// The height of `line` in `density`.
 pub fn line_height(line: &Line<'_>, density: Density) -> f32 {
     match (line, density) {
         (Line::Header(_), Density::Comfortable) => HEADER_HEIGHT,
@@ -607,8 +529,7 @@ pub fn line_height(line: &Line<'_>, density: Density) -> f32 {
     }
 }
 
-/// The top of every line and, last, the total height: `lines.len() + 1`
-/// prefix sums.
+/// The top of every line, then the total height.
 pub fn line_offsets(lines: &[Line<'_>], density: Density) -> Vec<f32> {
     let mut offsets = Vec::with_capacity(lines.len() + 1);
     let mut top = 0.0_f32;
@@ -620,12 +541,9 @@ pub fn line_offsets(lines: &[Line<'_>], density: Density) -> Vec<f32> {
     offsets
 }
 
-/// The lines to build for a scrollable showing `viewport_h` pixels at
-/// `offset_y`: those that cross the viewport, plus `overscan` on each side.
-/// `offsets` are the prefix sums of [`line_offsets`]; two binary searches
-/// find the ends. NaN and negative inputs count as zero and a stale offset
-/// is clamped to the last page, as [`crate::room_list::visible_range`] does
-/// (both use the same clamping), so the range never leaves the lines.
+/// The lines in the viewport plus `overscan` on each side. `offsets` come from
+/// [`line_offsets`]; the inputs are made safe as in
+/// [`crate::room_list::visible_range`].
 pub fn visible_lines(
     offsets: &[f32],
     offset_y: f32,
@@ -636,8 +554,6 @@ pub fn visible_lines(
         return 0..0;
     };
     let (offset, viewport) = clamp_window(offset_y, viewport_h, offsets[len]);
-    // The first line whose bottom is below the top of the viewport, and the
-    // first whose top is at or below its bottom.
     let first = offsets[1..].partition_point(|bottom| *bottom <= offset);
     let last = offsets[..len].partition_point(|top| *top < offset + viewport);
     let start = first.saturating_sub(overscan).min(len);
@@ -645,8 +561,8 @@ pub fn visible_lines(
     start..end
 }
 
-/// The heights of the spacers above and below the built `range` of lines, so
-/// the scrollable's content stays as tall as all the lines.
+/// The heights above and below the built `range`, so the content stays as tall
+/// as all the lines.
 pub fn line_spacers(offsets: &[f32], range: &Range<usize>) -> (f32, f32) {
     let total = offsets.last().copied().unwrap_or(0.0);
     let top = offsets.get(range.start).copied().unwrap_or(0.0);
@@ -654,17 +570,12 @@ pub fn line_spacers(offsets: &[f32], range: &Range<usize>) -> (f32, f32) {
     (top, (total - end).max(0.0))
 }
 
-/// The load-all rule: in sectioned mode every room of the space is needed to
-/// place it, so another page is asked for whenever the core says there are
-/// more rooms than are loaded (the caller sends it once per loaded length).
+/// Sections load every page: every room of the space is needed to place them.
 pub fn must_load_all(len: usize, total: Option<u32>) -> bool {
     total.is_some_and(|total| usize::try_from(total).unwrap_or(usize::MAX) > len)
 }
 
 impl App {
-    /// Whether the room list shows sections now: a space is selected, the tab
-    /// is All, the search is blank and the list is expanded (not the rail).
-    /// Anything else keeps the flat list.
     pub fn sections_shown(&self) -> bool {
         self.query.tab == RoomListTab::All
             && self.query.search.trim().is_empty()
@@ -676,7 +587,7 @@ impl App {
                 .is_some_and(|id| self.spaces.contains(id))
     }
 
-    /// The lines of the sectioned list; `None` while the list is flat.
+    /// `None` while the list is flat.
     pub fn section_lines(&self) -> Option<Vec<Line<'_>>> {
         if !self.sections_shown() {
             return None;
@@ -698,9 +609,7 @@ impl App {
         ))
     }
 
-    /// The lines of the sectioned list with no layout and no tags: every room
-    /// in its default section, and every section open. A drop uses it to tell which
-    /// section is a room's own default one; `None` while the list is flat.
+    /// [`build_defaults`] of the list shown; `None` while it is flat.
     pub(crate) fn default_section_lines(&self) -> Option<Vec<Line<'_>>> {
         if !self.sections_shown() {
             return None;
@@ -710,9 +619,8 @@ impl App {
         Some(build_defaults(space, self.spaces.spaces(), &self.rooms))
     }
 
-    /// The rooms as the list draws them, in order: the list itself while it
-    /// is flat, else the room lines of the sections, so a room in a
-    /// collapsed section is not among them. The room-stepping keys walk this.
+    /// What the room-stepping keys walk: a room hidden by a collapsed section
+    /// is not in it.
     pub(crate) fn rooms_as_drawn(&self) -> Cow<'_, [RoomSummary]> {
         match self.section_lines() {
             None => match self.flat_order() {

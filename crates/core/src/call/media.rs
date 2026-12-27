@@ -1,21 +1,11 @@
-//! Call media over LiveKit, one connection per SFU (Element Call's
-//! multi-SFU mode): ours publishes the processed microphone, on the others
-//! we only subscribe. Each connection plays the remote audio tracks of the
-//! members expected there through the voice engine's mixer, and tracks who
-//! speaks and who is muted. Ours also announces our microphone's cleaning
-//! in a data message ([`super::cleaning::ANNOUNCE_KEY`]), and each reads
-//! what the others say about theirs.
+//! Call media over LiveKit, one connection per SFU (Element Call's multi-SFU
+//! mode): ours publishes, on the others we only subscribe.
 //!
-//! A LiveKit identity is the member's `user:device` (session memberships).
-//! A participant may send two audio tracks, its voice and the sound of a
-//! screen share (Element Call): each plays as its own source, and only the
-//! voice is cleaned and counts as muted.
-//! A participant that is not an active member on that SFU is not played:
-//! the call services hand out tokens to any Matrix user (as Element Call,
-//! which only shows participants matching a membership).
-//!
-//! Video tracks go to the call's [`Videos`]: received ones from every
-//! connection, ours from the connection that publishes (`video`).
+//! A LiveKit identity is the member's `user:device`. A participant may send two
+//! audio tracks, its voice and the sound of a screen share: each plays as its
+//! own source, and only the voice is cleaned and counts as muted. A participant
+//! that is not an active member on that SFU is not played: the call services
+//! hand out tokens to any Matrix user.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,27 +47,24 @@ use crate::api::{
 };
 use crate::audio_session::{self, Voice};
 
-/// How long one attempt to open the SFU's signalling websocket may take.
-/// LiveKit's own default is 5 s, too short on a slow or lossy link (TCP,
-/// TLS and the upgrade over a 700 ms round trip with packet loss);
-/// livekit-client, which Element Call uses, allows 15 s.
+/// One attempt to open the SFU's signalling websocket. LiveKit's own 5 s is too
+/// short on a slow or lossy link; livekit-client, which Element Call uses,
+/// allows 15 s.
 const SIGNAL_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long `Room::connect` may take, LiveKit's own retries included.
+/// LiveKit's own retries included.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
 /// Buffer inside the LiveKit audio source, ms (multiple of 10).
 const SOURCE_QUEUE_MS: u32 = 50;
-/// How often what senders say about their voice is read again: a track's
-/// flags change without an event.
+/// How often what senders say about their voice is read again: a track's flags
+/// change without an event.
 const CLAIM_RECHECK: Duration = Duration::from_secs(2);
 /// Wait before announcing again after the SFU refused or timed out.
 const ANNOUNCE_RETRY: Duration = Duration::from_secs(5);
-/// Our announcement is sent again this often: a newcomer's first message
-/// can reach no one (sent before the others could take it; seen with
-/// LiveKit 1.13.11), and nothing else would repeat it. A few bytes each.
+/// Our announcement is repeated this often: a newcomer's first message can
+/// reach no one (seen with LiveKit 1.13.11), and nothing else would repeat it.
 const ANNOUNCE_REFRESH: Duration = Duration::from_secs(10);
 
-/// Who speaks, who is muted and whose voice is cleaned, by LiveKit
-/// identity (`user:device`).
+/// By LiveKit identity (`user:device`).
 #[derive(Debug, Default)]
 pub(crate) struct MediaFlags {
     /// Active speakers per SFU connection: each room reports only its own.
@@ -100,25 +87,23 @@ pub(crate) struct SharedFlags {
     pub changed: Arc<Notify>,
 }
 
-/// What a connection reports, with its SFU (call service URL).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MediaNotice {
     Reconnecting,
     Reconnected,
     /// The SFU connection is gone for good.
     Disconnected,
-    /// Our membership is gone from the room state; the call is trying to
-    /// join again.
+    /// Our membership is gone from the room state; the call is trying to join
+    /// again.
     MembershipGone,
-    /// Our membership is back.
     MembershipBack,
-    /// Our membership is gone and cannot come back: the homeserver
-    /// `refused` us (token, permission), or it could not be reached in time.
+    /// Our membership cannot come back: the homeserver `refused` us (token,
+    /// permission), or it could not be reached in time.
     MembershipLost {
         refused: bool,
     },
     /// The hardware encoder of our track of this kind stopped, or LiveKit
-    /// replaced it (`video`).
+    /// replaced it.
     EncoderLost(VideoKind),
 }
 
@@ -126,13 +111,12 @@ pub(crate) enum MediaNotice {
 /// change.
 pub(crate) type Expected = watch::Receiver<BTreeSet<String>>;
 
-/// The microphone side of the connection that publishes.
 pub(crate) struct Publish {
     pub outgoing: Option<Outgoing>,
     pub bitrate_kbps: u16,
     /// In an encrypted call: the index of our current key. LiveKit's native
-    /// encryptor uses the index it was given (0 by default), not the latest
-    /// key set, so a rotation has to be applied to our track's cryptor.
+    /// encryptor uses the index it was given (0 by default), not the latest key
+    /// set, so a rotation has to be applied to our track's cryptor.
     pub key_index: Option<watch::Receiver<i32>>,
     /// What we announce under [`ANNOUNCE_KEY`] (`None`: nothing).
     pub announce: watch::Receiver<Option<&'static str>>,
@@ -161,7 +145,6 @@ pub(crate) fn user_of(identity: &str) -> &str {
     identity.rsplit_once(':').map_or(identity, |(user, _)| user)
 }
 
-/// `frame` as 16-bit samples, clipped, into `out`.
 fn to_i16(frame: &twicecat_audio::Frame, out: &mut [i16; FRAME_LEN]) {
     for (o, s) in out.iter_mut().zip(frame) {
         *o = (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
@@ -172,7 +155,6 @@ fn volume_of(volumes: &UserVolumes, identity: &str, feed: Feed) -> u16 {
     user_volume(volumes, &UserId::from(user_of(identity)), feed.sound())
 }
 
-/// What a remote audio track carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Feed {
     /// The microphone, or a track that names no source.
@@ -190,7 +172,6 @@ impl Feed {
         }
     }
 
-    /// Which per-user volume it plays at.
     fn sound(self) -> SoundSource {
         match self {
             Self::Voice => SoundSource::Voice,
@@ -199,17 +180,16 @@ impl Feed {
     }
 }
 
-/// A participant's track: its identity and what the track carries.
 type TrackKey = (String, Feed);
 
-/// The subscribed remote audio tracks of one connection and the ones
-/// playing: exactly those of expected identities.
+/// The subscribed remote audio tracks of one connection, and the ones playing:
+/// exactly those of expected identities.
 #[derive(Default)]
 struct Players {
     tracks: HashMap<TrackKey, RemoteAudioTrack>,
     playing: HashMap<TrackKey, (SourceId, JoinHandle<()>)>,
     expected: BTreeSet<String>,
-    /// Cleans the voices that play (shared by the call's connections).
+    /// Shared by the call's connections.
     cleaning: Option<Cleaning>,
 }
 
@@ -226,13 +206,12 @@ impl Players {
         }
     }
 
-    /// Forgets every track of `identity`.
     fn forget(&mut self, identity: &str) {
         self.tracks.retain(|(id, _), _| id != identity);
     }
 
-    /// Starts and stops mixer sources so that exactly the subscribed tracks
-    /// of expected identities play.
+    /// Starts and stops mixer sources so that exactly the subscribed tracks of
+    /// expected identities play.
     fn reconcile(&mut self, voice: Option<&Voice>, volumes: &UserVolumes) {
         let stale: Vec<TrackKey> = self
             .playing
@@ -277,15 +256,11 @@ impl Players {
     }
 }
 
-/// Where the frames of one of our tracks come from.
 pub(crate) enum VideoSource {
-    /// The test pattern, made at the size sent.
     Pattern,
-    /// A capture, already running.
     Captured(Captured),
 }
 
-/// What makes the frames of a track being sent.
 enum Frames {
     Pattern(PatternSender),
     Captured {
@@ -296,12 +271,10 @@ enum Frames {
     },
 }
 
-/// What to do with one of our tracks when the hold on our sending (our call
-/// membership is gone) is `held`, given whether the track `muted` now and
-/// whether the hold muted it (`ours`): `Some(true)` mutes it (and it is then
-/// ours), `Some(false)` unmutes it (ours no more), `None` leaves it. A track
-/// the user turned off is never turned on again, and one we muted is only
-/// restored by us.
+/// Whether to mute (`Some(true)`) or unmute (`Some(false)`) one of our tracks
+/// for the hold on our sending (our call membership is gone), given whether it
+/// is `muted` now and whether the hold muted it (`ours`). A track the user
+/// turned off is never turned on again.
 fn hold_step(held: bool, muted: bool, ours: bool) -> Option<bool> {
     match (held, muted, ours) {
         (true, false, _) => Some(true),
@@ -310,7 +283,6 @@ fn hold_step(held: bool, muted: bool, ours: bool) -> Option<bool> {
     }
 }
 
-/// One of our video tracks, on the connection that publishes.
 struct SentVideo {
     /// Muted by the hold, see [`hold_step`].
     held: bool,
@@ -326,12 +298,11 @@ struct SentVideo {
 const ENCODER_DRAIN: Duration = Duration::from_millis(150);
 
 impl SentVideo {
-    /// Stops the frames and lets the encoder finish its last ones. LiveKit's
-    /// NVENC encoder aborts the process when a frame it encoded can no
-    /// longer be sent (it returns an error after handing the frame over,
-    /// and libwebrtc's simulcast adapter then pops an empty queue; webrtc-sys
-    /// 0.3.49 `src/nvidia/h264_encoder_impl.cpp:347-352`), which is what
-    /// unpublishing or closing the room while frames still come does.
+    /// Stops the frames and lets the encoder finish its last ones. In
+    /// webrtc-sys 0.3.49 LiveKit's NVENC encoder aborted the process when a
+    /// frame it encoded could no longer be sent, which unpublishing or closing
+    /// the room while frames still come causes; 0.4.2 no longer returns that
+    /// error.
     async fn stop_frames(self) -> (VideoTrackId, LocalVideoTrack) {
         match self.frames {
             Frames::Pattern(sender) => sender.stop().await,
@@ -345,10 +316,8 @@ impl SentVideo {
     }
 }
 
-/// LiveKit's publish options for our track of `kind` sent as `sending`:
-/// the encoder named (never LiveKit's `Auto`, see `encoder`), the codec, the
-/// top layer's bitrate and framerate, and our two lower layers in place of
-/// LiveKit's defaults (plan Q12), which it lists low first.
+/// Names the encoder (never LiveKit's `Auto`, see `encoder`) and gives our
+/// lower layers in place of LiveKit's defaults, which it lists low first.
 fn video_options(kind: VideoKind, sending: &Sending) -> TrackPublishOptions {
     let preset = |l: &twicecat_video::ladder::Layer| {
         VideoPreset::new(
@@ -385,16 +354,12 @@ fn video_options(kind: VideoKind, sending: &Sending) -> TrackPublishOptions {
     }
 }
 
-/// One SFU connection.
 pub(crate) struct SfuConnection {
     /// The call service URL this SFU belongs to.
     key: String,
     room: Room,
-    /// Our microphone, on the connection that publishes.
     track: Option<LocalAudioTrack>,
-    /// Our camera and our screen share, on the connection that publishes.
     videos_sent: HashMap<VideoKind, SentVideo>,
-    /// The sound of our screen share, while it sends one.
     share_sound: Option<SentShareSound>,
     /// Our call membership is gone: nothing of ours is sent.
     held: bool,
@@ -405,25 +370,21 @@ pub(crate) struct SfuConnection {
     tasks: Vec<JoinHandle<()>>,
 }
 
-/// What a connection needs besides its SFU access.
 #[derive(Clone)]
 pub(crate) struct ConnectionShared {
-    /// The call's frame encryption (one key provider for all SFUs), in an
-    /// encrypted room.
+    /// One key provider for all SFUs; set in an encrypted room.
     pub encryption: Option<E2eeOptions>,
     pub voice: Option<Voice>,
     pub volumes: UserVolumes,
     pub flags: SharedFlags,
     pub cleaning: Cleaning,
-    /// The call's video tracks.
     pub videos: Videos,
     pub notices: mpsc::Sender<(String, MediaNotice)>,
 }
 
 impl SfuConnection {
-    /// Connects to the SFU of the call service `key`, plays the expected
-    /// members' audio and, with `publish`, publishes the microphone (fed
-    /// from its `outgoing`).
+    /// Connects to the SFU of the call service `key` and plays the expected
+    /// members' audio; with `publish`, publishes the microphone.
     pub(crate) async fn connect(
         key: String,
         sfu: &SfuAccess,
@@ -480,8 +441,8 @@ impl SfuConnection {
                         audio_encoding: Some(AudioEncoding {
                             max_bitrate: u64::from(publish.bitrate_kbps) * 1000,
                         }),
-                        // Opus DTX (near-free silence) and RED (redundant
-                        // packets against loss), both on by default in LiveKit.
+                        // DTX: near-free silence. RED: redundant packets
+                        // against loss.
                         dtx: true,
                         red: true,
                         ..TrackPublishOptions::default()
@@ -491,7 +452,7 @@ impl SfuConnection {
             if published.is_err() {
                 // The room keeps its connection (and its subscriptions to
                 // everyone's media) until it is closed: dropping it is not
-                // enough in livekit 0.9.5.
+                // enough (livekit 0.15.0).
                 let _ = room.close().await;
                 return Err(CoreError::Call("could not publish the microphone".into()));
             }
@@ -544,12 +505,10 @@ impl SfuConnection {
         })
     }
 
-    /// Publishes our camera or screen share at `quality` from `source`,
-    /// encoded by LiveKit as `sending` says (encoder, codec, simulcast
-    /// layers). Replaces the track of that kind we already send. A captured
-    /// source is published at its own size when it fits in what `sending`
-    /// allows, else scaled down to fit (keeping its shape); a capture that
-    /// cannot be published is stopped.
+    /// Replaces the track of that kind we already send. A captured source is
+    /// published at its own size when it fits in what `sending` allows, else
+    /// scaled down to fit (keeping its shape); a capture that cannot be
+    /// published is stopped.
     pub(crate) async fn start_video(
         &mut self,
         kind: VideoKind,
@@ -590,8 +549,8 @@ impl SfuConnection {
                 return Err(CoreError::Call("could not publish the video".into()));
             }
         };
-        // Ours, not the SFU's track ID: a full reconnect publishes the
-        // track again under a new one.
+        // Ours, not the SFU's track ID: a full reconnect publishes the track
+        // again under a new one.
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = VideoTrackId::from(format!(
             "local-{name}-{}",
@@ -652,7 +611,6 @@ impl SfuConnection {
         Ok(id)
     }
 
-    /// The serial of the capture our track of `kind` sends, if it sends one.
     pub(crate) fn capture_serial(&self, kind: VideoKind) -> Option<CaptureSerial> {
         match self.videos_sent.get(&kind)?.frames {
             Frames::Captured { serial, .. } => Some(serial),
@@ -660,9 +618,8 @@ impl SfuConnection {
         }
     }
 
-    /// Publishes the sound of our screen share (what other applications
-    /// play, plan Task 8), stereo, as music: no voice processing, no DTX.
-    /// Replaces the one we send.
+    /// Publishes the sound other applications play, as music: no voice
+    /// processing, no DTX. Replaces the one we send.
     #[cfg(target_os = "linux")]
     pub(crate) async fn start_share_sound(&mut self) -> Result<(), CoreError> {
         use twicecat_video::audio_share::{CHANNELS, SAMPLE_RATE as SHARE_RATE, ShareAudio};
@@ -719,7 +676,6 @@ impl SfuConnection {
         Ok(())
     }
 
-    /// Stops sending the sound of our screen share, if we send it.
     pub(crate) async fn stop_share_sound(&mut self) {
         let Some(sent) = self.share_sound.take() else {
             return;
@@ -742,12 +698,10 @@ impl SfuConnection {
         }
     }
 
-    /// Whether the sound of our screen share is sent.
     pub(crate) fn share_sound_sent(&self) -> bool {
         self.share_sound.is_some()
     }
 
-    /// Stops sending our track of `kind`, if we send one.
     pub(crate) async fn stop_video(&mut self, kind: VideoKind) {
         if kind == VideoKind::Screen {
             self.stop_share_sound().await;
@@ -755,9 +709,9 @@ impl SfuConnection {
         self.stop_video_track(kind).await;
     }
 
-    /// Publishes our track of `kind` again from the same source, as
-    /// `sending` says (a capture keeps running; its sound is untouched):
-    /// another encoder after the one in use was lost.
+    /// Publishes our track of `kind` again from the same source, for another
+    /// encoder after the one in use was lost. A capture keeps running; its
+    /// sound is untouched.
     pub(crate) async fn resend_video(
         &mut self,
         kind: VideoKind,
@@ -802,8 +756,7 @@ impl SfuConnection {
         self.start_video(kind, quality, sending, source).await
     }
 
-    /// Stops our video track of `kind` (not the share's sound), if we send
-    /// one.
+    /// Leaves the share's sound alone.
     async fn stop_video_track(&mut self, kind: VideoKind) {
         if let Some(sent) = self.videos_sent.remove(&kind) {
             self.videos.remove(&sent.id);
@@ -820,17 +773,15 @@ impl SfuConnection {
         }
     }
 
-    /// Our video track of `kind`, while we send one.
     pub(crate) fn video_sent(&self, kind: VideoKind) -> Option<VideoTrackId> {
         self.videos_sent.get(&kind).map(|s| s.id.clone())
     }
 
-    /// The quality and encoder of our track of `kind`, while we send one.
     pub(crate) fn video_sending(&self, kind: VideoKind) -> Option<(VideoQuality, EncoderBackend)> {
         self.videos_sent.get(&kind).map(|s| (s.quality, s.backend))
     }
 
-    /// Mutes or unmutes the published track (others see it as muted).
+    /// Others see the microphone as muted.
     pub(crate) fn set_muted(&self, muted: bool) {
         if let Some(track) = &self.track {
             if muted {
@@ -841,10 +792,9 @@ impl SfuConnection {
         }
     }
 
-    /// Holds (or releases) our camera, screen share and its sound while our
-    /// call membership is gone, as the microphone is (`set_muted`). Only what
-    /// the hold muted is restored; a track the user turned off stays off, and
-    /// one started during the hold is held at once.
+    /// Holds our camera, screen share and its sound while our call membership
+    /// is gone. Only what the hold muted is restored, and a track started
+    /// during the hold is held at once.
     pub(crate) fn set_held(&mut self, held: bool) {
         self.held = held;
         self.apply_hold();
@@ -880,8 +830,6 @@ impl SfuConnection {
         }
     }
 
-    /// Applies a user's new playback volume to their devices' sources of
-    /// that sound.
     pub(crate) fn set_user_volume(&self, user: &UserId, source: SoundSource, percent: u16) {
         let Some(voice) = &self.voice else {
             return;
@@ -894,7 +842,7 @@ impl SfuConnection {
         }
     }
 
-    /// Disconnects, stops every task and forgets this SFU's flags.
+    /// Our frames stop before the room goes (see [`SentVideo::stop_frames`]).
     pub(crate) async fn close(mut self) {
         for task in self.tasks.drain(..) {
             task.abort();
@@ -917,7 +865,6 @@ impl SfuConnection {
         }
         self.flags.changed.notify_one();
         self.stop_share_sound().await;
-        // Our frames stop before the room goes (see `SentVideo`).
         for (_, sent) in self.videos_sent.drain() {
             sent.stop_frames().await;
         }
@@ -926,16 +873,13 @@ impl SfuConnection {
     }
 }
 
-/// Tells the others how our microphone is cleaned, in a reliable data
-/// message on the [`ANNOUNCE_KEY`] topic (the value, or empty for nothing):
-/// once we publish, again when it changes, after a reconnection and when
-/// someone joins (`again`, both from the room's events), every
-/// [`ANNOUNCE_REFRESH`], and retried while it does not go out.
+/// Tells the others how our microphone is cleaned, in a reliable data message
+/// on the [`ANNOUNCE_KEY`] topic (empty for nothing). Sent again on `again` (a
+/// reconnection, a newcomer) and while it does not go out.
 ///
-/// Not a participant attribute (as until 2026-11): lk-jwt-service 0.10
-/// follows MSC4195 and gives no right to update one's own metadata by
-/// default, so the call server refused it; data messages need only the
-/// right to publish.
+/// Not a participant attribute: lk-jwt-service 0.10 (MSC4195) gives no right to
+/// update one's own metadata by default; data messages need only the right to
+/// publish.
 async fn announce(
     local: LocalParticipant,
     mut value: watch::Receiver<Option<&'static str>>,
@@ -984,7 +928,6 @@ const SHARE_SOUND_QUEUE: usize = 32;
 #[cfg(target_os = "linux")]
 const SHARE_SOUND_BITRATE: u64 = 128_000;
 
-/// The sound of our screen share, on the connection that publishes.
 struct SentShareSound {
     /// Muted by the hold, see [`hold_step`].
     held: bool,
@@ -994,7 +937,7 @@ struct SentShareSound {
     task: JoinHandle<()>,
 }
 
-/// Moves the shared sound into the call track in 10 ms stereo frames.
+/// In 10 ms stereo frames.
 #[cfg(target_os = "linux")]
 async fn send_share_sound(mut blocks: mpsc::Receiver<Vec<f32>>, source: NativeAudioSource) {
     const CHANNELS: usize = 2;
@@ -1021,7 +964,6 @@ async fn send_share_sound(mut blocks: mpsc::Receiver<Vec<f32>>, source: NativeAu
     }
 }
 
-/// Moves processed microphone frames into the LiveKit source as they come.
 async fn send_microphone(mut outgoing: Outgoing, source: NativeAudioSource) {
     let mut frame = SILENCE;
     let mut samples = [0_i16; FRAME_LEN];
@@ -1044,14 +986,10 @@ async fn send_microphone(mut outgoing: Outgoing, source: NativeAudioSource) {
     }
 }
 
-/// Runs a task that moves call audio between LiveKit and our voice engine
-/// on its own thread, not the core's runtime. LiveKit's queues are short:
-/// decoded audio waits in 100 ms that drop the oldest frames when full, and
-/// the microphone source holds 50 ms and sends silence when it runs dry. A
-/// task waiting behind the core's other work (a large sync, decryption; in
-/// tests a single-threaded runtime) for longer is heard as gaps: a few
-/// frames, then silence, every 200 ms. One thread serves every call track;
-/// it only moves samples.
+/// Runs a task that moves call audio between LiveKit and our voice engine on
+/// its own thread, one for every call track. LiveKit's queues are short (100 ms
+/// of decoded audio, 50 ms in the microphone source), so a task waiting behind
+/// the core's other work for longer is heard as gaps.
 fn spawn_audio_task(task: impl Future<Output = ()> + Send + 'static) -> JoinHandle<()> {
     static AUDIO: OnceLock<Option<tokio::runtime::Handle>> = OnceLock::new();
     let handle = AUDIO.get_or_init(|| {
@@ -1075,7 +1013,6 @@ fn spawn_audio_task(task: impl Future<Output = ()> + Send + 'static) -> JoinHand
     }
 }
 
-/// Reads one remote track into its mixer source.
 async fn read_track(mut stream: NativeAudioStream, mut input: twicecat_audio::SourceInput) {
     let mut samples = Vec::with_capacity(FRAME_LEN);
     while let Some(frame) = stream.next().await {
@@ -1099,16 +1036,16 @@ struct EventContext {
     flags: SharedFlags,
     cleaning: Cleaning,
     videos: Videos,
-    /// On the connection that publishes: announce again (after a
-    /// reconnection, or to someone who joined).
+    /// On the connection that publishes: announce again (after a reconnection,
+    /// or to someone who joined).
     reannounce: Option<Arc<Notify>>,
     notices: mpsc::Sender<(String, MediaNotice)>,
 }
 
 impl EventContext {
-    /// Passes on what `participant` says about the voice on `publication`:
-    /// its last announcement (`said`), or the participant attribute older
-    /// Twicecat builds set, and its track's features.
+    /// Passes on what `participant` says about the voice on `publication`: its
+    /// last announcement (`said`), or the participant attribute older Twicecat
+    /// builds set, and its track's features.
     fn read_claim(
         &self,
         participant: &RemoteParticipant,
@@ -1155,7 +1092,7 @@ async fn handle_events(
     let mut talkers: HashMap<String, Participant> = HashMap::new();
     // The voices we play, to read what their senders say about them.
     let mut heard: HashMap<String, (RemoteParticipant, RemoteTrackPublication)> = HashMap::new();
-    // What each participant last announced about its voice (`announce`).
+    // What each participant last announced about its voice.
     let mut said: HashMap<String, String> = HashMap::new();
     let mut recheck = tokio::time::interval(CLAIM_RECHECK);
     recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1317,9 +1254,9 @@ async fn handle_events(
                 });
             }
             // LiveKit lists only the participants whose speaking changed and
-            // started; each participant's own flag is current. Taking the
-            // list as the whole set cleared everyone still talking whenever
-            // someone else began.
+            // started; each participant's own flag is current. Taking the list
+            // as the whole set would clear everyone still talking whenever
+            // someone else begins.
             RoomEvent::ActiveSpeakersChanged { speakers } => {
                 for p in speakers {
                     talkers.insert(p.identity().as_str().to_owned(), p);
@@ -1378,11 +1315,11 @@ async fn handle_events(
     }
 }
 
-/// The longest announcement kept: the values are short words.
+/// The values are short words.
 const ANNOUNCED_MAX: usize = 64;
 
-/// An announcement's value from a data message; `None` for an empty one
-/// (nothing announced) or one that is not short text.
+/// `None` for an empty announcement (nothing announced) or one that is not
+/// short text.
 fn announced_value(payload: &[u8]) -> Option<String> {
     if payload.is_empty() || payload.len() > ANNOUNCED_MAX {
         return None;

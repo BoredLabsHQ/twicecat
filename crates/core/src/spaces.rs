@@ -1,7 +1,6 @@
-//! Spaces: the SDK's space filters forwarded as [`CoreEvent::Spaces`], and
-//! the descendants of each space for the room list's space filter.
-//!
-//! Space names are user content: nothing here logs them.
+//! The SDK's space filters forwarded as [`CoreEvent::Spaces`], and the
+//! descendants of each space for the room list's space filter. Space names are
+//! user content: nothing here logs them.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -13,15 +12,15 @@ use matrix_sdk_ui::eyeball_im::Vector;
 use matrix_sdk_ui::spaces::{SpaceFilter, SpaceService};
 use tokio::sync::{mpsc, watch};
 
+use crate::api::input::MAX_NAME_CHARS;
 use crate::api::{CoreEvent, MAX_SPACE_ROOMS, RoomId, SpaceView};
 use crate::notifications::clean_line;
 use crate::room_list::pick_avatar;
-use crate::rooms::MAX_NAME_CHARS;
 
 /// The room IDs inside each known space, by space ID.
 pub(crate) type SpaceChildren = Arc<HashMap<OwnedRoomId, Vec<OwnedRoomId>>>;
 
-/// The first [`MAX_SPACE_ROOMS`] of a space's descendants, as API IDs.
+/// Only the first [`MAX_SPACE_ROOMS`].
 fn room_ids(descendants: &[OwnedRoomId]) -> Vec<RoomId> {
     descendants
         .iter()
@@ -30,8 +29,6 @@ fn room_ids(descendants: &[OwnedRoomId]) -> Vec<RoomId> {
         .collect()
 }
 
-/// The API form of a space filter. The name is cleaned to one line; the
-/// avatar is kept only when it is a valid MXC URI.
 pub(crate) fn view_of(filter: &SpaceFilter) -> SpaceView {
     let room = &filter.space_room;
     SpaceView {
@@ -44,7 +41,6 @@ pub(crate) fn view_of(filter: &SpaceFilter) -> SpaceView {
     }
 }
 
-/// The descendants of every space in `filters`.
 pub(crate) fn children_of(filters: &[SpaceFilter]) -> SpaceChildren {
     Arc::new(
         filters
@@ -54,9 +50,8 @@ pub(crate) fn children_of(filters: &[SpaceFilter]) -> SpaceChildren {
     )
 }
 
-/// Forwards the space filters until the channel closes: one `Spaces` event
-/// per change, and the descendants for the room list. Owns the session's
-/// `SpaceService`.
+/// Runs until the channel closes: one `Spaces` event per change, and the
+/// descendants for the room list.
 pub(crate) async fn run(
     client: Client,
     events: mpsc::Sender<CoreEvent>,

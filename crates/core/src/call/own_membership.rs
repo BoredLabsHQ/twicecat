@@ -1,15 +1,6 @@
-//! Our membership in the room state (Element Call's compatibility mode,
-//! see `membership`): the delayed empty membership that leaves for us if we
-//! crash (MSC4140), restarted while we are alive; the membership itself,
-//! refreshed before it expires; and joining again from scratch when it is
-//! gone.
-//!
-//! Every update of the delayed leave goes through [`update_delayed_leave`],
-//! which sends the access token. ruma declares the current MSC4140 update
-//! request (`unstable_v2`) as `NoAccessToken`, so the SDK leaves the
-//! `Authorization` header out, and newer Synapse answers that with
-//! `401 M_MISSING_TOKEN`: the delayed leave is never restarted and fires
-//! while we are still in the call.
+//! Our membership in the room state: the delayed empty membership that leaves
+//! for us if we crash (MSC4140), restarted while we are alive; the membership
+//! itself, refreshed before it expires; and joining again when it is gone.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -35,12 +26,11 @@ use super::membership::{
 use super::now_ms;
 use crate::api::{CallIntent, CoreError};
 
-/// Refresh our membership this long before it would expire.
 const REFRESH_MARGIN: Duration = Duration::from_secs(10 * 60);
 
 /// Schedules the empty membership that fires if we stop restarting it.
-/// `Ok(None)` when the server has no delayed events (MSC4140): the call
-/// still works, but a crash leaves a stale membership until it expires.
+/// `Ok(None)` when the server has no delayed events: the call still works, but
+/// a crash leaves a stale membership until it expires.
 pub(super) async fn schedule_delayed_leave(
     client: &Client,
     room: &Room,
@@ -84,10 +74,11 @@ async fn try_schedule_delayed_leave(
     }
 }
 
-/// Updates the delayed leave (restart, cancel, send), with the access token.
-/// The request type has none (`NoAccessToken`), so `force_auth` adds it. A
-/// server that does not know the `{action}` path gets the older request,
-/// which has the action in the body (as the SDK's widget driver sends it).
+/// Restarts, cancels or sends the delayed leave. ruma declares this request as
+/// `NoAccessToken`, so without `force_auth` newer Synapse answers `401
+/// M_MISSING_TOKEN` and the leave fires while we are in the call. A server that
+/// does not know the `{action}` path gets the older request, which has the
+/// action in the body.
 pub(super) async fn update_delayed_leave(
     client: &Client,
     delay_id: String,
@@ -111,7 +102,7 @@ pub(super) async fn update_delayed_leave(
     }
 }
 
-/// Sends our membership; returns its event ID.
+/// Returns the event ID.
 pub(super) async fn send_membership(
     room: &Room,
     state_key: &str,
@@ -120,8 +111,7 @@ pub(super) async fn send_membership(
     send_membership_raw(room, state_key, content)
         .await
         .map_err(|e| match e.client_api_error_kind() {
-            // The room's power levels reserve call memberships (Element
-            // creates rooms with `org.matrix.msc3401.call.member` at 0).
+            // The room's power levels reserve call memberships.
             Some(ErrorKind::Forbidden) => {
                 CoreError::Call("you are not allowed to join calls in this room".into())
             }
@@ -140,12 +130,10 @@ async fn send_membership_raw(
         .map(|r| r.event_id.to_string())
 }
 
-/// Leaves: fires the delayed leave at once, or (without delayed events, or
-/// if that failed) sends the empty membership.
+/// Fires the delayed leave at once, or (without one, or if that failed) sends
+/// the empty membership. Each request is bounded: the core waits for the leave,
+/// and a stuck one would hold every other command.
 pub(super) async fn remove(room: &Room, state_key: &str, delay_id: Option<String>) {
-    // Each request is bounded (`CALL_STEP_LIMIT`): the core waits for the
-    // leave, and a stuck one would hold every other command. The delayed
-    // leave, if any, still removes the membership when it fires.
     let limit = super::CALL_STEP_LIMIT;
     let fired = match delay_id {
         Some(id) => matches!(
@@ -168,50 +156,44 @@ pub(super) async fn remove(room: &Room, state_key: &str, delay_id: Option<String
     }
 }
 
-/// Gives up on getting our membership back once it has been gone this long
-/// (more than one `DELAYED_LEAVE` plus a sync round trip).
+/// Gives up on getting our membership back after this long (more than one
+/// `DELAYED_LEAVE` plus a sync round trip).
 pub(super) const REJOIN_GIVE_UP: Duration = Duration::from_secs(30);
 
-/// Every try to join again may take at least this long, even past the end
-/// of the window.
+/// Every try to join again may take at least this long, even past the end of
+/// the window.
 const MIN_ATTEMPT: Duration = Duration::from_secs(3);
 
-/// How long a restart of the delayed leave may take (it is sent every
-/// `DELAYED_LEAVE_RESTART`, and a stuck one must not block the loop).
+/// A restart is sent every `DELAYED_LEAVE_RESTART`, and a stuck one must not
+/// block the loop.
 const RESTART_LIMIT: Duration = Duration::from_secs(10);
 
-/// Between two tries to join again.
 const REJOIN_RETRY: Duration = Duration::from_millis(500);
 
-/// How a request about our membership failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
-    /// The server refuses us (no or unknown token, forbidden): trying again
-    /// does not help.
+    /// The server refuses us: trying again does not help.
     Fatal,
     /// Anything else (network, server trouble): may pass.
     Retry,
 }
 
-/// What to do after a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Next {
     Retry,
     GiveUp,
 }
 
-/// Decides, after each failed try to join again, whether to keep trying.
 #[derive(Debug, Clone, Copy)]
 struct RejoinPolicy {
-    /// When we found our membership gone.
     gone_at: Instant,
     give_up_after: Duration,
 }
 
 impl RejoinPolicy {
-    /// When a try started at `now` must be over: the SDK retries server
-    /// errors and rate limits for minutes per request, so the end of the
-    /// window has to be enforced here. A timeout counts as [`Failure::Retry`].
+    /// The SDK retries server errors and rate limits for minutes per request,
+    /// so the end of the window has to be enforced here. A timeout counts as
+    /// [`Failure::Retry`].
     fn attempt_deadline(&self, now: Instant) -> Instant {
         (self.gone_at + self.give_up_after).max(now + MIN_ATTEMPT)
     }
@@ -227,7 +209,7 @@ impl RejoinPolicy {
     }
 }
 
-/// Runs a try, giving up on it at `deadline` (a failure to retry).
+/// A timeout is a failure to retry.
 async fn within<T>(
     deadline: Instant,
     attempt: impl Future<Output = Result<T, Failure>>,
@@ -237,7 +219,7 @@ async fn within<T>(
         .unwrap_or(Err(Failure::Retry))
 }
 
-/// Classifies an error kind sent by the server (`None`: no Matrix error).
+/// `None`: the server sent no Matrix error.
 fn failure_of(kind: Option<&ErrorKind>) -> Failure {
     match kind {
         Some(ErrorKind::MissingToken | ErrorKind::UnknownToken(_) | ErrorKind::Forbidden) => {
@@ -247,7 +229,6 @@ fn failure_of(kind: Option<&ErrorKind>) -> Failure {
     }
 }
 
-/// What [`keep_membership`] needs.
 pub(super) struct OwnMembership {
     pub(super) client: Client,
     pub(super) room: Room,
@@ -255,23 +236,21 @@ pub(super) struct OwnMembership {
     pub(super) user_id: String,
     pub(super) device_id: String,
     pub(super) service_url: String,
-    /// A voice or a video call, kept on every refresh.
+    /// Kept on every refresh.
     pub(super) intent: CallIntent,
     pub(super) delay_id: Arc<Mutex<Option<String>>>,
-    /// Woken by `watch_participants` when our membership is gone from the
-    /// room state.
+    /// Woken by `watch_participants` when our membership is gone from the room
+    /// state.
     pub(super) gone: Arc<Notify>,
-    /// Where we report that our membership is gone, back, or lost for good.
     pub(super) notices: mpsc::Sender<MediaNotice>,
-    /// How long to try to join again before giving up.
     pub(super) give_up_after: Duration,
 }
 
 impl OwnMembership {
-    /// Restarts the delayed leave so it never fires while we are alive. If
-    /// the server lost it (restart, cancelled) or already sent it, schedules
-    /// a new one. `Err` is the failure that stopped it: [`Failure::Fatal`]
-    /// means the server will send the leave and we could not join again.
+    /// Restarts the delayed leave so it never fires while we are alive. If the
+    /// server lost it or already sent it, schedules a new one. After
+    /// [`Failure::Fatal`] the server will send the leave and we could not join
+    /// again.
     async fn restart_delayed_leave(&self) -> Result<(), Failure> {
         let mut guard = self.delay_id.lock().await;
         let Some(id) = guard.clone() else {
@@ -290,14 +269,12 @@ impl OwnMembership {
                     Err(e) => Err(failure_of(e.client_api_error_kind())),
                 }
             }
-            // Network trouble: try again next tick; the server sends the
-            // leave if we stay away longer than the delay.
             Err(e) => Err(failure_of(e.client_api_error_kind())),
         }
     }
 
-    /// Sends our membership, valid for `validity` from `created_ts` (`None`:
-    /// from now, a fresh membership).
+    /// `created_ts` is `None` for a fresh membership; `validity` counts from
+    /// it.
     async fn publish(&self, created_ts: Option<u64>, validity: Duration) -> Result<(), CoreError> {
         let content = membership::join_content(
             &self.user_id,
@@ -313,7 +290,7 @@ impl OwnMembership {
             .map(|_| ())
     }
 
-    /// [`Self::publish`], given up after `limit` (a failure to retry).
+    /// [`Self::publish`], given up after `limit`.
     async fn refresh(
         &self,
         created_ts: u64,
@@ -328,10 +305,9 @@ impl OwnMembership {
         .await
     }
 
-    /// Joins again from scratch, as at the start (js-sdk
-    /// `MembershipManager`, "missing own membership"): a new delayed leave,
-    /// the old one cancelled first (left alone, it would fire and remove the
-    /// new membership), then a fresh membership.
+    /// Joins again from scratch, as js-sdk's `MembershipManager` on a missing
+    /// own membership. The old delayed leave is cancelled first: left alone, it
+    /// would fire and remove the new membership.
     async fn rejoin(&self) -> Result<(), Failure> {
         let mut guard = self.delay_id.lock().await;
         if let Some(old) = guard.clone() {
@@ -363,14 +339,13 @@ impl OwnMembership {
 }
 
 /// Keeps our membership in the room state: restarts the delayed leave,
-/// re-publishes the membership with a longer validity before it expires,
-/// and joins again from scratch when it is gone (the server sent our leave
-/// during a stall longer than the delay, or it expired).
+/// re-publishes the membership with a longer validity before it expires, and
+/// joins again when it is gone (the server sent our leave during a stall, or it
+/// expired).
 ///
-/// While it is gone the engine holds the microphone, camera and screen share (`MembershipGone`, then
-/// `MembershipBack`). If it cannot come back (see [`RejoinPolicy`]), or the
-/// server refuses to keep the delayed leave away, it sends `MembershipLost`
-/// and returns: the call ends.
+/// While it is gone the engine holds what we send (`MembershipGone`, then
+/// `MembershipBack`). If it cannot come back, or the server refuses to keep the
+/// delayed leave away, `MembershipLost` ends the call.
 pub(super) async fn keep_membership(own: OwnMembership, joined_ms: u64) {
     let refresh_after =
         |validity: Duration| Instant::now() + validity.saturating_sub(REFRESH_MARGIN);
@@ -395,11 +370,9 @@ pub(super) async fn keep_membership(own: OwnMembership, joined_ms: u64) {
             }
             () = tokio::time::sleep_until(refresh_at) => {
                 validity += MEMBERSHIP_EXPIRES;
-                // Counted from the first join, so the next refresh comes
-                // a whole validity later.
+                // `validity` counts from the first join, so the next refresh
+                // comes a whole period later.
                 refresh_at = refresh_after(MEMBERSHIP_EXPIRES);
-                // Bounded: a stuck refresh must not delay the rest of the loop
-                // (the SDK retries server errors for minutes).
                 if own.refresh(created_ts, validity, RESTART_LIMIT).await.is_err() {
                     tracing::warn!("could not refresh the call membership");
                 }

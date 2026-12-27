@@ -1,11 +1,8 @@
-//! Day and time labels for the timeline (plan Q21).
-//!
-//! Both functions are generic over the time zone and take "now" as an
-//! argument, so tests use fixed offsets and a fixed clock. English only.
+//! Day and time labels for the timeline, in English.
 
 use chrono::{DateTime, Datelike, TimeZone, Utc};
 
-/// Shown when a timestamp is outside the range chrono can represent.
+/// For a timestamp outside the range chrono can represent.
 pub const UNKNOWN_DATE: &str = "Unknown date";
 
 fn at<Tz: TimeZone>(ms: u64, tz: &Tz) -> Option<DateTime<Tz>> {
@@ -13,10 +10,8 @@ fn at<Tz: TimeZone>(ms: u64, tz: &Tz) -> Option<DateTime<Tz>> {
     Some(DateTime::<Utc>::from_timestamp_millis(ms)?.with_timezone(tz))
 }
 
-/// The label of the day of `ts_ms` (milliseconds since the Unix epoch), as
-/// seen from `now_ms` in `tz`: "Today", "Yesterday", a weekday name within
-/// the last six days, `2 October` in the current year, `2 October 2025`
-/// otherwise (also for days in the future).
+/// "Today", "Yesterday", a weekday name within the last six days, `2 October` in
+/// the current year, `2 October 2025` otherwise (also for days in the future).
 pub fn day_label<Tz: TimeZone>(ts_ms: u64, now_ms: u64, tz: &Tz) -> String {
     let (Some(ts), Some(now)) = (at(ts_ms, tz), at(now_ms, tz)) else {
         return UNKNOWN_DATE.to_owned();
@@ -31,7 +26,7 @@ pub fn day_label<Tz: TimeZone>(ts_ms: u64, now_ms: u64, tz: &Tz) -> String {
     }
 }
 
-/// The time of day of `ts_ms` in `tz` as `HH:MM`.
+/// `HH:MM`.
 pub fn time_label<Tz: TimeZone>(ts_ms: u64, tz: &Tz) -> String {
     at(ts_ms, tz).map_or_else(String::new, |t| t.naive_local().format("%H:%M").to_string())
 }

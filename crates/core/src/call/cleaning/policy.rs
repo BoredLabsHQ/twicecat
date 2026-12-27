@@ -1,5 +1,5 @@
-//! Which remote voices are cleaned (pure decisions, unit-tested), and the
-//! announcement that tells others how ours is cleaned.
+//! Which remote voices are cleaned, and the announcement that tells others how
+//! ours is cleaned.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -10,25 +10,22 @@ use crate::api::{
     AudioSettings, NoiseSuppression, RemoteCleaning, SkipCleaned, SkipReason, UserId, VoiceCleaning,
 };
 
-/// The topic of the LiveKit data messages where Twicecat says which
-/// suppressor cleans its microphone, and the participant attribute older
-/// builds set instead (other clients ignore both).
+/// The topic of the LiveKit data messages where Twicecat says which suppressor
+/// cleans its microphone, and the participant attribute older builds set
+/// instead. Other clients ignore both.
 pub(crate) const ANNOUNCE_KEY: &str = "twicecat.voice_cleaning";
 
-// Its values: the wire format other Twicecat clients read (approved with
-// Task 16 part 2; a change needs every client to follow).
-/// WebRTC's classic suppressor.
+// The announcement's values are the wire format other Twicecat clients read: a
+// change needs every client to follow.
 const WEBRTC: &str = "webrtc";
-/// RNNoise.
 const RNNOISE: &str = "rnnoise";
-/// DeepFilterNet3 (on the CPU or a GPU, whatever its attenuation limit).
 const DEEPFILTERNET3: &str = "deepfilternet3";
 /// Cleaned before Twicecat (NVIDIA Broadcast, Krisp), by the user's word.
 const EXTERNAL: &str = "external";
 
-/// What we announce under [`ANNOUNCE_KEY`] (`None`: nothing, sent as an
-/// empty message). DeepFilterNet counts whatever its attenuation limit, and falls
-/// back to RNNoise (also neural) when its model is missing.
+/// What we announce under [`ANNOUNCE_KEY`] (`None`: nothing, sent as an empty
+/// message). DeepFilterNet falls back to RNNoise when its model is missing,
+/// which is neural too, so the claim holds.
 pub(crate) fn announcement(settings: &AudioSettings) -> Option<&'static str> {
     let announce = settings.announce_cleaning;
     if !announce.enabled {
@@ -50,18 +47,17 @@ pub(crate) fn announcement(settings: &AudioSettings) -> Option<&'static str> {
 pub(crate) enum Claim {
     #[default]
     None,
-    /// A classic suppressor: WebRTC's, a browser's.
+    /// WebRTC's or a browser's suppressor.
     Classic,
-    /// A neural one: RNNoise, DeepFilterNet, Krisp, or one before the
-    /// client.
+    /// RNNoise, DeepFilterNet, Krisp, or one before the client.
     Neural,
 }
 
 impl Claim {
-    /// From the sender's announcement (Twicecat; an unknown value counts
-    /// for nothing) and its microphone track's features (LiveKit's clients:
-    /// `TF_NOISE_SUPPRESSION` is the browser's suppressor,
-    /// `TF_ENHANCED_NOISE_CANCELLATION` Krisp); the strongest wins.
+    /// The stronger of the sender's announcement (an unknown value counts for
+    /// nothing) and its microphone track's features, as LiveKit's clients set
+    /// them (`TF_NOISE_SUPPRESSION` is the browser's suppressor,
+    /// `TF_ENHANCED_NOISE_CANCELLATION` Krisp).
     pub(crate) fn of(announced: Option<&str>, features: &[AudioTrackFeature]) -> Self {
         let announced = match announced {
             Some(RNNOISE | DEEPFILTERNET3 | EXTERNAL) => Self::Neural,
@@ -81,7 +77,6 @@ impl Claim {
     }
 }
 
-/// What the settings say about one voice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Decision {
     Off,
@@ -89,11 +84,8 @@ pub(super) enum Decision {
     Skip(SkipReason),
 }
 
-/// The voices to clean (`(identity, join order)`): none while cleaning is
-/// off; voices set to never are skipped, and so are automatic ones whose
-/// sender cleans them already (`claims`, by identity) as the policy says;
-/// voices set to always come first, then the earliest to join; at most
-/// `limit`.
+/// Decides for each voice (`(identity, join order)`). At most `limit` are
+/// cleaned: voices set to always come first, then the earliest to join.
 pub(super) fn decide(
     settings: &RemoteCleaning,
     choices: &BTreeMap<UserId, VoiceCleaning>,

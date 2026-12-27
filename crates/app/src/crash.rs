@@ -1,12 +1,6 @@
-//! Crash reports, local only (Phase 7 plan Task 10, Q8 a). A panic hook
-//! writes `crash-<UTC time>.txt` in the data directory. The report holds the
-//! version, the OS, the CPU level the build targets, the GPU backend in use,
-//! the panicking thread, the panic's words and location, and the frames of a
-//! backtrace that are in our crates. The words and the thread name are
-//! scrubbed: no Matrix IDs, addresses, host names, e-mail addresses, home
-//! paths or long tokens. Nothing is sent: the next start shows a bar with
-//! **Show report**, **Open an issue** (a new-issue page on GitHub with the
-//! report filled in, which the user reads before sending) and **Delete**.
+//! Crash reports, local only: a panic hook writes `crash-<UTC time>.txt` in the
+//! data directory, scrubbed of anything that could identify a person, a room or a
+//! server. Nothing is sent: the next start offers to show, report or delete it.
 
 use std::backtrace::Backtrace;
 use std::path::{Path, PathBuf};
@@ -15,23 +9,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The most reports kept; the oldest go first.
 const KEEP: usize = 5;
-/// Our crates' symbol prefix, for the backtrace frames kept.
+/// Our crates' symbol prefix.
 const OURS: &str = "twicecat";
-/// The longest issue body put in a link (GitHub refuses very long URLs).
+/// In characters; GitHub refuses very long URLs.
 const ISSUE_BODY_MAX: usize = 6_000;
 
-/// What the hook adds that only the app knows (the GPU backend).
+/// The GPU backend, which only the app knows.
 static CONTEXT: Mutex<Option<String>> = Mutex::new(None);
 /// One report per run: a panic storm writes one file.
 static WRITTEN: AtomicBool = AtomicBool::new(false);
 
-/// The GPU backend in use, for the next report (`None`: none).
 pub fn set_gpu_backend(backend: Option<String>) {
     *CONTEXT.lock().unwrap_or_else(|p| p.into_inner()) = backend;
 }
 
-/// Installs the hook: the default one still prints, then the report is
-/// written in `dir` (best effort; a failed write changes nothing).
+/// The default hook still prints first. A failed write changes nothing.
 pub fn install(dir: PathBuf) {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -68,7 +60,7 @@ pub fn install(dir: PathBuf) {
     }));
 }
 
-/// The raw facts of one panic.
+/// The raw facts of one panic, not scrubbed yet.
 pub struct Report {
     pub version: &'static str,
     pub os: &'static str,
@@ -78,7 +70,6 @@ pub struct Report {
     pub thread: String,
     pub message: String,
     pub location: Option<String>,
-    /// `Backtrace`'s text.
     pub backtrace: String,
 }
 
@@ -110,7 +101,7 @@ impl Report {
     }
 }
 
-/// The level the build was compiled for.
+/// The level the build was compiled for, not the machine's.
 fn cpu_level() -> &'static str {
     if cfg!(target_feature = "avx512f") {
         "x86-64-v4"
@@ -123,7 +114,6 @@ fn cpu_level() -> &'static str {
     }
 }
 
-/// `crash-YYYYMMDD-HHMMSS.txt`.
 pub fn file_name(at: chrono::DateTime<chrono::Utc>) -> String {
     format!("crash-{}.txt", at.format("%Y%m%d-%H%M%S"))
 }
@@ -138,9 +128,9 @@ fn our_path(file: &str) -> String {
     }
 }
 
-/// The frames of `Backtrace`'s text that are in our crates, as
-/// `symbol (crates/…:line)`. Symbols of other crates, and the paths of
-/// anything outside `crates/`, never reach the report.
+/// The frames in our crates, as `symbol (crates/…:line)`. Symbols of other crates
+/// never reach the report; ours are cut at the first `<`, as a closure or generic
+/// argument could name a type.
 pub fn our_frames(backtrace: &str) -> Vec<String> {
     let mut frames = Vec::new();
     let mut lines = backtrace.lines().peekable();
@@ -156,8 +146,6 @@ pub fn our_frames(backtrace: &str) -> Vec<String> {
             .peek()
             .and_then(|next| next.trim().strip_prefix("at "))
             .map(|path| our_path(path.trim()));
-        // The symbol itself is ours (`twicecat_*::…`); a closure or generic
-        // argument could name a type, so it is cut at the first `<`.
         let symbol = symbol
             .split('<')
             .next()
@@ -257,8 +245,7 @@ fn is_token(word: &str) -> bool {
         && word.chars().any(|c| c.is_ascii_digit())
 }
 
-/// Writes `text` as `dir/name` (private on Unix) and keeps the newest
-/// [`KEEP`] reports.
+/// Private to the user on Unix. Keeps the newest [`KEEP`] reports.
 pub fn write(dir: &Path, text: &str, name: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(name);
@@ -278,7 +265,7 @@ pub fn write(dir: &Path, text: &str, name: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The reports in `dir`, oldest first (their names sort by time).
+/// Oldest first (their names sort by time).
 pub fn reports(dir: &Path) -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
@@ -295,16 +282,13 @@ pub fn reports(dir: &Path) -> Vec<PathBuf> {
     all
 }
 
-/// The newest report left by an earlier run, to show at start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingReport {
-    /// Its file.
     pub path: PathBuf,
-    /// Its text (at most 64 KiB read).
+    /// The first 64 KiB.
     pub text: String,
 }
 
-/// The newest report in `dir`, if any.
 pub fn newest(dir: &Path) -> Option<PendingReport> {
     let path = reports(dir).pop()?;
     let bytes = std::fs::read(&path).ok()?;
@@ -312,14 +296,13 @@ pub fn newest(dir: &Path) -> Option<PendingReport> {
     Some(PendingReport { path, text })
 }
 
-/// Removes every report in `dir`.
 pub fn delete_all(dir: &Path) {
     for path in reports(dir) {
         let _ = std::fs::remove_file(path);
     }
 }
 
-/// GitHub's new-issue page with `text` as its body (cut to fit a link).
+/// GitHub's new-issue page with `text` as its body, cut to fit a link.
 pub fn issue_url(text: &str) -> String {
     let repository = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
     let mut body: String = text.chars().take(ISSUE_BODY_MAX).collect();
@@ -334,7 +317,7 @@ pub fn issue_url(text: &str) -> String {
     )
 }
 
-/// Percent-encodes everything but unreserved characters (RFC 3986).
+/// Everything but unreserved characters (RFC 3986).
 fn percent(text: &str) -> String {
     let mut out = String::with_capacity(text.len() * 3);
     for byte in text.bytes() {
@@ -347,23 +330,18 @@ fn percent(text: &str) -> String {
     out
 }
 
-/// The bar's words.
 pub const BAR_TEXT: &str =
     "Twicecat ran into an error last time and wrote a report. Nothing was sent.";
 
-/// What the crash bar asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CrashMessage {
-    /// Open the report in the system's text viewer.
     Show,
-    /// GitHub's new-issue page with the report filled in.
     OpenIssue,
-    /// Delete the reports; the bar goes.
+    /// Deletes every report, not only the one shown.
     Delete,
 }
 
 impl crate::state::App {
-    /// The report an earlier run left, and where reports go.
     pub fn set_crash_reports(&mut self, dir: PathBuf, pending: Option<PendingReport>) {
         self.crash_dir = Some(dir);
         self.crash = pending;

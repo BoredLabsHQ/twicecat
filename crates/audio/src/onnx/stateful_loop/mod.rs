@@ -1,45 +1,26 @@
-//! Running a stateful model frame after frame: one input vector in, one
-//! output vector out, and a state vector whose output becomes the next
-//! call's input.
+//! Runs a stateful model frame after frame: one input vector in, one output
+//! vector out, and a state vector whose output becomes the next call's input.
+//! Several independent rows (the model's batch) can run in one call, each with
+//! its own state.
 //!
-//! On CUDA the state stays on the GPU and each call replays one captured
-//! CUDA graph: one launch instead of one per kernel (profiling showed a
-//! launch-bound workload, about 115 small kernels for 130 µs of GPU work).
-//! A call is a copy of the input to the device, the replay, a copy of the
-//! new state over the old one on the device, and a copy of the output back,
-//! then one wait. Everything goes on one CUDA stream of ours, which the
-//! provider runs on too, so the copies and the replay are ordered by the
-//! stream. (Synchronous `cudaMemcpy` on the default stream was not enough:
-//! TensorRT replays on a stream of its own, and the input copy or the state
-//! copy could overlap the replay; its output then drifted from the CPU's by
-//! up to 3.5 per frame, depending on timing.) (Two captured graphs swapping
-//! two state buffers would save the device copy, but replays of a session's
-//! second graph read wrong data with ONNX Runtime 1.28; one graph is exact.)
+//! On CUDA and WebGPU the state stays on the GPU and each call replays one
+//! captured graph: one launch instead of one per kernel. Elsewhere, or when
+//! capture fails, the state goes through the host.
 //!
-//! ONNX Runtime captures a graph in CUDA's global capture mode, which forbids
-//! other threads' "potentially unsafe" CUDA calls meanwhile: a session
-//! opened (a bank of voices, a probe) while another loop ran on the audio
-//! thread made that loop fail (measured; it fell back to the CPU). A thread
-//! that runs a loop therefore switches itself to the thread-local mode, where
-//! only its own captures restrict it; its calls only touch its loops' own
-//! streams and buffers.
+//! CUDA: the provider, the copies and the replay share one stream of ours,
+//! which orders them. With synchronous `cudaMemcpy` on the default stream,
+//! copies could overlap TensorRT's replay on its own stream and corrupt the
+//! output. Two graphs swapping two state buffers would save a device copy, but
+//! replays of a session's second graph read wrong data with ONNX Runtime 1.28.
 //!
-//! On WebGPU likewise: the state stays in GPU buffers and each call replays
-//! the graph captured on the first one, the copies made with the providers'
-//! own data transfer (ONNX Runtime's `CopyTensors`). WebGPU sessions share
-//! one device, and using it from two threads at once crashed the process
-//! (opening a session while another ran on the audio thread; measured with
-//! the plugin 0.4.0): opening and closing a WebGPU session waits for a run to
-//! end, and a run during either is skipped, never waiting
-//! ([`AudioError::GpuBusy`]).
+//! ONNX Runtime captures in CUDA's global capture mode, which forbids other
+//! threads' "potentially unsafe" CUDA calls meanwhile: opening a session made a
+//! loop on the audio thread fail. A thread that runs a loop therefore switches
+//! itself to the thread-local mode.
 //!
-//! Elsewhere (other accelerators, the CPU, or when capture fails) the state
-//! goes through the host on each call.
-//!
-//! A loop may run several independent rows at once (the model's batch,
-//! [`LoopSpec::rows`]): one call for every row, each with its own state, which
-//! [`OnnxLoop::reset_row`] starts afresh (plan Task 16: the voices of a call
-//! cleaned in one GPU call per frame).
+//! WebGPU sessions share one device, and using it from two threads at once
+//! crashed the process: opening and closing a session waits for a run to end,
+//! and a run during either is skipped, never waiting ([`AudioError::GpuBusy`]).
 
 mod cuda;
 mod host;
@@ -57,29 +38,27 @@ use super::webgpu as device;
 use super::{Accelerator, OnnxRuntime, SessionConfig};
 use crate::AudioError;
 
-/// What a stateful model takes and gives; the batch dimension is fixed to
-/// `rows` and every tensor is `[rows, len]` but the constants (`[len]`).
+/// Every tensor is `[rows, len]` but the constants (`[len]`).
 #[derive(Clone, Debug)]
 pub struct LoopSpec<'a> {
-    /// The per-call input and its length, per row.
+    /// Name, and length per row.
     pub input: (&'a str, usize),
-    /// The per-call output and its length, per row.
+    /// Name, and length per row.
     pub output: (&'a str, usize),
-    /// Inputs that never change, set once.
+    /// Set once; they never change.
     pub constants: &'a [(&'a str, &'a [f32])],
-    /// The state's input and output names (its length comes from the model).
+    /// Input and output names (the length comes from the model).
     pub state: (&'a str, &'a str),
-    /// Free dimensions to fix (such as `("batch", 1)`); the batch one must
-    /// be `rows`.
+    /// Free dimensions to fix (such as `("batch", 1)`); the batch one must be
+    /// `rows`.
     pub dimensions: &'a [(&'a str, i64)],
-    /// Rows run in each call (the batch), at least 1.
+    /// The batch, at least 1.
     pub rows: usize,
 }
 
-/// A stateful model, ready to run one call after another.
 pub struct OnnxLoop {
     backend: Backend,
-    /// All rows'.
+    /// Of all rows.
     input_len: usize,
     output: Vec<f32>,
     rows: usize,
@@ -94,10 +73,9 @@ enum Backend {
 }
 
 impl OnnxRuntime {
-    /// Opens `model` on the first of `prefer` that starts (on CUDA and
-    /// WebGPU, with its state on the GPU and a captured graph when
-    /// possible), else the CPU. `TWICECAT_ONNX_CUDA_GRAPHS=0` keeps the state
-    /// on the host (a way around a driver problem, and for comparisons).
+    /// On the first of `prefer` that starts, else the CPU (`None`).
+    /// `TWICECAT_ONNX_CUDA_GRAPHS=0` keeps the state on the host, on WebGPU too
+    /// (a way around a driver problem, and for comparisons).
     pub fn open_loop(
         &self,
         model: &Path,
@@ -136,7 +114,7 @@ impl OnnxRuntime {
     }
 }
 
-/// CUDA or TensorRT with a CUDA graph when it can, else the host loop.
+/// With a captured CUDA graph when it can, else the host loop.
 fn open_elsewhere(
     model: &Path,
     spec: &LoopSpec<'_>,
@@ -154,9 +132,8 @@ fn open_elsewhere(
     HostLoop::open(model, Some(accelerator), spec).map(Backend::Host)
 }
 
-/// WebGPU with graph capture when it can, else the host loop: opened,
-/// warmed up and (on failure) dropped holding the device, with the plugin
-/// registered meanwhile.
+/// With graph capture when it can, else the host loop. The device is held
+/// throughout, also while a failed loop is dropped.
 fn open_on_webgpu(model: &Path, spec: &LoopSpec<'_>, graphs: bool) -> Result<Backend, String> {
     let exclusive = device::Exclusive::take();
     let lease = device::Lease::take(&exclusive).ok_or("its provider did not register")?;
@@ -171,9 +148,8 @@ fn open_on_webgpu(model: &Path, spec: &LoopSpec<'_>, graphs: bool) -> Result<Bac
 }
 
 impl OnnxLoop {
-    /// Runs one call on `input` (every row's, one after the other); returns
-    /// the output (likewise). [`AudioError::GpuBusy`]: not run this time
-    /// (see the module docs), the state unchanged.
+    /// Input and output hold every row's, one after the other. On
+    /// [`AudioError::GpuBusy`] nothing ran and the state is unchanged.
     pub fn run(&mut self, input: &[f32]) -> Result<&[f32], AudioError> {
         if input.len() != self.input_len {
             return Err(AudioError::Internal);
@@ -200,7 +176,7 @@ impl OnnxLoop {
         self.reset_rows(0..self.rows)
     }
 
-    /// Back to the initial (zero) state for one row; the others go on.
+    /// The other rows go on.
     pub fn reset_row(&mut self, row: usize) -> Result<(), AudioError> {
         if row >= self.rows {
             return Err(AudioError::Internal);
@@ -225,14 +201,12 @@ impl OnnxLoop {
         }
     }
 
-    /// Whether the state stays on the device and calls replay a captured
-    /// graph (a CUDA graph, or WebGPU's graph capture).
     pub fn replays_a_graph(&self) -> bool {
         matches!(self.backend, Backend::Cuda(_) | Backend::WebGpu(_))
     }
 }
 
-/// The state's length: its input's last dimension.
+/// The last dimension of the state's input.
 fn state_len(session: &Session, spec: &LoopSpec<'_>) -> Result<usize, String> {
     let name = spec.state.0;
     let outlet = session
@@ -255,10 +229,10 @@ fn session_config<'a>(spec: &LoopSpec<'a>, graph_capture: bool) -> SessionConfig
     }
 }
 
-/// A loop on WebGPU and its lease on the plugin: dropped (its session
-/// closed, then the lease) while holding [`device::Exclusive`].
+/// A loop on WebGPU and its lease on the plugin, dropped (the session, then the
+/// lease) while holding [`device::Exclusive`].
 struct OnWebGpu<T> {
-    /// Both in an `Option` only to be dropped in that order, in `drop`.
+    /// Both in an `Option` only to be dropped in that order.
     inner: Option<T>,
     lease: Option<device::Lease>,
 }

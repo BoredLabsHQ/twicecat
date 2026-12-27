@@ -1,14 +1,6 @@
-//! The keymap: the default shortcut chords of `keys::SHORTCUTS` plus the
-//! user's own (issue #96, plan `docs/plans/rebind-shortcuts.md`, Task 1).
-//!
-//! Pure code: no UI and no storage. A [`Chord`] is a key with the real
-//! modifiers held (Ctrl, Alt, Shift, Super/Cmd). A default row's abstract
-//! "command" modifier becomes Ctrl, or Cmd on macOS, through [`Platform`].
-//! A [`Keymap`] keeps only the rows the user changed, so a later change of a
-//! default still reaches the rows nobody touched. Every change goes through
-//! [`Keymap::set`], [`Keymap::swap`], [`Keymap::clear`] or [`Keymap::reset`],
-//! and none of them ever leaves two shortcuts on one chord.
-//!
+//! The keymap: the default chords of `keys::SHORTCUTS` plus the user's own. It
+//! keeps only the rows the user changed, so a later change of a default still
+//! reaches the others, and no change ever leaves two shortcuts on one chord.
 //! Nothing here logs a key.
 
 use std::collections::BTreeMap;
@@ -20,8 +12,8 @@ use iced::keyboard::{Key, Modifiers};
 
 use crate::keys::{KeySpec, Platform, SHORTCUTS, Shortcut, Trigger};
 
-/// The shortcuts a user may rebind, with the id each is saved under. Ids are
-/// stable: renaming one would drop every saved binding of that row.
+/// The shortcuts a user may rebind, with the id each is saved under. Renaming an
+/// id would drop every saved binding of that row.
 pub const REBINDABLE: [(Shortcut, &str); 17] = [
     (Shortcut::Settings, "settings"),
     (Shortcut::Attach, "attach"),
@@ -43,7 +35,7 @@ pub const REBINDABLE: [(Shortcut, &str); 17] = [
 ];
 
 impl Shortcut {
-    /// The id this shortcut is saved under, if the user may rebind it.
+    /// `None` when the user may not rebind it.
     pub fn id(self) -> Option<&'static str> {
         REBINDABLE
             .iter()
@@ -51,7 +43,6 @@ impl Shortcut {
             .map(|(_, id)| *id)
     }
 
-    /// The rebindable shortcut saved under `id`.
     pub fn from_id(id: &str) -> Option<Self> {
         REBINDABLE
             .iter()
@@ -59,14 +50,13 @@ impl Shortcut {
             .map(|(shortcut, _)| *shortcut)
     }
 
-    /// Whether the user may change this shortcut's keys. Tab, Shift+Tab, Esc
-    /// and the switcher's arrows belong to widgets and stay fixed.
+    /// Tab, Shift+Tab, Esc and the switcher's arrows belong to widgets and stay fixed.
     pub fn rebindable(self) -> bool {
         self.id().is_some()
     }
 }
 
-/// The named keys a chord may use: the key, its saved name and its label.
+/// The key, its saved name and its label.
 const NAMED_KEYS: [(Named, &str, &str); 39] = [
     (Named::ArrowUp, "ArrowUp", "Up"),
     (Named::ArrowDown, "ArrowDown", "Down"),
@@ -117,7 +107,7 @@ fn named_entry(named: Named) -> Option<(Named, &'static str, &'static str)> {
     named_keys().find(|(key, ..)| *key == named)
 }
 
-/// Modifier keys: pressed alone they make no chord (capture keeps waiting).
+/// Pressed alone they make no chord (capture keeps waiting).
 const MODIFIER_KEYS: [Named; 14] = [
     Named::Alt,
     Named::AltGraph,
@@ -142,8 +132,7 @@ fn is_function_key(named: Named) -> bool {
     })
 }
 
-/// The one lowercase character `text` stands for, if it is one character
-/// that a chord can use (not whitespace, not a control character).
+/// `text` in lowercase, if it is one character that a chord can use.
 fn chord_char(text: &str) -> Option<char> {
     let mut chars = text.chars();
     let c = chars.next()?;
@@ -155,37 +144,33 @@ fn chord_char(text: &str) -> Option<char> {
     lower.next().is_none().then_some(low)
 }
 
-/// Why a chord cannot be used for a shortcut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    /// A widget or the system owns these keys (Enter, Tab, Esc, the plain
-    /// arrows, copy and paste, ...).
+    /// A widget or the system owns these keys (Enter, Tab, copy and paste, ...).
     Reserved,
-    /// A chord needs Ctrl, Alt or Cmd/Super, so typing never fires it. Only
-    /// the function keys may go without.
+    /// A chord needs Ctrl, Alt or Cmd/Super, so typing never fires it. Only the
+    /// function keys may go without.
     NeedsModifier,
     /// A key a chord cannot name (a media key, an unidentified key).
     Unsupported,
 }
 
-/// A key with the modifiers held, as the user pressed it.
+/// A key with the real modifiers held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Chord {
-    /// The key. A character is always lowercase.
+    /// A character is always lowercase.
     pub key: KeySpec,
-    /// Ctrl (Control on macOS).
+    /// Control on macOS.
     pub ctrl: bool,
-    /// Alt (Option on macOS).
+    /// Option on macOS.
     pub alt: bool,
-    /// Shift.
     pub shift: bool,
-    /// Super (Windows key), Cmd on macOS.
+    /// The Windows key, or Cmd on macOS.
     pub logo: bool,
 }
 
 impl Chord {
-    /// The chord a default row stands for on `platform`: its "command"
-    /// modifier is Ctrl, or Cmd on macOS.
+    /// A default row's "command" modifier is Ctrl, or Cmd on macOS.
     pub(crate) fn from_trigger(trigger: Trigger, platform: Platform) -> Self {
         let (ctrl, logo) = match platform {
             Platform::Mac => (false, trigger.command),
@@ -200,8 +185,7 @@ impl Chord {
         }
     }
 
-    /// Whether a key press is this chord. `key` is the key with the
-    /// modifiers applied (iced's `modified_key`); every modifier must match.
+    /// `key` is iced's `modified_key`; every modifier must match.
     pub fn matches(&self, key: &Key, modifiers: Modifiers) -> bool {
         self.ctrl == modifiers.control()
             && self.alt == modifiers.alt()
@@ -210,7 +194,7 @@ impl Chord {
             && self.is_key(key)
     }
 
-    /// Whether `key` is this chord's key, whatever the modifiers.
+    /// Whatever the modifiers.
     pub fn is_key(&self, key: &Key) -> bool {
         match (self.key, key.as_ref()) {
             (KeySpec::Named(want), Key::Named(got)) => want == got,
@@ -222,10 +206,8 @@ impl Chord {
         }
     }
 
-    /// The chord a key press makes, for capturing a new binding. `None` for
-    /// a modifier key on its own (keep waiting); `Unsupported` for a key a
-    /// chord cannot name. The press is not checked against the rules: see
-    /// [`Chord::refusal`].
+    /// For capturing a new binding. `None` for a modifier key on its own. The chord
+    /// still has to pass [`Chord::refusal`].
     pub fn from_press(key: &Key, modifiers: Modifiers) -> Option<Result<Self, Refusal>> {
         let spec = match key.as_ref() {
             Key::Named(named) if MODIFIER_KEYS.contains(&named) => return None,
@@ -248,8 +230,7 @@ impl Chord {
         }))
     }
 
-    /// Whether this is the platform's "command" chord: Ctrl (Cmd on macOS)
-    /// and not the other one.
+    /// Ctrl (Cmd on macOS) and not the other one.
     fn is_command(&self, platform: Platform) -> bool {
         match platform {
             Platform::Mac => self.logo && !self.ctrl,
@@ -257,20 +238,10 @@ impl Chord {
         }
     }
 
-    /// Whether the composer's editor (iced 0.14 `text_editor`) gives this
-    /// chord an editing meaning of its own on `platform`. The composer
-    /// matches shortcuts before the editor's keys, so such a chord as a
-    /// shortcut would take the edit away while the composer has focus.
-    ///
-    /// - Backspace and Delete delete whatever the modifiers.
-    /// - Left, Right, Home and End jump a word or to the end of the message
-    ///   with the "jump" modifier (Ctrl, Alt on macOS), with or without
-    ///   Shift to select.
-    /// - On macOS, Cmd+Left/Right go to the start or end of the line, and
-    ///   Ctrl+A/E/B/F/H/D are the line-editing keys the editor maps.
-    ///
-    /// Up and Down with Ctrl or Alt move as the plain arrows do, so they
-    /// stay free (the default room keys use them).
+    /// Whether the composer's editor (iced 0.14 `text_editor`) gives this chord an
+    /// editing meaning on `platform`: shortcuts are matched before the editor's keys,
+    /// so using it would take the edit away. Up and Down with a modifier move as the
+    /// plain arrows do, so they stay free.
     fn is_editor_key(&self, platform: Platform) -> bool {
         match self.key {
             KeySpec::Named(Named::Backspace | Named::Delete) => true,
@@ -294,8 +265,7 @@ impl Chord {
         }
     }
 
-    /// Why this chord cannot be a custom shortcut on `platform`, if it
-    /// cannot.
+    /// Why this chord cannot be a custom shortcut on `platform`; `None` when it can.
     pub fn refusal(&self, platform: Platform) -> Option<Refusal> {
         let any_modifier = self.ctrl || self.alt || self.logo;
         if let KeySpec::Char(c) = self.key
@@ -334,8 +304,7 @@ impl Chord {
         (!any_modifier && !function).then_some(Refusal::NeedsModifier)
     }
 
-    /// How Settings shows the chord: "Ctrl+Shift+M", "Alt+Down", "Cmd+K" on
-    /// macOS, "Super+K" elsewhere.
+    /// As shown: "Ctrl+Shift+M", "Alt+Down", "Cmd+K" on macOS, "Super+K" elsewhere.
     pub fn label(&self, platform: Platform) -> String {
         let mut out = String::new();
         for (on, name) in [
@@ -372,8 +341,8 @@ impl Chord {
     }
 }
 
-/// Saved as "Ctrl+Alt+Shift+Super+key", modifiers in that order, a
-/// character key lowercase ("Ctrl+Shift+m", "Alt+ArrowDown", "Ctrl++").
+/// As saved: modifiers in a fixed order, a character key lowercase
+/// ("Ctrl+Shift+m", "Alt+ArrowDown", "Ctrl++").
 impl fmt::Display for Chord {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (on, name) in [
@@ -396,7 +365,6 @@ impl fmt::Display for Chord {
     }
 }
 
-/// A saved chord that cannot be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParseChordError;
 
@@ -411,8 +379,8 @@ impl std::error::Error for ParseChordError {}
 impl FromStr for Chord {
     type Err = ParseChordError;
 
-    /// Reads the saved form. Modifiers may come in any order but only once;
-    /// a key part of "+" is the plus key.
+    /// Modifiers may come in any order but only once; a key part of "+" is the plus
+    /// key.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let mut chord = Self {
             key: KeySpec::Char(' '),
@@ -453,26 +421,21 @@ impl FromStr for Chord {
     }
 }
 
-/// What an on-screen hint says in place of the keys of a cleared shortcut.
+/// Shown in place of the keys of a cleared shortcut.
 pub const NO_KEY: &str = "no key";
 
-/// Why [`Keymap::set`] (or a sibling) changed nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetError {
-    /// The shortcut's keys are fixed.
     NotRebindable,
-    /// The chord cannot be used.
     Refused(Refusal),
     /// Another shortcut has the chord: the caller may offer [`Keymap::swap`].
     Taken(Shortcut),
 }
 
-/// The bound shortcuts of `SHORTCUTS`, in table order.
 fn bound_rows() -> impl Iterator<Item = (Trigger, Shortcut)> {
     SHORTCUTS.iter().filter_map(|row| row.bound)
 }
 
-/// The defaults plus the user's changes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Keymap {
     platform: Platform,
@@ -487,7 +450,6 @@ impl Default for Keymap {
 }
 
 impl Keymap {
-    /// The defaults of `platform`, with nothing changed.
     pub fn new(platform: Platform) -> Self {
         Self {
             platform,
@@ -495,20 +457,17 @@ impl Keymap {
         }
     }
 
-    /// The platform the chords are for.
     pub fn platform(&self) -> Platform {
         self.platform
     }
 
-    /// The table's chord for `shortcut` on this platform.
     pub fn default_chord(&self, shortcut: Shortcut) -> Option<Chord> {
         bound_rows()
             .find(|(_, bound)| *bound == shortcut)
             .map(|(trigger, _)| Chord::from_trigger(trigger, self.platform))
     }
 
-    /// The chord that fires `shortcut` now: the user's, else the default.
-    /// `None` when the user cleared it.
+    /// The user's chord, else the default. `None` when the user cleared it.
     pub fn effective(&self, shortcut: Shortcut) -> Option<Chord> {
         match self.overrides.get(&shortcut) {
             Some(custom) => *custom,
@@ -516,16 +475,13 @@ impl Keymap {
         }
     }
 
-    /// The keys that fire `shortcut` now, as the user reads them
-    /// ("Ctrl+Shift+A", "Cmd+K" on macOS). `None` when the user cleared it.
+    /// [`Chord::label`] of the keys now; `None` when the user cleared them.
     pub fn label(&self, shortcut: Shortcut) -> Option<String> {
         self.effective(shortcut)
             .map(|chord| chord.label(self.platform))
     }
 
-    /// `words` with the keys of `shortcut` in brackets, for a button or a
-    /// tooltip: "Search rooms (Ctrl+K)", or just "Search rooms" when the
-    /// shortcut has no keys.
+    /// "Search rooms (Ctrl+K)", or just "Search rooms" when the shortcut has no keys.
     pub fn with_keys(&self, words: &str, shortcut: Shortcut) -> String {
         match self.label(shortcut) {
             Some(keys) => format!("{words} ({keys})"),
@@ -548,8 +504,8 @@ impl Keymap {
         }
     }
 
-    /// The Appearance page's note about the text-size keys, or `None` when
-    /// all three are cleared.
+    /// The Appearance page's line about the text-size keys; `None` when all are
+    /// cleared.
     pub fn zoom_note(&self) -> Option<String> {
         let larger = self.label(Shortcut::ZoomIn);
         let smaller = self.label(Shortcut::ZoomOut);
@@ -573,18 +529,15 @@ impl Keymap {
         (!clauses.is_empty()).then(|| format!("{}.", clauses.join(", ")))
     }
 
-    /// Whether the user changed (or cleared) `shortcut`.
     pub fn is_custom(&self, shortcut: Shortcut) -> bool {
         self.overrides.contains_key(&shortcut)
     }
 
-    /// Whether nothing is changed.
     pub fn is_default(&self) -> bool {
         self.overrides.is_empty()
     }
 
-    /// The shortcut a key press stands for, if any. `key` is the key with
-    /// the modifiers applied (iced's `modified_key`).
+    /// `key` is iced's `modified_key`.
     pub fn shortcut_for(&self, key: &Key, modifiers: Modifiers) -> Option<Shortcut> {
         bound_rows().map(|(_, shortcut)| shortcut).find(|shortcut| {
             self.effective(*shortcut)
@@ -592,15 +545,13 @@ impl Keymap {
         })
     }
 
-    /// The shortcut that has `chord` now, if any.
     pub fn owner(&self, chord: Chord) -> Option<Shortcut> {
         bound_rows()
             .map(|(_, shortcut)| shortcut)
             .find(|shortcut| self.effective(*shortcut) == Some(chord))
     }
 
-    /// Stores `chord` for `shortcut`, dropping the override when it is the
-    /// default. No checks.
+    /// Drops the override when `chord` is the default. No checks.
     fn put(&mut self, shortcut: Shortcut, chord: Option<Chord>) {
         if chord == self.default_chord(shortcut) {
             self.overrides.remove(&shortcut);
@@ -619,8 +570,7 @@ impl Keymap {
         Ok(())
     }
 
-    /// Gives `shortcut` the keys `chord`, unless another shortcut has them
-    /// ([`SetError::Taken`]).
+    /// Refused with [`SetError::Taken`] when another shortcut has `chord`.
     pub fn set(&mut self, shortcut: Shortcut, chord: Chord) -> Result<(), SetError> {
         self.check(shortcut, chord)?;
         match self.owner(chord) {
@@ -632,8 +582,8 @@ impl Keymap {
         }
     }
 
-    /// Gives `shortcut` the keys `chord`; the shortcut that had them takes
-    /// `shortcut`'s old keys (none, if it was cleared).
+    /// The shortcut that had `chord` takes `shortcut`'s old keys (none, if it was
+    /// cleared).
     pub fn swap(&mut self, shortcut: Shortcut, chord: Chord) -> Result<(), SetError> {
         self.check(shortcut, chord)?;
         match self.owner(chord) {
@@ -653,7 +603,6 @@ impl Keymap {
         }
     }
 
-    /// Unbinds `shortcut`: no keys fire it.
     pub fn clear(&mut self, shortcut: Shortcut) -> Result<(), SetError> {
         if !shortcut.rebindable() {
             return Err(SetError::NotRebindable);
@@ -662,9 +611,7 @@ impl Keymap {
         Ok(())
     }
 
-    /// Back to the default keys, unless another shortcut has them now
-    /// ([`SetError::Taken`]: the caller may offer [`Keymap::swap`] with
-    /// [`Keymap::default_chord`]).
+    /// Refused with [`SetError::Taken`] when another shortcut has the default keys now.
     pub fn reset(&mut self, shortcut: Shortcut) -> Result<(), SetError> {
         let Some(chord) = self.default_chord(shortcut) else {
             return Err(SetError::NotRebindable);
@@ -672,13 +619,12 @@ impl Keymap {
         self.set(shortcut, chord)
     }
 
-    /// Every shortcut back to its default.
     pub fn reset_all(&mut self) {
         self.overrides.clear();
     }
 
-    /// The changed rows as (id, saved chord), in table order; a cleared row
-    /// is saved as an empty chord.
+    /// The changed rows as (id, saved chord), in table order; a cleared row has an
+    /// empty chord.
     pub fn saved(&self) -> Vec<(String, String)> {
         bound_rows()
             .filter_map(|(_, shortcut)| {
@@ -692,10 +638,9 @@ impl Keymap {
             .collect()
     }
 
-    /// The keymap saved as `pairs` (see [`Keymap::saved`]), and how many
-    /// pairs could not be used: an unknown, fixed or repeated id, a chord
-    /// that cannot be read or used, or one that collides with another row.
-    /// Such a row keeps its default.
+    /// Reads [`Keymap::saved`] pairs and counts those that could not be used (an
+    /// unknown or repeated id, an unusable chord, a collision); such a row keeps its
+    /// default.
     pub fn from_saved<I, K, V>(pairs: I, platform: Platform) -> (Self, usize)
     where
         I: IntoIterator<Item = (K, V)>,
@@ -733,9 +678,8 @@ impl Keymap {
         (map, dropped)
     }
 
-    /// While two rows share a chord, drops the override of the last changed
-    /// row (in table order) among them. The defaults never collide, so this
-    /// ends. Returns how many overrides were dropped.
+    /// While two rows share a chord, drops the last override among them. The defaults
+    /// never collide, so this ends. Returns how many were dropped.
     fn drop_collisions(&mut self) -> usize {
         let mut dropped = 0;
         while let Some(chord) = self.shared_chord() {

@@ -1,34 +1,30 @@
-//! The transmit gate: voice activity (automatic or a fixed threshold) or
-//! push-to-talk, with hangover and short gain ramps so it never clicks.
+//! The transmit gate: voice activity or push-to-talk, with short gain ramps so
+//! it never clicks.
 
 use crate::frame::{FRAME_LEN, Frame};
 
-/// When the microphone transmits.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GateMode {
-    /// Open on voice.
     VoiceActivity {
         /// Track the noise floor (or use the denoiser's voice probability)
         /// instead of a fixed threshold.
         automatic: bool,
-        /// Fixed threshold in dBFS, used when not automatic.
+        /// dBFS; used when not automatic.
         threshold_db: f32,
     },
-    /// Open while the key is held, and `release_ms` after.
     PushToTalk {
-        /// Tail after release, ms.
         release_ms: u32,
     },
 }
 
-/// Frames the gate stays open after the last voice trigger (200 ms), so word
-/// endings and short pauses are not cut.
+/// The gate stays open 200 ms after the last voice trigger, so word endings and
+/// short pauses are not cut.
 const HANGOVER_FRAMES: u32 = 20;
 /// Automatic mode opens this far above the tracked noise floor.
 const AUTO_MARGIN_DB: f32 = 12.0;
 /// Automatic mode with a voice probability: open at or above this.
 const VOICE_PROBABILITY: f32 = 0.6;
-/// Noise floor rise per frame (6 dB/s); it falls at once.
+/// Per frame (6 dB/s); the floor falls at once.
 const FLOOR_RISE_DB: f32 = 0.06;
 /// Gain change per sample: open in 2.5 ms, close in 10 ms.
 const ATTACK_STEP: f32 = 1.0 / 120.0;
@@ -73,8 +69,8 @@ impl Gate {
         self.ptt_pressed = pressed;
     }
 
-    /// Decides for this frame. `level_db` is the frame's RMS level; `voice`
-    /// a voice probability when a denoiser provides one.
+    /// `level_db` is the frame's RMS level; `voice` a voice probability when a
+    /// denoiser provides one.
     pub(crate) fn decide(&mut self, level_db: f32, voice: Option<f32>) -> bool {
         match self.mode {
             GateMode::PushToTalk { .. } => {
@@ -122,7 +118,6 @@ impl Gate {
         self.noise_floor_db = self.noise_floor_db.clamp(-90.0, -20.0);
     }
 
-    /// Applies the decision with a ramp, in place.
     pub(crate) fn apply(&mut self, frame: &mut Frame, open: bool) {
         let (target, step) = if open {
             (1.0, ATTACK_STEP)

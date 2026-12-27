@@ -1,4 +1,4 @@
-//! Plain data types of the core API. None of them names an SDK type.
+//! Plain data types of the core API.
 
 use std::fmt;
 
@@ -7,8 +7,7 @@ use zeroize::Zeroizing;
 
 use super::{MediaContent, RoomNotificationModeView, Shield, ThreadSummaryView, UtdReason};
 
-/// Declares a `String` newtype with `as_str`, `From`, `Display` and
-/// transparent serde (the bare string).
+/// A `String` newtype with transparent serde (the bare string).
 macro_rules! string_newtype {
     ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
@@ -19,7 +18,6 @@ macro_rules! string_newtype {
         pub struct $name(String);
 
         impl $name {
-            /// Borrows the inner string.
             pub fn as_str(&self) -> &str {
                 &self.0
             }
@@ -48,24 +46,21 @@ macro_rules! string_newtype {
 pub(super) use string_newtype;
 
 string_newtype!(
-    /// A Matrix room ID such as `!abc:example.org`.
+    /// Such as `!abc:example.org`.
     RoomId
 );
 string_newtype!(
-    /// A Matrix user ID such as `@alice:example.org`.
+    /// Such as `@alice:example.org`.
     UserId
 );
+string_newtype!(DeviceId);
 string_newtype!(
-    /// A Matrix device ID.
-    DeviceId
-);
-string_newtype!(
-    /// A Matrix event ID such as `$abc`.
+    /// Such as `$abc`.
     EventId
 );
 string_newtype!(
-    /// Identifies an avatar image; holds its `mxc://` URI. The core checks the
-    /// URI when the avatar is fetched, not when the ID is built.
+    /// Holds the avatar's `mxc://` URI, checked when the avatar is fetched, not
+    /// when the ID is built.
     AvatarId
 );
 
@@ -81,12 +76,10 @@ string_newtype!(
 pub struct AvatarImage(Vec<u8>);
 
 impl AvatarImage {
-    /// Borrows the encoded image bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 
-    /// Takes the encoded image bytes.
     pub fn into_bytes(self) -> Vec<u8> {
         self.0
     }
@@ -104,19 +97,14 @@ impl fmt::Debug for AvatarImage {
     }
 }
 
-/// The last message of a room, for the room list. The body is untrusted user
-/// content: `Debug` hides it.
+/// The last message of a room, for the room list. `Debug` hides the body.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MessagePreview {
-    /// Sender user ID.
     pub sender: UserId,
-    /// Sender's display name, when known.
     pub sender_name: Option<String>,
     /// First line of the message text, shortened.
     pub body: String,
-    /// Origin timestamp, milliseconds since the Unix epoch.
     pub timestamp_ms: u64,
-    /// Sent by the logged-in user.
     pub is_own: bool,
 }
 
@@ -136,39 +124,30 @@ impl fmt::Debug for MessagePreview {
     }
 }
 
-/// Which rooms the room list shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum RoomListTab {
-    /// Every room.
     #[default]
     All,
-    /// Direct messages.
     People,
     /// Group rooms that are not spaces.
     Rooms,
-    /// Spaces.
     Spaces,
     /// Rooms with unread messages, or marked unread.
     Unreads,
     /// Rooms with unread mentions, or marked unread.
     Mentions,
-    /// Rooms tagged as favourites.
     Favourites,
-    /// Rooms tagged as low priority.
     LowPriority,
-    /// Invitations.
     Invites,
 }
 
-/// A room list query: a tab plus a name search.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomListQuery {
-    /// Which rooms to show.
     pub tab: RoomListTab,
-    /// Case- and diacritic-insensitive name filter; blank means no filter.
+    /// A name filter, insensitive to case and diacritics; blank means none.
     pub search: String,
-    /// Show only the rooms inside this space (and its sub-spaces); `None`
-    /// shows every room. An unknown space shows an empty list.
+    /// Only the rooms inside this space and its sub-spaces. An unknown space
+    /// shows an empty list.
     pub space: Option<RoomId>,
 }
 
@@ -185,7 +164,7 @@ pub struct RoomListQuery {
 pub struct Password(Zeroizing<String>);
 
 impl Password {
-    /// Returns the secret. Call only where the password is actually needed.
+    /// Call only where the password is actually needed.
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -222,7 +201,7 @@ impl fmt::Debug for Password {
 pub struct MessageText(Zeroizing<String>);
 
 impl MessageText {
-    /// Returns the text. Call only where the message is actually sent.
+    /// Call only where the text is actually needed.
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -259,7 +238,7 @@ impl fmt::Debug for MessageText {
 pub struct AuthUrl(String);
 
 impl AuthUrl {
-    /// Returns the full URL, to be opened in a browser.
+    /// Call only to open the URL in a browser.
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -287,12 +266,9 @@ impl fmt::Debug for AuthUrl {
     }
 }
 
-/// Connection state of the sync loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncState {
-    /// Not started yet.
     Idle,
-    /// Syncing normally.
     Running,
     /// The server is unreachable; the SDK polls until it is back.
     Offline,
@@ -301,9 +277,8 @@ pub enum SyncState {
         /// Consecutive failed attempts so far.
         attempt: u32,
     },
-    /// The sync loop failed with this (non-secret) description.
+    /// The text holds no secret.
     Error(String),
-    /// Stopped.
     Terminated,
 }
 
@@ -318,62 +293,44 @@ pub enum SyncState {
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RoomEncryption {
-    /// The room is encrypted.
     Encrypted,
-    /// The room is known not to be encrypted.
     NotEncrypted,
-    /// The encryption state is not known yet.
     #[default]
     Unknown,
 }
 
-/// One row of the room list.
-///
 /// `Debug` hides the preview body (see [`MessagePreview`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomSummary {
-    /// Room ID.
     pub id: RoomId,
-    /// Display name, or the room ID if the room has none.
+    /// The display name, or the room ID if the room has none.
     pub name: String,
-    /// Unread messages.
     pub unread_messages: u64,
-    /// Unread mentions.
     pub unread_mentions: u64,
-    /// Unread notifications.
     pub unread_notifications: u64,
-    /// Avatar to show, if the room (or its DM partner) has one.
+    /// The room's own, or its DM partner's.
     pub avatar: Option<AvatarId>,
-    /// A direct message.
     pub is_dm: bool,
-    /// A space.
     pub is_space: bool,
-    /// A call room (MSC3417 `org.matrix.msc3417.call`): a voice room, joined
-    /// like a Discord channel.
+    /// A voice room (MSC3417 `org.matrix.msc3417.call`), joined like a Discord
+    /// channel.
     pub is_call_room: bool,
     /// The user is invited and has not joined.
     pub is_invite: bool,
-    /// Unread highlights (mentions and keyword matches).
+    /// Mentions and keyword matches.
     pub highlights: u64,
     /// Manually marked as unread.
     pub marked_unread: bool,
-    /// The latest message, if any.
     pub last_message: Option<MessagePreview>,
-    /// The room is end-to-end encrypted.
     pub is_encrypted: bool,
-    /// Whether the room is encrypted, not encrypted, or not known yet.
     /// `is_encrypted` equals `encryption == RoomEncryption::Encrypted`.
     pub encryption: RoomEncryption,
-    /// The one other user of a direct message, as the core sees it (the user
-    /// whose trust it reports); `None` for other rooms and for DMs with no or
-    /// several other users.
+    /// The one other user of a direct message; `None` for other rooms and for
+    /// DMs with no or several other users.
     pub dm_peer: Option<UserId>,
-    /// The user's own notification mode for this room; `None` when the room
-    /// follows the account default.
+    /// `None` when the room follows the account default.
     pub notification_mode: Option<RoomNotificationModeView>,
-    /// The room has the `m.favourite` tag.
     pub is_favourite: bool,
-    /// The room has the `m.lowpriority` tag.
     pub is_low_priority: bool,
 }
 
@@ -411,71 +368,51 @@ impl RoomSummary {
     }
 }
 
-/// Delivery state of a message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendStatus {
     /// Queued or in flight.
     Sending,
-    /// Accepted by the server (or received from it).
+    /// Accepted by the server, or received from it.
     Sent,
-    /// Sending failed.
     Failed,
 }
 
-/// Character styling of a run of text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextStyle {
-    /// Bold.
     pub bold: bool,
-    /// Italic.
     pub italic: bool,
-    /// Struck through.
     pub strike: bool,
-    /// Underlined.
     pub underline: bool,
-    /// Inline code.
     pub code: bool,
-    /// Text colour set by the sender (`data-mx-color` or `<font color>`), as
-    /// red, green, blue. The app may adjust it for readability.
+    /// Set by the sender (`data-mx-color` or `<font color>`), as red, green,
+    /// blue. The app may adjust it for readability.
     pub color: Option<[u8; 3]>,
 }
 
-/// What a mention points at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MentionTarget {
-    /// A user.
     User(UserId),
-    /// A room, by alias or ID.
+    /// By alias or ID.
     Room(String),
 }
 
 /// An inline element of formatted text. `Debug` hides all text.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Inline {
-    /// Styled text.
     Text {
-        /// The text.
         text: String,
-        /// Its style.
         style: TextStyle,
     },
-    /// A link.
     Link {
-        /// Link text.
         text: String,
-        /// Target URL: `http`, `https` or `mailto`, normalized and checked by the core.
+        /// `http`, `https` or `mailto`, normalized and checked by the core.
         url: String,
-        /// Its style.
         style: TextStyle,
     },
-    /// A user or room mention, shown as a pill.
     Mention {
-        /// What it points at.
         target: MentionTarget,
-        /// Text to show.
         label: String,
     },
-    /// A forced line break.
     LineBreak,
     /// Hidden text, revealed on demand.
     Spoiler(Vec<Inline>),
@@ -508,32 +445,23 @@ impl fmt::Debug for Inline {
 /// A block of formatted text. `Debug` hides all text.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Block {
-    /// A paragraph.
     Paragraph(Vec<Inline>),
-    /// A heading.
     Heading {
-        /// Level, 1 to 6.
+        /// 1 to 6.
         level: u8,
-        /// Content.
         inlines: Vec<Inline>,
     },
-    /// A quotation.
     Quote(Vec<Block>),
-    /// A list.
     List {
-        /// Numbered rather than bulleted.
         ordered: bool,
         /// First number of an ordered list, when not 1.
         start: Option<u64>,
         /// One block sequence per item.
         items: Vec<Vec<Block>>,
     },
-    /// A code block; whitespace is kept.
     Code {
-        /// The code.
         text: String,
     },
-    /// A horizontal rule.
     Rule,
 }
 
@@ -582,7 +510,6 @@ impl fmt::Debug for Block {
 /// ```
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct RichText {
-    /// The blocks, in order.
     pub blocks: Vec<Block>,
 }
 
@@ -597,15 +524,13 @@ impl fmt::Debug for RichText {
     }
 }
 
-/// The kind of a text message.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MessageKind {
-    /// A normal message.
     #[default]
     Text,
-    /// A notice, such as a bot answer.
+    /// Such as a bot answer.
     Notice,
-    /// An emote (`/me`).
+    /// `/me`.
     Emote,
 }
 
@@ -613,11 +538,10 @@ pub enum MessageKind {
 /// visits and restarts. `Debug` shows sizes only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Draft {
-    /// The text as typed (markdown source).
+    /// As typed (markdown source).
     pub text: MessageText,
     /// Mentions picked from the suggestions whose labels are in `text`.
     pub mentions: Vec<MentionRef>,
-    /// The message being replied to.
     pub reply_to: Option<EventId>,
 }
 
@@ -632,32 +556,27 @@ impl fmt::Debug for Draft {
     }
 }
 
-/// How the text of an [`OutgoingMessage`] is turned into an event (the
-/// composer's `/plain` and `/html` commands, as in Element).
+/// How the text of an [`OutgoingMessage`] becomes an event, as Element's
+/// `/plain`, `/html`, `/spoiler` and `/rainbow` do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TextFormat {
-    /// Markdown, with mention pills.
     #[default]
     Markdown,
-    /// The text as is, with no formatted body.
+    /// No formatted body.
     Plain,
-    /// The text is HTML: it is sent as the body and, sanitised, as the
-    /// formatted body.
+    /// Sent as the body and, sanitised, as the formatted body.
     Html,
-    /// The text is hidden behind a spoiler: sent as the body, and inside a
-    /// `data-mx-spoiler` span (sanitised) as the formatted body.
+    /// Sent as the body, and inside a `data-mx-spoiler` span (sanitised) as the
+    /// formatted body.
     Spoiler,
-    /// Element's `/rainbow`: sent as the body, and with each character in a
-    /// `data-mx-color` span of a colour sweep as the formatted body.
+    /// Sent as the body, and with each character in a `data-mx-color` span as
+    /// the formatted body.
     Rainbow,
 }
 
-/// Whether the quoted event of a reply could be loaded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplyState {
-    /// The quote is available.
     Ready,
-    /// The quote is being fetched.
     Loading,
     /// The quoted event is missing or unreadable.
     Unavailable,
@@ -666,15 +585,11 @@ pub enum ReplyState {
 /// The message a reply answers. `Debug` hides the body.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReplyPreview {
-    /// The quoted message's event.
     pub event_id: EventId,
-    /// Sender of the quoted message.
     pub sender: UserId,
-    /// Their display name, when known.
     pub sender_name: Option<String>,
-    /// One line of the quoted text, at most 200 characters.
+    /// One line, at most 200 characters.
     pub body: String,
-    /// Whether the quote could be loaded.
     pub state: ReplyState,
 }
 
@@ -697,13 +612,13 @@ impl fmt::Debug for ReplyPreview {
 /// The reactions with one key on a message. `Debug` hides the key.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReactionGroup {
-    /// The reaction, usually an emoji.
+    /// Usually an emoji.
     pub key: String,
     /// How many users reacted with it.
     pub count: u32,
     /// The logged-in user is one of them.
     pub own: bool,
-    /// Some of the reacting users (at most 5).
+    /// At most 5 of the reacting users.
     pub senders: Vec<UserId>,
 }
 
@@ -719,223 +634,144 @@ impl fmt::Debug for ReactionGroup {
     }
 }
 
-/// What the user may do with a message.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ItemActions {
-    /// Reply to it.
     pub can_reply: bool,
-    /// Edit it.
     pub can_edit: bool,
-    /// Redact it.
     pub can_redact: bool,
-    /// React to it.
     pub can_react: bool,
-    /// Copy its text.
     pub can_copy: bool,
 }
 
-/// Why a local echo failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SendFailure {
-    /// Retrying may help (for example after a network failure).
+    /// Retrying may help, for example after a network failure.
     pub recoverable: bool,
 }
 
-/// Content and state of a message beyond its plain text. `Debug` hides the
-/// content, the quoted body and the reaction keys.
+/// Beyond the message's plain text. `Debug` hides the content, the quoted body
+/// and the reaction keys.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MessageDetails {
-    /// Sender's display name, when known.
     pub sender_name: Option<String>,
     /// Another room member has the same display name.
     pub sender_name_ambiguous: bool,
-    /// Text, notice or emote.
     pub kind: MessageKind,
-    /// The formatted content; always filled (the plain body when there is no
-    /// usable formatted body).
+    /// Always filled: the plain body when there is no usable formatted one.
     pub content: RichText,
-    /// The message was edited.
     pub edited: bool,
     /// The message mentions the logged-in user.
     pub highlighted: bool,
-    /// The message this one replies to.
     pub reply_to: Option<ReplyPreview>,
-    /// Reactions, grouped by key.
     pub reactions: Vec<ReactionGroup>,
-    /// Allowed actions.
     pub actions: ItemActions,
-    /// Set when sending failed.
     pub send_failure: Option<SendFailure>,
-    /// The authenticity shield, for encrypted messages the SDK vouches for
-    /// (or warns about); `None` when there is nothing to show.
+    /// `None` when there is nothing to show.
     pub shield: Option<Shield>,
-    /// The media of a picture, video, audio or file message. The message
-    /// `body` is then the caption, or the file name when there is none.
+    /// The message `body` is then the caption, or the file name when there is
+    /// none.
     pub media: Option<Box<MediaContent>>,
-    /// The summary of the thread this message starts.
+    /// The thread this message starts.
     pub thread: Option<ThreadSummaryView>,
 }
 
-/// A state change shown as a muted line. Targets carry an optional display
-/// name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StateChange {
-    /// The sender joined.
     Joined,
-    /// The sender left.
     Left,
-    /// The sender invited `target`.
     Invited {
-        /// Invited user.
         target: UserId,
-        /// Their display name, when known.
         target_name: Option<String>,
     },
-    /// The sender removed `target`.
     Kicked {
-        /// Removed user.
         target: UserId,
-        /// Their display name, when known.
         target_name: Option<String>,
     },
-    /// The sender banned `target`.
     Banned {
-        /// Banned user.
         target: UserId,
-        /// Their display name, when known.
         target_name: Option<String>,
     },
-    /// The sender lifted the ban of `target`.
     Unbanned {
-        /// Unbanned user.
         target: UserId,
-        /// Their display name, when known.
         target_name: Option<String>,
     },
-    /// The sender accepted an invite.
     InviteAccepted,
-    /// The sender rejected an invite.
     InviteRejected,
-    /// The sender withdrew the invite of `target`.
     InviteRevoked {
-        /// Uninvited user.
         target: UserId,
-        /// Their display name, when known.
         target_name: Option<String>,
     },
-    /// The sender asked to join.
     Knocked,
-    /// The sender accepted the request of `target`.
     KnockAccepted {
-        /// Accepted user.
         target: UserId,
-        /// Their display name, when known.
         target_name: Option<String>,
     },
-    /// The sender withdrew the request to join.
     KnockRetracted,
-    /// The sender denied the request of `target`.
     KnockDenied {
-        /// Denied user.
         target: UserId,
-        /// Their display name, when known.
         target_name: Option<String>,
     },
-    /// The sender changed their display name.
     DisplayName {
-        /// The old name.
         old: Option<String>,
-        /// The new name.
         new: Option<String>,
     },
-    /// The sender changed their avatar.
     Avatar,
-    /// The room was created.
     RoomCreated,
-    /// The room name changed.
     RoomName {
-        /// The new name, `None` when removed.
+        /// `None` when removed.
         name: Option<String>,
     },
-    /// The topic changed.
     Topic,
-    /// The room avatar changed.
     RoomAvatar,
-    /// Encryption was turned on.
     Encryption,
-    /// The sender started a call in the room (MatrixRTC, `m.rtc.notification`).
+    /// MatrixRTC's `m.rtc.notification`.
     CallStarted,
-    /// The sender placed an old-style one-to-one call (`m.call.invite`),
-    /// which Twicecat cannot join.
+    /// An old-style one-to-one call (`m.call.invite`), which Twicecat cannot
+    /// join.
     LegacyCall,
-    /// Any other state event.
     Other {
-        /// Its event type.
         event_type: String,
     },
 }
 
-/// Why an event shows as a placeholder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaceholderKind {
-    /// The message was deleted.
     Redacted,
-    /// The message could not be decrypted.
     UnableToDecrypt,
-    /// An image.
     Image,
-    /// A video.
     Video,
-    /// An audio clip.
     Audio,
-    /// A file.
     File,
-    /// A sticker.
     Sticker,
-    /// A poll.
     Poll,
-    /// A location.
     Location,
-    /// Anything else the core cannot show.
     Unsupported,
 }
 
-/// Progress of back-pagination in a room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaginationState {
-    /// Nothing is loading.
     Idle,
-    /// Older events are being loaded.
     Loading,
-    /// The start of the room has been reached.
     ReachedStart,
 }
 
-/// A user who is typing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TypingUser {
-    /// User ID.
     pub user_id: UserId,
-    /// Display name, when known.
     pub name: Option<String>,
 }
 
-/// A room member, for mention autocomplete.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {
-    /// User ID.
     pub user_id: UserId,
-    /// Display name, when set.
     pub display_name: Option<String>,
 }
 
-/// A mention in an outgoing message: the label as typed and its user. `Debug`
-/// hides the label.
+/// The label as typed and its user. `Debug` hides the label.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MentionRef {
     /// The text that stands for the user in the message source.
     pub label: String,
-    /// The mentioned user.
     pub user_id: UserId,
 }
 
@@ -952,21 +788,17 @@ impl fmt::Debug for MentionRef {
     }
 }
 
-/// A message to send: markdown source plus structured mentions and reply.
 /// `Debug` shows lengths only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OutgoingMessage {
-    /// Target room.
     pub room_id: RoomId,
-    /// Markdown source.
+    /// Markdown unless `format` says otherwise.
     pub text: MessageText,
     /// Mentions whose labels appear in `text`.
     pub mentions: Vec<MentionRef>,
     /// `TimelineItem::id` of the message to reply to.
     pub reply_to: Option<String>,
-    /// Text, notice or emote.
     pub kind: MessageKind,
-    /// How `text` becomes the event's body.
     pub format: TextFormat,
     /// Send into the thread rooted at this event.
     pub thread_root: Option<EventId>,
@@ -987,122 +819,77 @@ impl fmt::Debug for OutgoingMessage {
     }
 }
 
-/// Which action an [`ActionFailed`](super::CoreEvent::ActionFailed) is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionKind {
-    /// Send a message.
     Send,
-    /// Edit a message.
     Edit,
-    /// Redact a message.
     Redact,
-    /// Toggle a reaction.
     React,
-    /// Retry a failed send.
     Retry,
-    /// Discard a failed send.
     Discard,
-    /// Load older events.
     Paginate,
-    /// Send a read receipt.
     Receipt,
-    /// Send a typing notice.
     Typing,
-    /// Look up room members.
     Members,
-    /// Set up, change or use recovery.
     Recovery,
-    /// Create or reset the cross-signing identity.
     CrossSigning,
-    /// Request or answer a verification.
     Verification,
-    /// List or rename devices, or watch a user's trust.
+    /// Listing or renaming devices, or watching a user's trust.
     Devices,
-    /// Sign devices out: every failure of that command, so that a caller
-    /// can tell it from the other device actions.
+    /// Every failure of signing devices out, so a caller can tell it from the
+    /// other device actions.
     SignOutDevices,
-    /// Fetch or save media.
     Media,
-    /// Send a file.
     Upload,
-    /// Change notification settings.
     Notifications,
-    /// Create, join, leave or manage a room, or list its members.
     Rooms,
-    /// Change the user's own profile.
     Profile,
-    /// Open or page a thread.
     Thread,
-    /// Set or remove a room's favourite or low priority tag.
     RoomTag,
 }
 
-/// A room's favourite or low priority tag. A room has at most one of them.
+/// A room has at most one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomTagView {
-    /// `m.favourite`.
     Favourite,
-    /// `m.lowpriority`.
     LowPriority,
 }
 
-/// What a timeline item is.
 #[derive(Clone, PartialEq, Eq)]
 pub enum TimelineItemKind {
-    /// A text message.
     Message {
-        /// Sender user ID.
         sender: UserId,
-        /// Message text.
         body: String,
-        /// Sent by the logged-in user.
         is_own: bool,
-        /// Origin timestamp, milliseconds since the Unix epoch.
+        /// Milliseconds since the Unix epoch, as are the other `timestamp_ms`.
         timestamp_ms: u64,
-        /// Delivery state.
         sent: SendStatus,
-        /// Everything beyond the plain text: rich content, replies,
-        /// reactions and allowed actions.
         details: Box<MessageDetails>,
     },
-    /// A day separator.
     DateDivider {
-        /// Start of the day (or any instant of it), milliseconds since the
-        /// Unix epoch.
+        /// Any instant of the day.
         timestamp_ms: u64,
     },
     /// The point up to which the user has read.
     ReadMarker,
-    /// The start of the room's history.
     TimelineStart,
-    /// A state event such as a join or a name change.
     State {
-        /// Who caused the change.
         sender: UserId,
-        /// Their display name, when known.
         sender_name: Option<String>,
-        /// Origin timestamp, milliseconds since the Unix epoch.
         timestamp_ms: u64,
-        /// What changed.
         change: StateChange,
     },
-    /// An event that has no content to show: redacted, undecryptable, media
-    /// or otherwise unsupported.
+    /// An event with no content to show: redacted, undecryptable or
+    /// unsupported.
     Placeholder {
-        /// Sender user ID.
         sender: UserId,
-        /// Their display name, when known.
         sender_name: Option<String>,
-        /// Sent by the logged-in user.
         is_own: bool,
-        /// Origin timestamp, milliseconds since the Unix epoch.
         timestamp_ms: u64,
-        /// Why there is no content.
         what: PlaceholderKind,
-        /// Why decryption failed, for [`PlaceholderKind::UnableToDecrypt`].
+        /// Only for [`PlaceholderKind::UnableToDecrypt`].
         utd: Option<UtdReason>,
     },
-    /// Anything not covered by the other variants.
     Other,
 }
 
@@ -1165,17 +952,14 @@ impl fmt::Debug for TimelineItemKind {
     }
 }
 
-/// One timeline entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimelineItem {
-    /// Stable identifier of the item within its timeline.
+    /// Stable and unique within its timeline.
     pub id: String,
-    /// The Matrix event, once the server has one (not for dividers, markers
-    /// or local echoes not sent yet).
+    /// `None` for dividers, markers and local echoes not sent yet.
     pub event_id: Option<EventId>,
-    /// Content.
     pub kind: TimelineItemKind,
-    /// Other users whose read receipt points at this item (at most 20).
+    /// Other users whose read receipt points at this item, at most 20.
     pub read_by: Vec<UserId>,
 }
 
@@ -1197,58 +981,49 @@ impl TimelineItem {
     }
 }
 
-/// Errors reported through the API. Messages never contain secrets.
+/// Messages never contain secrets.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum CoreError {
-    /// Login was rejected or could not complete.
     #[error("login failed: {0}")]
     Login(String),
     /// The homeserver could not be reached or discovered.
     #[error("network error: {0}")]
     Network(String),
-    /// The local store or secret store failed.
+    /// The local store or the secret store failed.
     #[error("storage error: {0}")]
     Storage(String),
-    /// The server does not support OAuth 2.0 login.
     #[error("the server does not support OAuth login")]
     OAuthNotSupported,
-    /// The operation was cancelled by the user.
     #[error("cancelled")]
     Cancelled,
-    /// The command needs a logged-in session.
     #[error("not logged in")]
     NotLoggedIn,
-    /// The room is not known to this account.
     #[error("unknown room {0}")]
     UnknownRoom(RoomId),
-    /// `SendMessage` was issued before `SelectRoom`.
+    /// A command for the selected room came before `SelectRoom`.
     #[error("no room selected")]
     NoRoomSelected,
     /// The item named by an action is not in the timeline (any more).
     #[error("timeline item not found")]
     ItemNotFound,
-    /// The action is not allowed on that item.
     #[error("action not allowed")]
     NotAllowed,
-    /// A call could not be joined or kept up (non-secret description).
+    /// A call could not be joined or kept up.
     #[error("call error: {0}")]
     Call(String),
-    /// An audio device or the audio pipeline failed.
     #[error("audio error: {0}")]
     Audio(String),
-    /// The command needs an active call.
     #[error("not in a call")]
     NotInCall,
-    /// Unexpected internal failure.
     #[error("internal error: {0}")]
     Internal(String),
-    /// The password for a re-authenticated action was rejected.
+    /// The password was rejected.
     #[error("re-authentication failed")]
     ReauthFailed,
     /// Another operation of the same kind is already running.
     #[error("busy")]
     Busy,
-    /// This build cannot do that yet (what, in a few words).
+    /// Says what, in a few words.
     #[error("not supported yet: {0}")]
     NotSupported(String),
 }

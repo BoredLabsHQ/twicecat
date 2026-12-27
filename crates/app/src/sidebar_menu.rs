@@ -1,35 +1,9 @@
-//! The options card for the spaces rail, the sections of a space and their
-//! rooms, and the name dialog (sidebar plan, Tasks 6 and 9): the way to
-//! arrange the sidebar without dragging.
+//! The options cards of the rail, the sections and their rooms, the Sort, "+"
+//! and account cards, and the name dialog. Every entry that changes the layout
+//! maps to one [`SidebarOp`], and drag and drop uses the same ones.
 //!
-//! A right-click on a space or a folder opens a card with that item's moves:
-//! Move up, Move down, Move to folder (a pick list: the folders, then "New
-//! folder..."), Remove from folder, and for a folder Rename and Ungroup.
-//! "New folder..." and Rename open a small dialog with one text field, which
-//! takes the focus. Enter in the field saves and Esc cancels.
-//!
-//! In a space's sectioned list a right-click, or the "⋯" button, opens
-//! the card of a section header (Rename and Delete for the user's own
-//! sections, Move up, Move down, Collapse or Expand, New section) or of a room
-//! row (Star or Unstar, Move up and Move down inside a section of the user's
-//! own, Back to its default section, and the "Move to section" list: the
-//! user's sections, then "New section..."). A room has one place per space:
-//! Starred, one section of the user's own, or its default section.
-//!
-//! The **Sort** button of the room list opens a card of the same family
-//! (`SidebarMenu::Sort`, drawn by `room_list_pane::sort_card`): the order of
-//! the rooms and "Unreads first" (sidebar rework, L2). It changes the
-//! settings, not the layout, so it needs no sidebar file and is open on every
-//! sidebar state; Esc closes it like the others.
-//!
-//! Every entry maps to one [`SidebarOp`] ([`op_for`] and [`App::pick_folder`]);
-//! the drag and drop of a later task calls the same operations. No keyboard
-//! chord opens the card: iced 0.14 gives buttons and `mouse_area`s no keyboard
-//! focus, so arranging the rail is a pointer feature (plan decision 5). Esc
-//! closes the card or the dialog; it takes its place in the Esc order right
-//! after the room switcher (see `App::sidebar_menu_escape`).
-//!
-//! `Debug` of every type here hides room IDs and the text of a name.
+//! No key opens a card: iced 0.14 gives buttons and `mouse_area`s no keyboard
+//! focus. `Debug` here hides room IDs and names.
 
 use std::fmt;
 
@@ -49,44 +23,30 @@ use crate::spaces::{RailItem, RailKey};
 use crate::state::{App, Message, Screen};
 use crate::text_safety::{MAX_NAME_CHARS, name_or_placeholder};
 
-/// Widget ID of the name dialog's text field.
 pub const NAME_ID: &str = "sidebar-menu-name";
 
-/// Most characters the field keeps. A name longer than
-/// [`SidebarLabel::MAX_CHARS`] is not saved: the dialog says so. The field
-/// keeps more than that, so a name that is too long is seen and not cut
-/// silently.
+/// More than [`SidebarLabel::MAX_CHARS`], so a name that is too long is seen
+/// and refused, not cut silently.
 pub const MAX_NAME_INPUT: usize = 128;
 
-/// What the dialog says about a name that is not valid.
 pub const NAME_ERROR: &str =
     "Use 1 to 32 characters, with no control or hidden characters, or leave it blank.";
 
-/// What the card is about.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Target {
-    /// A space of the rail.
     Space(RoomId),
-    /// A folder of the rail, by its ID.
     Folder(u16),
-    /// The header of a section of a space's list.
     Section {
-        /// The space.
         space: RoomId,
-        /// The section.
         key: SectionKey,
     },
-    /// A room row of a space's sectioned list.
     Room {
-        /// The space.
         space: RoomId,
-        /// The room.
         room: RoomId,
     },
-    /// A room row of the flat list (Home, a chip other than All, a search
-    /// result): no space, no section, so only the tag buttons.
+    /// A row of the flat list: no section, so only the tag buttons.
     FlatRoom(RoomId),
-    /// The empty space of a space's sectioned list: only "New section".
+    /// The empty space of the sectioned list: only "New section".
     List(RoomId),
 }
 
@@ -103,33 +63,24 @@ impl fmt::Debug for Target {
     }
 }
 
-/// What the name dialog is for.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Purpose {
-    /// A new folder, made around this space.
+    /// Made around this space.
     NewFolder(RoomId),
-    /// A new name for this folder.
     RenameFolder(u16),
-    /// A new section of the user's own in a space, holding this room when
-    /// there is one.
+    /// Holding this room, when there is one.
     NewSection {
-        /// The space.
         space: RoomId,
-        /// The room to put in it.
         room: Option<RoomId>,
     },
-    /// A new name for this section of the user's own.
     RenameSection {
-        /// The space.
         space: RoomId,
-        /// The section.
         id: u16,
     },
 }
 
 impl Purpose {
-    /// Whether the name is for a section (which must have one) and not a
-    /// folder (whose name is optional).
+    /// A section must have a name; a folder's is optional.
     pub fn is_section(&self) -> bool {
         matches!(self, Self::NewSection { .. } | Self::RenameSection { .. })
     }
@@ -151,14 +102,11 @@ impl fmt::Debug for Purpose {
     }
 }
 
-/// The name dialog.
 #[derive(Clone, PartialEq, Eq)]
 pub struct NameDialog {
-    /// What it is for.
     pub purpose: Purpose,
-    /// What the field holds.
     pub text: String,
-    /// The line under the field, after a name that was not saved.
+    /// Why the name was not saved.
     pub error: Option<&'static str>,
 }
 
@@ -172,26 +120,17 @@ impl fmt::Debug for NameDialog {
     }
 }
 
-/// The layer that is open over the window.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SidebarMenu {
-    /// The options card of an item.
     Card {
-        /// The item.
         target: Target,
-        /// Why the last action was refused ("The sidebar layout is full").
+        /// Why the last action was refused.
         error: Option<&'static str>,
     },
-    /// The Sort card of the room list (plan L2): the settings, not an item
-    /// of the layout, so it needs no sidebar file.
+    /// Changes the settings, not the layout, so it needs no sidebar file.
     Sort,
-    /// The "+" card of the room list header: New room, Direct message and
-    /// Join a room. Nothing of the layout, like [`Self::Sort`].
     Add,
-    /// The account card of the top bar: Settings, Voice & audio,
-    /// Sessions and Log out. Nothing of the layout, like [`Self::Sort`].
     Account,
-    /// The name dialog.
     Name(NameDialog),
 }
 
@@ -211,50 +150,33 @@ impl fmt::Debug for SidebarMenu {
     }
 }
 
-/// A button of the card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
-    /// Move the item one place up the rail.
     MoveUp,
-    /// Move the item one place down the rail.
     MoveDown,
-    /// Take a space out of its folder.
     RemoveFromFolder,
-    /// Show the sub-spaces of a space under it on the rail (memory only).
+    /// Kept in memory only.
     ShowSubSpaces,
-    /// Hide the sub-spaces of a space from the rail.
     HideSubSpaces,
-    /// Name or rename a folder (opens the dialog).
+    /// Opens the dialog.
     Rename,
-    /// Dissolve a folder.
     Ungroup,
-    /// Star a room.
     Star,
-    /// Take a room out of Starred.
     Unstar,
-    /// Tag a room `m.favourite` on the homeserver (plan L5).
+    /// `m.favourite`, on the homeserver.
     AddFavourite,
-    /// Remove the room's tag.
     RemoveFavourite,
-    /// Tag a room `m.lowpriority` on the homeserver.
+    /// `m.lowpriority`, on the homeserver.
     MarkLowPriority,
-    /// Remove the room's tag.
     RemoveLowPriority,
-    /// Put a room back in its default section.
     BackToDefault,
-    /// Collapse a section.
     Collapse,
-    /// Expand a section.
     Expand,
-    /// Delete a section of the user's own (opens nothing: its rooms go back
-    /// to their default sections).
     Delete,
-    /// Make a new section (opens the dialog).
     NewSection,
 }
 
 impl Entry {
-    /// The words on the button.
     pub fn label(self) -> &'static str {
         match self {
             Self::MoveUp => "Move up",
@@ -279,22 +201,16 @@ impl Entry {
     }
 }
 
-/// A choice of the "Move to folder" pick list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderPick {
-    /// A folder of the rail.
     Existing(u16),
-    /// A new folder (opens the dialog).
     New,
 }
 
-/// An option of the pick list, with the words it shows. `Debug` hides the
-/// words (a folder's name is the user's own text).
+/// `Debug` hides the label: a folder's name is the user's own text.
 #[derive(Clone)]
 pub struct FolderChoice {
-    /// What picking it does.
     pub pick: FolderPick,
-    /// What the list shows.
     pub label: String,
 }
 
@@ -316,22 +232,16 @@ impl fmt::Debug for FolderChoice {
     }
 }
 
-/// A choice of the "Move to section" pick list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SectionPick {
-    /// A section of the user's own.
     Existing(u16),
-    /// A new section (opens the dialog).
     New,
 }
 
-/// An option of the "Move to section" list, with the words it shows. `Debug`
-/// hides the words (a section's name is the user's own text).
+/// `Debug` hides the label: a section's name is the user's own text.
 #[derive(Clone)]
 pub struct SectionChoice {
-    /// What picking it does.
     pub pick: SectionPick,
-    /// What the list shows.
     pub label: String,
 }
 
@@ -353,48 +263,26 @@ impl fmt::Debug for SectionChoice {
     }
 }
 
-/// The message of the card and the dialog.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SidebarMenuMessage {
-    /// A right-click on an item of the rail.
     Open(RailKey),
-    /// A right-click, or the "⋯" button, on a section header.
     OpenSection(SectionKey),
-    /// A right-click, or the "⋯" button, on a room row of the
-    /// sectioned list.
     OpenRoom(RoomId),
-    /// A right-click on a room row of the flat list.
     OpenFlatRoom(RoomId),
-    /// A right-click on the empty space of a space's sectioned list.
     OpenList,
-    /// The **Sort** button of the room list.
     OpenSort,
-    /// The "+" button of the room list header.
     OpenAdd,
-    /// An entry of the "+" card: closes it, then opens the dialog.
     Add(AddAction),
-    /// The account button of the top bar.
     OpenAccount,
-    /// An entry of the account card: closes it, then does what the entry
-    /// says.
     Account(AccountAction),
-    /// A choice of the Sort card's list: Activity or A to Z.
     SetSort(RoomSortChoice),
-    /// The Sort card's "Unreads first" switch.
     UnreadFirst(bool),
-    /// The close button, Cancel.
     Close,
-    /// The Esc key, with the card or the dialog the topmost layer.
     Escape,
-    /// A button of the card.
     Entry(Entry),
-    /// A choice of the "Move to folder" pick list.
     Folder(FolderPick),
-    /// A choice of the "Move to section" pick list.
     Section(SectionPick),
-    /// The text field of the dialog changed.
     NameInput(String),
-    /// Enter in the field, or the dialog's main button.
     NameSubmit,
 }
 
@@ -418,15 +306,15 @@ impl fmt::Debug for SidebarMenuMessage {
             Self::Entry(entry) => f.debug_tuple("Entry").field(entry).finish(),
             Self::Folder(pick) => f.debug_tuple("Folder").field(pick).finish(),
             Self::Section(pick) => f.debug_tuple("Section").field(pick).finish(),
-            // The text is a folder name: only how long it is.
+            // The user's own text: only its length.
             Self::NameInput(text) => write!(f, "NameInput(<{} chars>)", text.chars().count()),
             Self::NameSubmit => f.write_str("NameSubmit"),
         }
     }
 }
 
-/// The buttons of the card of `target`, top to bottom. A space in a folder
-/// can leave it. ("Move to folder" is the pick list under them.)
+/// Top to bottom. The cards of sections and rooms have [`section_entries`],
+/// [`room_entries`] and [`tag_entries`] instead.
 pub fn entries(target: &Target, in_folder: bool) -> Vec<Entry> {
     match target {
         Target::Space(_) if in_folder => {
@@ -439,17 +327,13 @@ pub fn entries(target: &Target, in_folder: bool) -> Vec<Entry> {
             Entry::MoveDown,
             Entry::Ungroup,
         ],
-        // The cards of the sectioned list have their own (`section_entries`
-        // and `room_entries`), and a flat row's holds only `tag_entries`.
         Target::Section { .. } | Target::Room { .. } | Target::FlatRoom(_) => Vec::new(),
-        // The empty space of the list: the entry the headers' card has.
         Target::List(_) => vec![Entry::NewSection],
     }
 }
 
-/// The button of a space's card that shows or hides its sub-spaces on the
-/// rail: only for a space that has some. It is not an operation on the layout
-/// (the tree is kept in memory), so it is not in [`op_for`].
+/// Only for a space that has sub-spaces. Not in [`op_for`]: the tree is kept in
+/// memory, not in the layout.
 pub fn tree_entry(has_sub_spaces: bool, expanded: bool) -> Option<Entry> {
     match (has_sub_spaces, expanded) {
         (false, _) => None,
@@ -458,8 +342,7 @@ pub fn tree_entry(has_sub_spaces: bool, expanded: bool) -> Option<Entry> {
     }
 }
 
-/// The operation a button stands for, or `None` for the ones that open the
-/// dialog (Rename) or do not belong on that card.
+/// `None` for an entry that opens the dialog or is not on that card.
 pub fn op_for(target: &Target, entry: Entry) -> Option<SidebarOp> {
     match (target, entry) {
         (Target::Space(id), Entry::MoveUp) => Some(SidebarOp::MoveSpace {
@@ -482,15 +365,10 @@ pub fn op_for(target: &Target, entry: Entry) -> Option<SidebarOp> {
             dir: Dir::Down,
         }),
         (Target::Folder(id), Entry::Ungroup) => Some(SidebarOp::UngroupFolder(*id)),
-        // Everything else is not a rail button: it opens the dialog, or it
-        // belongs to the sections (see `section_op` and `room_op`).
         _ => None,
     }
 }
 
-/// The buttons of the card of a section header, top to bottom. The user's own
-/// sections can be renamed and deleted; every section can be moved, collapsed
-/// or expanded, and starts a new section.
 pub fn section_entries(key: &SectionKey, collapsed: bool) -> Vec<Entry> {
     let toggle = if collapsed {
         Entry::Expand
@@ -508,9 +386,7 @@ pub fn section_entries(key: &SectionKey, collapsed: bool) -> Vec<Entry> {
     out
 }
 
-/// The buttons of the card of a room row, top to bottom, for the section
-/// that draws it. ("Move to section" is the pick list under them.) Up and
-/// down are only for the user's own sections, where the order is theirs.
+/// Up and down only in the user's own sections, where the order is theirs.
 pub fn room_entries(section: &SectionKey) -> Vec<Entry> {
     match section {
         SectionKey::Starred => vec![Entry::Unstar],
@@ -524,9 +400,7 @@ pub fn room_entries(section: &SectionKey) -> Vec<Entry> {
     }
 }
 
-/// The two tag buttons of a room's card, in this order: the favourite one and
-/// the low priority one. Each says what it does to the room's current flag
-/// (plan L5).
+/// The favourite button, then the low priority one.
 pub fn tag_entries(is_favourite: bool, is_low_priority: bool) -> [Entry; 2] {
     [
         if is_favourite {
@@ -542,10 +416,8 @@ pub fn tag_entries(is_favourite: bool, is_low_priority: bool) -> [Entry; 2] {
     ]
 }
 
-/// The tag change a button stands for: `Some(change)` for a tag button, where
-/// `change` is the tag to set or `None` to remove the room's tag; `None` for
-/// every other button. It is the command of the core, not an operation on the
-/// layout: the tag lives on the homeserver and no sidebar file is saved.
+/// `Some(tag)` for a tag button, where a `tag` of `None` removes the room's.
+/// The tag lives on the homeserver, so this is a command, not a [`SidebarOp`].
 pub fn tag_change(entry: Entry) -> Option<Option<RoomTagView>> {
     match entry {
         Entry::AddFavourite => Some(Some(RoomTagView::Favourite)),
@@ -555,9 +427,8 @@ pub fn tag_change(entry: Entry) -> Option<Option<RoomTagView>> {
     }
 }
 
-/// The operation a button of a section header's card stands for, or `None`
-/// for the ones that open the dialog (Rename, New section). `drawn` are the
-/// sections the list draws now.
+/// `None` for an entry that opens the dialog. `drawn` are the sections the list
+/// draws.
 pub fn section_op(
     space: &RoomId,
     key: &SectionKey,
@@ -587,8 +458,6 @@ pub fn section_op(
     }
 }
 
-/// The operation a button of a room's card stands for. `spot` is where the
-/// list draws the room now.
 pub fn room_op(space: &RoomId, room: &RoomId, entry: Entry, spot: &Spot) -> Option<SidebarOp> {
     let (space, room) = (space.clone(), room.clone());
     match entry {
@@ -609,8 +478,7 @@ pub fn room_op(space: &RoomId, room: &RoomId, entry: Entry, spot: &Spot) -> Opti
     }
 }
 
-/// The operation a choice of the "Move to section" list stands for, or `None`
-/// for "New section..." (which opens the dialog).
+/// `None` opens the dialog.
 pub fn op_for_section_pick(space: &RoomId, room: &RoomId, pick: SectionPick) -> Option<SidebarOp> {
     match pick {
         SectionPick::Existing(section) => Some(SidebarOp::MoveRoomToSection {
@@ -622,8 +490,7 @@ pub fn op_for_section_pick(space: &RoomId, room: &RoomId, pick: SectionPick) -> 
     }
 }
 
-/// The options of the "Move to section" list for a room: the user's sections
-/// except the one it is in, then "New section...".
+/// The user's sections except the one the room is in, then "New section".
 pub fn section_choices(custom: &[CustomSection], current: Option<u16>) -> Vec<SectionChoice> {
     let mut out: Vec<SectionChoice> = custom
         .iter()
@@ -640,19 +507,15 @@ pub fn section_choices(custom: &[CustomSection], current: Option<u16>) -> Vec<Se
     out
 }
 
-/// What the dialog says about a section name that is not valid. A section
-/// must have a name.
 pub const SECTION_NAME_ERROR: &str =
     "Use 1 to 32 characters, with no control or hidden characters.";
 
-/// A section's name from the dialog's text: unlike a folder's, it cannot be
-/// blank.
+/// Unlike a folder's name, it cannot be blank.
 pub fn parse_section_name(text: &str) -> Result<SidebarLabel, SidebarLabelError> {
     SidebarLabel::try_from(text)
 }
 
-/// The operation a choice of the pick list stands for, or `None` for "New
-/// folder..." (which opens the dialog).
+/// `None` opens the dialog.
 pub fn op_for_pick(space: &RoomId, pick: FolderPick) -> Option<SidebarOp> {
     match pick {
         FolderPick::Existing(folder) => Some(SidebarOp::MoveToFolder {
@@ -663,8 +526,7 @@ pub fn op_for_pick(space: &RoomId, pick: FolderPick) -> Option<SidebarOp> {
     }
 }
 
-/// The operation that saves the dialog with `name` (`None`: no name). A
-/// section cannot go without a name, so for one `None` gives no operation.
+/// `None` for a section with no name: it must have one.
 pub fn op_for_name(purpose: &Purpose, name: Option<SidebarLabel>) -> Option<SidebarOp> {
     match purpose {
         Purpose::NewFolder(space) => Some(SidebarOp::MoveToFolder {
@@ -685,8 +547,7 @@ pub fn op_for_name(purpose: &Purpose, name: Option<SidebarLabel>) -> Option<Side
     }
 }
 
-/// What the dialog's text makes: no name (blank), a name, or `Err` when it
-/// is not a valid one.
+/// Blank is no name.
 pub fn parse_name(text: &str) -> Result<Option<SidebarLabel>, SidebarLabelError> {
     if text.trim().is_empty() {
         return Ok(None);
@@ -694,19 +555,15 @@ pub fn parse_name(text: &str) -> Result<Option<SidebarLabel>, SidebarLabelError>
     SidebarLabel::try_from(text).map(Some)
 }
 
-/// Where the item sits on the rail as drawn: whether it can go up, whether it
-/// can go down, and whether it is a space inside a folder.
+/// On the rail as drawn; for a space in a folder, among that folder's spaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
-    /// There is something drawn above it (in its folder, for a space in one).
     pub can_up: bool,
-    /// There is something drawn below it.
     pub can_down: bool,
-    /// It is a space in a folder.
     pub in_folder: bool,
 }
 
-/// The place of `target` among `items`, or `None` when it is not drawn.
+/// `None` when it is not drawn.
 pub fn place_of(items: &[RailItem<'_>], target: &Target) -> Option<Place> {
     for (at, item) in items.iter().enumerate() {
         match (item, target) {
@@ -739,8 +596,7 @@ pub fn place_of(items: &[RailItem<'_>], target: &Target) -> Option<Place> {
     None
 }
 
-/// The options of the "Move to folder" list for a space: the folders of the
-/// rail except the one it is in, then "New folder...".
+/// The folders except the one the space is in, then "New folder".
 pub fn folder_choices(items: &[RailItem<'_>], space: &RoomId) -> Vec<FolderChoice> {
     let mut out = Vec::new();
     let mut number = 0;
@@ -769,12 +625,10 @@ pub fn folder_choices(items: &[RailItem<'_>], space: &RoomId) -> Vec<FolderChoic
 }
 
 impl App {
-    /// Whether the card or the dialog is open.
     pub fn sidebar_menu_open(&self) -> bool {
         self.sidebar_menu.is_some()
     }
 
-    /// The message of the card and the dialog.
     pub(crate) fn on_sidebar_menu(&mut self, message: SidebarMenuMessage) -> Task<Message> {
         match message {
             SidebarMenuMessage::Open(key) => self.open_sidebar_menu(&key),
@@ -819,8 +673,8 @@ impl App {
         }
     }
 
-    /// A right-click on an item of the rail. Only on the main screen, with no
-    /// other layer over it, and only when the layout can be changed.
+    /// Only on the main screen with no layer over it, and when the layout can
+    /// be changed.
     fn open_sidebar_menu(&mut self, key: &RailKey) -> Task<Message> {
         let customizable = matches!(
             self.sidebar.state(),
@@ -848,8 +702,6 @@ impl App {
         Task::none()
     }
 
-    /// The **Sort** button: opens the Sort card, on the main screen with no
-    /// other layer over it.
     fn open_sort_card(&mut self) -> Task<Message> {
         if self.screen != Screen::Main || self.any_overlay_open() || self.sidebar_menu.is_some() {
             return Task::none();
@@ -860,8 +712,6 @@ impl App {
         Task::none()
     }
 
-    /// The "+" button: opens the add card, on the main screen with no other
-    /// layer over it.
     fn open_add_card(&mut self) -> Task<Message> {
         if self.screen != Screen::Main || self.any_overlay_open() || self.sidebar_menu.is_some() {
             return Task::none();
@@ -872,8 +722,7 @@ impl App {
         Task::none()
     }
 
-    /// An entry of the add card. The card closes first, so the dialog the
-    /// entry opens is not under it.
+    /// The card closes first, so the dialog the entry opens is not under it.
     fn choose_add_entry(&mut self, action: AddAction) -> Task<Message> {
         if self.sidebar_menu != Some(SidebarMenu::Add) {
             return Task::none();
@@ -882,8 +731,6 @@ impl App {
         self.update(action.message())
     }
 
-    /// The account button: opens the account card, on the main screen with
-    /// no other layer over it.
     fn open_account_card(&mut self) -> Task<Message> {
         if self.screen != Screen::Main || self.any_overlay_open() || self.sidebar_menu.is_some() {
             return Task::none();
@@ -894,8 +741,7 @@ impl App {
         Task::none()
     }
 
-    /// An entry of the account card. The card closes first, so the screen or
-    /// the warning the entry opens is not under it.
+    /// The card closes first, so what the entry opens is not under it.
     fn choose_account_entry(&mut self, action: AccountAction) -> Task<Message> {
         if self.sidebar_menu != Some(SidebarMenu::Account) {
             return Task::none();
@@ -904,8 +750,7 @@ impl App {
         self.update(action.message())
     }
 
-    /// The sort the settings ask for, where the user has not ordered the
-    /// rooms.
+    /// For rooms the user has not ordered.
     pub fn sorting(&self) -> Sorting {
         Sorting {
             by: self.ui_settings.room_sort,
@@ -913,9 +758,7 @@ impl App {
         }
     }
 
-    /// Keeps a new sort in the settings: one save, and the paging that a
-    /// sorted flat list needs. The card stays open, so both choices can be
-    /// made. Choosing what is already chosen does nothing.
+    /// The card stays open, so both choices can be made.
     fn set_sorting(&mut self, sorting: Sorting) -> Task<Message> {
         if self.sidebar_menu != Some(SidebarMenu::Sort) || sorting == self.sorting() {
             return Task::none();
@@ -925,9 +768,6 @@ impl App {
         Task::batch([self.save_local(), self.after_list_change()])
     }
 
-    /// Whether a card for the sectioned list can open now: on the main
-    /// screen, with the list showing sections, no other layer over it, and a
-    /// layout that can be changed.
     fn section_menu_can_open(&self) -> bool {
         let customizable = matches!(
             self.sidebar.state(),
@@ -939,7 +779,6 @@ impl App {
             && self.sections_shown()
     }
 
-    /// A right-click, or the "⋯" button, on a section header.
     fn open_section_menu(&mut self, key: SectionKey) -> Task<Message> {
         if !self.section_menu_can_open() {
             return Task::none();
@@ -958,8 +797,6 @@ impl App {
         Task::none()
     }
 
-    /// A right-click, or the "⋯" button, on a room row of the sectioned
-    /// list.
     fn open_room_menu(&mut self, room: RoomId) -> Task<Message> {
         if !self.section_menu_can_open() {
             return Task::none();
@@ -978,9 +815,6 @@ impl App {
         Task::none()
     }
 
-    /// A right-click on the empty space of the sectioned list: the card with
-    /// "New section" alone (the same entry as the cards of a header and a
-    /// room), for the selected space.
     fn open_list_menu(&mut self) -> Task<Message> {
         if !self.section_menu_can_open() || self.sidebar_menu.is_some() {
             return Task::none();
@@ -996,17 +830,14 @@ impl App {
         Task::none()
     }
 
-    /// Whether a row of the flat list for `room` is drawn: the list is flat
-    /// (not sectioned), it is the expanded list (the narrow rail has no
-    /// card), and the room is in it.
+    /// The narrow rail has no card, so only in the expanded flat list.
     fn flat_room_drawn(&self, room: &RoomId) -> bool {
         !self.sections_shown()
             && self.pane_layout().list == RoomListChoice::Expanded
             && self.rooms.iter().any(|r| r.id == *room)
     }
 
-    /// A right-click on a room row of the flat list. The tags live on the
-    /// homeserver, so unlike the sectioned card it needs no sidebar layout.
+    /// The tags live on the homeserver, so this needs no sidebar layout.
     fn open_flat_room_menu(&mut self, room: RoomId) -> Task<Message> {
         if self.screen != Screen::Main || self.any_overlay_open() || !self.flat_room_drawn(&room) {
             return Task::none();
@@ -1019,11 +850,8 @@ impl App {
         Task::none()
     }
 
-    /// A button of a flat row's card: a tag change, for a room that is still
-    /// in the list as drawn. Anything else does nothing.
     fn flat_room_entry(&mut self, room: &RoomId, entry: Entry) -> Task<Message> {
         if !self.flat_room_drawn(room) {
-            // What the card is about is gone.
             self.sidebar_menu = None;
             return Task::none();
         }
@@ -1037,9 +865,8 @@ impl App {
         })
     }
 
-    /// The operation and the dialog behind a button of a section or room
-    /// card, worked out from the list as it is drawn now. `None` when what
-    /// the card is about is not drawn any more.
+    /// Worked out from the list as drawn now; `None` when what the card is
+    /// about is gone.
     fn section_entry(&mut self, target: &Target, entry: Entry) -> Option<Task<Message>> {
         let lines = self.section_lines()?;
         match target {
@@ -1074,8 +901,6 @@ impl App {
             Target::Room { space, room } => {
                 let spot = spot_of(&lines, room)?;
                 if let Some(tag) = tag_change(entry) {
-                    // Kept on the homeserver: one command, and the layout
-                    // file is not touched.
                     drop(lines);
                     self.sidebar_menu = None;
                     return Some(self.send(Command::SetRoomTag {
@@ -1091,8 +916,6 @@ impl App {
         }
     }
 
-    /// The name of the user's section `id` in `space`, as text for the
-    /// dialog's field.
     fn custom_name(&self, space: &RoomId, id: u16) -> String {
         self.sidebar
             .layout()
@@ -1102,14 +925,12 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// [`Self::run_menu_op`] for an operation that changes what the list
-    /// draws: the rooms in view may need their avatars and pages.
+    /// The rooms in view changed, so their avatars and pages may be due.
     fn run_section_op(&mut self, op: SidebarOp) -> Task<Message> {
         let done = self.run_menu_op(op);
         Task::batch([done, self.after_list_change()])
     }
 
-    /// A choice of the "Move to section" list.
     pub(crate) fn pick_section(&mut self, pick: SectionPick) -> Task<Message> {
         let Some(SidebarMenu::Card {
             target: Target::Room { space, room },
@@ -1131,7 +952,6 @@ impl App {
         }
     }
 
-    /// A button of the card.
     fn menu_entry(&mut self, entry: Entry) -> Task<Message> {
         let Some(SidebarMenu::Card { target, .. }) = &self.sidebar_menu else {
             return Task::none();
@@ -1141,7 +961,6 @@ impl App {
             return self.flat_room_entry(room, entry);
         }
         if let Target::List(space) = &target {
-            // The entry of the headers' card, as it is: the name dialog.
             if entry != Entry::NewSection {
                 return Task::none();
             }
@@ -1161,7 +980,6 @@ impl App {
             return match self.section_entry(&target, entry) {
                 Some(task) => task,
                 None => {
-                    // What the card is about is gone.
                     self.sidebar_menu = None;
                     Task::none()
                 }
@@ -1192,7 +1010,6 @@ impl App {
         }
     }
 
-    /// A choice of the "Move to folder" list.
     pub(crate) fn pick_folder(&mut self, pick: FolderPick) -> Task<Message> {
         let Some(SidebarMenu::Card {
             target: Target::Space(space),
@@ -1208,7 +1025,6 @@ impl App {
         }
     }
 
-    /// Opens the dialog and gives its field the focus.
     fn open_name_dialog(&mut self, purpose: Purpose, text: String) -> Task<Message> {
         self.sidebar_menu = Some(SidebarMenu::Name(NameDialog {
             purpose,
@@ -1218,7 +1034,6 @@ impl App {
         iced::widget::operation::focus(NAME_ID)
     }
 
-    /// Enter in the field, or the dialog's main button.
     fn submit_name(&mut self) -> Task<Message> {
         let Some(SidebarMenu::Name(dialog)) = &self.sidebar_menu else {
             return Task::none();
@@ -1248,8 +1063,8 @@ impl App {
         }
     }
 
-    /// Does the operation: the layer closes when it worked (or had nothing to
-    /// do), and stays open with the reason when it was refused.
+    /// The layer closes when it worked, and stays open with the reason when it
+    /// was refused.
     fn run_menu_op(&mut self, op: SidebarOp) -> Task<Message> {
         match self.apply_sidebar(op) {
             Ok(task) => {
@@ -1271,11 +1086,10 @@ impl App {
         }
     }
 
-    /// A shortcut pressed while the card or the dialog may be open. Esc
-    /// closes it, when it is the topmost layer: the ring card, the
-    /// verification card and the switcher are drawn over it, so they take the
-    /// key first. The room-stepping chords wait under it, as they do under
-    /// every other card. `None` when the key is not for the card.
+    /// Esc closes the card when it is the topmost layer: the ring card, the
+    /// verification card and the switcher are over it and take the key first.
+    /// The room-stepping keys wait under it. `None` when the key is not for the
+    /// card.
     pub(crate) fn sidebar_menu_shortcut(&mut self, shortcut: Shortcut) -> Option<Task<Message>> {
         if self.sidebar_menu.is_none() || self.screen != Screen::Main {
             return None;
@@ -1300,14 +1114,11 @@ impl App {
         }
     }
 
-    /// Closes the card or the dialog when what it is about is no longer
-    /// drawn.
     pub(crate) fn close_sidebar_menu_if_gone(&mut self) {
         let Some(menu) = &self.sidebar_menu else {
             return;
         };
         let gone = match menu {
-            // About the settings: nothing it names can go away.
             SidebarMenu::Sort | SidebarMenu::Add | SidebarMenu::Account => false,
             SidebarMenu::Card { target, .. } => self.target_gone(target),
             SidebarMenu::Name(dialog) => match &dialog.purpose {
@@ -1332,7 +1143,7 @@ impl App {
         }
     }
 
-    /// The lines of the sectioned list while it is showing `space`.
+    /// `None` unless the sectioned list shows `space`.
     fn lines_of_space(&self, space: &RoomId) -> Option<Vec<crate::sections::Line<'_>>> {
         if self.query.space.as_ref() == Some(space) {
             self.section_lines()
@@ -1341,7 +1152,6 @@ impl App {
         }
     }
 
-    /// Whether what a card is about is no longer drawn.
     fn target_gone(&self, target: &Target) -> bool {
         match target {
             Target::Space(_) | Target::Folder(_) => {

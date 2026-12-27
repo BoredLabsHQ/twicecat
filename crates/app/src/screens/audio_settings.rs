@@ -1,9 +1,5 @@
-//! The audio pages of Settings (plan Task 6; pages in UI/UX rework Task 12;
-//! inside Settings in UI review fixes Task 12). The advanced switch lists them
-//! under Voice & audio, and each one shows here.
-//!
-//! Two lines stay at the top of every page: what the microphone sends (the
-//! send mode) and whether it is open, in words. A drop-down is never the only
+//! The audio pages of Settings. What the microphone sends, and whether it is
+//! open, is always written out at the top: a closed drop-down is never the only
 //! place that says it.
 
 use iced::widget::text::Wrapping;
@@ -30,25 +26,19 @@ use crate::ui::icons::{Icon, icon};
 use crate::ui::kit::{self, Severity, banner, muted};
 use crate::ui::tokens;
 
-/// Width of a control's label.
 const LABEL_WIDTH: f32 = 150.0;
-/// Width of a slider's value.
 const VALUE_WIDTH: f32 = 72.0;
-/// Width of the label of a diagnostics row.
 const DIAGNOSTIC_LABEL_WIDTH: f32 = 220.0;
-/// Most characters of a key name or a device name on the card.
 const MAX_IDENTIFIER_CHARS: usize = 120;
-/// What a call notice or a source's reason is cut to.
 const MAX_NOTICE_CHARS: usize = 300;
-/// How text wraps on this card: a break inside a word when it has none, so a
-/// long identifier is wrapped and its end is never cut off.
+/// Breaks inside a word that has no other break, so no end of an identifier is
+/// cut off.
 const WRAP: Wrapping = Wrapping::WordOrGlyph;
 
 fn msg(message: AudioMessage) -> Message {
     Message::Audio(message)
 }
 
-/// Text that wraps on this card's rules.
 fn words<'a>(label: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(label).wrapping(WRAP)
 }
@@ -65,10 +55,8 @@ fn caption<'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     words(label).size(tokens::CAPTION).style(muted).into()
 }
 
-/// An audio page of Settings (Devices, Talking, ...): the lines that say what
-/// the microphone sends and whether it is open, then the page. The call bar's
-/// line (a refused mic test, a device that failed) shows here too, as it is
-/// under Settings.
+/// An audio page of Settings. It repeats the call bar's notice, since Settings
+/// covers the call bar.
 pub fn detail(app: &App) -> Element<'_, Message> {
     let status: Element<'_, Message> = match mic_status(app) {
         Some(status) => banner(status.severity, status.words),
@@ -140,8 +128,8 @@ fn devices_page<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Me
     page.into()
 }
 
-/// The microphone and speakers menus, each with the device in use written
-/// out under it: the first part of the Devices page, and of the basics.
+/// The microphone and speakers menus. A closed menu cuts a long name short, so
+/// the device in use is written out under each.
 fn device_rows<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Message> {
     let empty = Vec::new();
     let (inputs, outputs) = app
@@ -156,8 +144,6 @@ fn device_rows<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Mes
         settings.output_device.as_ref(),
         &app.audio_ui.names,
     );
-    // A closed menu cuts a long name short: the full name (capped) is
-    // written out under it, wrapped.
     let in_use = |label: &str| caption(format!("In use: {}", one_line_capped(label, 200)));
     column![
         labelled(
@@ -187,11 +173,8 @@ fn device_rows<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Mes
     .into()
 }
 
-/// The Voice & audio page of Settings: what a person needs to be heard and
-/// to hear, in few words. The microphone and speakers, the volume, how you
-/// talk (and the key), noise reduction in three steps, and a test with its
-/// level. Everything else is on the audio pages Settings lists under it once
-/// the advanced switch is on.
+/// The Voice & audio page of Settings: the basics only, the rest is on the
+/// audio pages of the advanced settings.
 pub fn basics(app: &App) -> Element<'_, Message> {
     let Some(settings) = &app.calls.settings else {
         return column![
@@ -300,7 +283,6 @@ fn value_text(slider: Slider, value: f32) -> String {
     }
 }
 
-/// Where a source listens, in words.
 pub fn source_name(source: Source) -> &'static str {
     match source {
         Source::Hotkey => "Global shortcut",
@@ -311,7 +293,6 @@ pub fn source_name(source: Source) -> &'static str {
     }
 }
 
-/// One line per source the service reported.
 pub fn source_line(source: Source, state: &SourceState) -> String {
     match state {
         SourceState::Ready(trigger) if trigger.is_empty() => {
@@ -335,11 +316,10 @@ pub fn source_line(source: Source, state: &SourceState) -> String {
     }
 }
 
-/// What the session's keyboard mechanism means for the key.
 pub fn keyboard_note(keyboard: KeyboardBackend) -> &'static str {
     match keyboard {
-        // X11 and Windows watch the key without taking it (#49); macOS
-        // grabs it.
+        // X11 and Windows watch the key without taking it (#49); macOS grabs
+        // it.
         #[cfg(not(target_os = "macos"))]
         KeyboardBackend::Hotkey => {
             "During a call, the mic test, or while this card is open, the key works in every \
@@ -362,8 +342,7 @@ pub fn keyboard_note(keyboard: KeyboardBackend) -> &'static str {
     }
 }
 
-/// Where the mouse button works, for the session's keyboard mechanism
-/// (which also says whether the mouse is seen outside the window).
+/// `keyboard` also says whether the mouse is seen outside the window.
 pub fn mouse_note(keyboard: KeyboardBackend) -> &'static str {
     match keyboard {
         KeyboardBackend::Hotkey => {
@@ -377,7 +356,6 @@ pub fn mouse_note(keyboard: KeyboardBackend) -> &'static str {
     }
 }
 
-/// The send mode in words, under the menu that sets it.
 fn mode_note(mode: &InputMode) -> &'static str {
     match mode {
         InputMode::VoiceActivity { .. } => {
@@ -477,17 +455,14 @@ fn talking_page<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Me
     page.into()
 }
 
-/// What the key row says while it waits for the key.
 pub const CAPTURING_WORDS: &str = "Press a key\u{2026}";
 
-/// The words under the key row: the way out while it waits, else why the last
-/// key was refused.
+/// Shown under the key row while it waits for a key.
 pub const CAPTURING_HINT: &str = "Press the key together with the modifiers you want (Ctrl, \
      Shift, Alt), or a mouse button other than left and right. Esc cancels.";
 
-/// The key row. The same four widgets whether it waits or not
-/// (`[box, Set key or Cancel, Clear]` and a hint slot), so the focus stays
-/// where it is when the capture starts or ends.
+/// The key row. It keeps the same widgets whether it waits or not, so the focus
+/// stays where it is when the capture starts or ends.
 fn key_row<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Message> {
     let ui = &app.audio_ui;
     let bindings = &settings.push_to_talk;
@@ -510,7 +485,6 @@ fn key_row<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Message
         "Clear",
         (bound.is_some() && !ui.capturing).then_some(msg(AudioMessage::ClearKey)),
     );
-    // The words take what the buttons leave: they are never under them.
     let control = row![kit::focus_surface(shown, ui.capturing), action, clear]
         .spacing(tokens::S)
         .align_y(iced::Center);
@@ -548,8 +522,9 @@ fn a_slider<'a>(
     a_slider_when(ui, settings, which, label, range, step, true)
 }
 
-/// [`a_slider`] that can be switched off: no press handler on − and +, and
-/// a bar with no input in place of the slider.
+/// [`a_slider`] that can be switched off. iced's slider takes no keyboard
+/// focus, so − and + do; it would also take Ctrl + wheel (the zoom) as a step,
+/// hence `no_wheel`.
 fn a_slider_when<'a>(
     ui: &AudioUi,
     settings: &AudioSettings,
@@ -560,7 +535,6 @@ fn a_slider_when<'a>(
     live: bool,
 ) -> Element<'a, Message> {
     let value = ui.shown(which, settings);
-    // The slider takes no keyboard focus in iced 0.14: − and + do.
     let nudge = |glyph: Icon, up: bool| {
         button(icon(glyph))
             .padding([tokens::XS, tokens::M])
@@ -568,8 +542,6 @@ fn a_slider_when<'a>(
             .on_press_maybe(live.then(|| msg(AudioMessage::Step(which, up))))
     };
     let control: Element<'a, Message> = if live {
-        // Ctrl + wheel is the zoom gesture, which iced's slider takes as
-        // a step: the - and + buttons are the way to nudge it.
         crate::ui::guard::no_wheel(
             slider(lo..=hi, value, move |v| msg(AudioMessage::Slide(which, v)))
                 .step(step)
@@ -603,7 +575,6 @@ fn limit_slider<'a>(
     a_slider(ui, settings, which, label, CLEANING_LIMIT_RANGE, 1.0)
 }
 
-/// The GPU block: a card with what the probe found, in words and tags.
 fn gpu_block(app: &App) -> Element<'_, Message> {
     let gpu = app.calls.gpu.as_ref();
     let title = row![
@@ -618,7 +589,6 @@ fn gpu_block(app: &App) -> Element<'_, Message> {
             block = block.push(banner(Severity::Info, gpu_status(gpu)));
         }
         GpuView::NotInBuild => {
-            // The light build: the note as it was, in an info banner.
             block = block.push(banner(Severity::Info, gpu_status(gpu)));
         }
         GpuView::NoneFound => {
@@ -697,8 +667,8 @@ fn microphone_page<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a,
                 Slider::MicCleaningLimit,
                 "Most removed",
             ));
-            // Once it runs, its model is there; a missing one is reported
-            // as an error when a call or mic test starts.
+            // Once it runs, its model is there; a missing one is reported when
+            // a call or mic test starts.
             match app.calls.gpu.as_ref().and_then(|g| g.running) {
                 Some(running) => page = page.push(note(backend_label(running))),
                 None => {
@@ -756,7 +726,6 @@ fn microphone_page<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a,
     page.into()
 }
 
-/// The voice activity gate: when the microphone opens by itself.
 fn gate_block<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Message> {
     let mut block =
         column![words("Voice activity gate").size(tokens::BODY_LARGE)].spacing(tokens::S);
@@ -791,8 +760,7 @@ fn gate_block<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Mess
     block.into()
 }
 
-/// The live input meter and its words: how loud, whether it is sending, and
-/// which zone it is in. Always the same two lines, so nothing jumps.
+/// The input meter and its words. Always the same two lines, so nothing jumps.
 fn level_meter(app: &App) -> Element<'_, Message> {
     let in_use = app.audio_ui.mic_test.is_some() || app.calls.call.is_some();
     let (fill, zone, label, zone_label) = match app.calls.level {
@@ -898,8 +866,8 @@ fn mic_test_page(app: &App) -> Element<'_, Message> {
 
 fn ringtone_page<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Message> {
     let sounds = &settings.call_sounds;
-    // The extras and the volume stay on the page, and are switched off with
-    // the master: the page does not change shape as it is toggled.
+    // The extras are switched off with the master instead of hidden, so the
+    // page keeps its shape.
     let extra = |label: &'a str, on: bool, toggle: fn(bool) -> Message| {
         a_checkbox(label, on, sounds.enabled.then_some(toggle))
     };

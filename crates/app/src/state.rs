@@ -1,8 +1,5 @@
-//! App state and the pure `update` function.
-//!
-//! `update` only mutates state, queues commands without blocking, and returns
-//! [`Task`]s. It never awaits, never touches the network and never sees an SDK
-//! type.
+//! App state and the `update` function, which never blocks or awaits: it
+//! mutates state, queues commands and returns [`Task`]s.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -59,22 +56,18 @@ use crate::upload::{self, Outcome, UploadModel, UploadPaths};
 use crate::verification::{VerificationMessage, VerificationModel};
 use crate::view_store::{NoViewStore, ViewAnswer, ViewStore};
 
-/// How many users' trust the app keeps: the selected peer, and a stale one or
-/// two from watchers the core replaced.
+/// Room for the selected peer and a stale one or two from watchers the core
+/// replaced.
 pub const MAX_TRUST_KEPT: usize = 8;
 
-/// How many room mode choices the app keeps until the list shows them.
 pub const MAX_LOCAL_MODES: usize = 64;
 
-/// How long to wait for the core to close after `Shutdown` (plan Q18).
 pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
-/// Pause after the last composer change before its draft is stored.
 pub const DRAFT_SAVE_DELAY: Duration = Duration::from_secs(1);
-/// The notice for a command without its text, such as `/me` alone
-/// (Element's wording).
+/// Element's wording.
 pub const COMMAND_ERROR_TEXT: &str = "Command error: Unable to handle slash command.";
-/// The notice for command `name` sent without its text, in Element's words:
-/// its usage line, except for `/me`, whose Element error is the generic one.
+/// Element's words: the usage line, except for `/me`, which gets the generic
+/// error.
 pub fn command_error_text(name: &str) -> String {
     if name == "me" {
         COMMAND_ERROR_TEXT.to_owned()
@@ -83,25 +76,20 @@ pub fn command_error_text(name: &str) -> String {
     }
 }
 
-/// The notice when a reply's original is not found.
 pub const JUMP_FAILED_TEXT: &str =
     "Could not find the original message (searched about 1,000 earlier messages)";
 
-/// Starts the system handler for a checked link, away from `update`.
-/// Brings the window to the front: un-minimises it and takes the focus.
 fn focus_window() -> Task<Message> {
     window::oldest()
         .and_then(|id| Task::batch([window::minimize(id, false), window::gain_focus(id)]))
 }
 
-/// Asks the window system to flag the window (taskbar, dock) without taking
-/// the focus.
+/// Flags the window in the taskbar or dock without taking the focus.
 fn attention() -> Task<Message> {
     attention_at(window::UserAttention::Informational)
 }
 
-/// [`attention`] at a chosen level: `Critical` keeps flagging until the
-/// window is focused (a ringing call).
+/// `Critical` keeps flagging until the window is focused (a ringing call).
 pub(crate) fn attention_at(level: window::UserAttention) -> Task<Message> {
     window::oldest().and_then(move |id| window::request_user_attention(id, Some(level)))
 }
@@ -112,24 +100,20 @@ pub(crate) fn open_link_task(url: links::CheckedUrl) -> Task<Message> {
     })
 }
 
-/// Where commands go. The [`Bridge`] in production; a plain channel sender in
-/// tests, so `update` can be tested without a runtime.
+/// Where commands go: the [`Bridge`], or a plain channel sender in tests, which
+/// have no runtime.
 pub trait CommandSink: Send {
-    /// Queues a command without blocking. `None` when queued; `Some` task when
-    /// the channel was full (the task queues it later).
+    /// `None` when queued; a full channel gives a task that queues it later.
     fn send(&self, command: Command) -> Option<Task<Message>>;
 
-    /// A task that yields [`Message::ShutdownDeadline`] after `after`.
     fn deadline(&self, after: Duration) -> Task<Message>;
 
-    /// A task that yields `message` after `after`.
     fn timer(&self, after: Duration, message: Message) -> Task<Message>;
 
-    /// The core's command channel, for push-to-talk's forwarding thread,
-    /// which sends outside `update`.
+    /// For push-to-talk's forwarding thread, which sends outside `update`.
     fn command_sender(&self) -> Option<mpsc::Sender<Command>>;
 
-    /// The core's runtime, where the shortcuts portal runs.
+    /// Where the shortcuts portal runs.
     fn runtime(&self) -> Option<tokio::runtime::Handle>;
 }
 
@@ -162,12 +146,10 @@ impl CommandSink for mpsc::Sender<Command> {
             .map(bridge::Pending::into_task)
     }
 
-    /// Tests have no runtime to time on: no deadline.
     fn deadline(&self, _after: Duration) -> Task<Message> {
         Task::none()
     }
 
-    /// Likewise: tests call the timer's handler themselves.
     fn timer(&self, _after: Duration, _message: Message) -> Task<Message> {
         Task::none()
     }
@@ -176,543 +158,343 @@ impl CommandSink for mpsc::Sender<Command> {
         Some(self.clone())
     }
 
-    /// Tests start no real service.
     fn runtime(&self) -> Option<tokio::runtime::Handle> {
         None
     }
 }
 
-/// Which screen the window shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
-    /// Waiting for the answer to `RestoreSession`.
     Starting,
-    /// Logged out; the login form.
     Login,
-    /// The OAuth URL was handed to the browser; waiting for the user.
     WaitingForBrowser,
-    /// Logged in, waiting for the first room list.
     Loading,
-    /// The two-pane main layout.
     Main,
-    /// The window was closed; waiting for the core to stop.
     ShuttingDown,
     /// The core stopped on its own.
     Disconnected,
 }
 
-/// Everything that can happen to the app.
 #[derive(Debug, Clone)]
 pub enum Message {
-    /// An event from the core.
     Core(Box<CoreEvent>),
-    /// The core's event channel closed.
     CoreClosed,
-    /// A sidebar layout was read for an account (the answer to the load a
-    /// login starts). Its `Debug` hides the account and shows counts only.
+    /// The answer to the load a login starts.
     SidebarLoaded(SidebarAnswer),
-    /// The space remembered for an account was read (the answer to the load
-    /// a login starts). Its `Debug` hides the account and the space.
+    /// The answer to the load a login starts.
     ViewLoaded(ViewAnswer),
-    /// The options card of the spaces rail and its name dialog.
     SidebarMenu(SidebarMenuMessage),
-    /// The system theme mode, at boot or after a change.
     ThemeMode(theme::Mode),
-    /// The server field changed.
     ServerChanged(String),
-    /// The user name field changed.
     UsernameChanged(String),
-    /// The password field changed; its `Debug` is redacted.
     PasswordChanged(Password),
-    /// The user submitted the login form (Enter or **Log in**).
     LoginSubmitted,
-    /// The user pressed **Sign in with browser**.
     OAuthRequested,
-    /// The user pressed **Use another server**.
     ToggleServerField,
-    /// The user pressed **Cancel** while waiting for the browser.
     CancelOAuth,
-    /// The browser launcher finished.
     BrowserOpened {
-        /// Whether the launcher started without error.
         ok: bool,
     },
-    /// The user pressed **Copy link**.
     CopyLink,
-    /// An action in the composer's text editor; its `Debug` shows only the
-    /// kind of action.
     Composer(EditorAction),
-    /// A key command in the composer (send, suggestion keys, escape).
     ComposerKey(ComposerKey),
-    /// The user clicked suggestion `index` under the composer.
     SuggestionPicked(usize),
-    /// The member search timer fired.
     MembersDue,
-    /// The pointer entered a message.
     HoverEnter(String),
-    /// The pointer left a message.
     HoverExit(String),
-    /// **Reply** on a message.
     ReplyRequested(String),
-    /// **Edit** on a message.
     EditRequested(String),
-    /// **Copy** on a message.
     CopyRequested(String),
-    /// **Delete** on a message (asks for confirmation).
     DeleteRequested(String),
-    /// The user confirmed the pending delete.
     DeleteConfirmed,
-    /// The user backed out of the pending delete.
     DeleteCancelled,
-    /// The user pressed the reply bar's cross (reply or edit mode).
+    /// The cross of the reply bar (reply or edit mode).
     ModeCancelled,
-    /// **React** on a message opens the picker.
     PickerOpened(String),
-    /// The picker's search field changed; the text is not logged.
     PickerQuery(MessageText),
-    /// The user pressed Enter in the picker's search field.
     PickerSubmitted,
-    /// The user picked an emoji in the picker; the key is not logged.
     PickerPicked(MessageText),
-    /// The user closed the picker.
     PickerClosed,
-    /// The user clicked a reaction chip; the key is not logged.
     ReactionToggled {
-        /// The message.
         item: String,
-        /// The reaction.
         key: MessageText,
     },
-    /// The failure notice with this sequence number timed out.
     NoticeExpired(u64),
-    /// A reply's quote was clicked: jump to the quoted message.
     ReplyQuoteClicked(EventId),
-    /// The highlight of the row jumped to timed out.
     FlashEnded(String),
-    /// The pause after a composer change ended: store the draft if this is
-    /// still the last change.
     DraftDue(u64),
-    /// The user pressed **Log out**.
     LogoutRequested,
-    /// The user picked a room in the list.
     SelectRoom(RoomId),
-    /// The user clicked a filter chip: clicking the active chip goes back to
-    /// **All**.
+    /// A toggle: clicking the active chip goes back to **All**.
     ChipClicked(RoomListTab),
-    /// The user chose a filter in the header's drop-down. It only sets the
-    /// tab: choosing the one already shown keeps it.
+    /// Not a toggle: choosing the tab already shown keeps it.
     TabChosen(RoomListTab),
-    /// The room list search field changed.
     SearchChanged(String),
-    /// The room list scrolled, or its size changed.
     RoomListScrolled {
-        /// Pixels scrolled from the top.
         offset_y: f32,
-        /// Height of the visible part, in pixels.
         viewport_h: f32,
     },
-    /// The pane measured a timeline row.
     RowMeasured {
-        /// The item's ID.
         id: String,
-        /// Its height in pixels.
         height: f32,
     },
-    /// The timeline scrolled, or its size changed.
     TimelineScrolled(scrollable::Viewport),
-    /// The user clicked a link, pill or spoiler in a message.
     LinkClicked(LinkTarget),
-    /// A message text block used an Esc (it cleared its selection or closed
-    /// its right-click menu), so the Esc shortcut that follows for the same
-    /// key press must not also close a dialog, panel or the switcher.
+    /// A message text block used an Esc, so the Esc shortcut that follows for
+    /// the same key press must not also close a dialog, panel or the switcher.
     EscapeSpent,
-    /// The user confirmed opening the link in the confirmation bar.
     LinkConfirmed,
-    /// The user closed the link bar.
     LinkDismissed,
     /// "Send as message" on the unknown-command bar.
     CommandSendAnyway,
-    /// The unknown-command bar was closed; the text stays in the composer.
     CommandCancelled,
-    /// The system handler was started (or failed to start) for a link.
     LinkOpened {
-        /// Whether the handler started without error.
         ok: bool,
     },
-    /// The window gained or lost focus.
     WindowFocus(bool),
     /// The wait of a newly shown incoming-call card ended (its sequence).
-    /// View state only: not a call message.
     RingArmed(u64),
     /// A key of Ctrl+Shift+A or Ctrl+Shift+X came up.
     RingChordReleased,
-    /// The window was resized to this logical width.
     WindowResized(f32),
     /// The timer of a delayed read receipt ended.
     ReadDue(RoomId),
-    /// **Retry** on a failed local echo.
     RetryRequested(String),
-    /// **Discard** on a failed local echo.
     DiscardRequested(String),
-    /// The user asked to close the window.
     CloseRequested,
-    /// The core did not close in time after `Shutdown`.
     ShutdownDeadline,
-    /// **Verify** in the header of a direct message.
     VerifyPeerRequested(UserId),
-    /// A message of the security banner and screens.
     Security(SecurityMessage),
-    /// The update question, banner and toggle.
     Update(crate::updates::UpdateMessage),
-    /// The bar about a crash report from an earlier run.
     Crash(crate::crash::CrashMessage),
-    /// A button of the verification dialog.
     Verification(VerificationMessage),
-    /// A button of the Sessions screen or the logout warning.
     Sessions(SessionsMessage),
-    /// An inline image was clicked: open the full-size viewer.
     MediaClicked(String),
-    /// The viewer was closed (**Close**, Esc).
     ViewerClosed,
-    /// **Save...** on a media message.
     SaveRequested(String),
-    /// The save dialog answered; `None` when the user cancelled. The path is
-    /// redacted in `Debug`.
+    /// `None` when the user cancelled the dialog.
     SavePicked {
-        /// Room of the item.
         room_id: RoomId,
-        /// The media message.
         item_id: String,
-        /// The path the user chose.
         path: Option<SavePath>,
     },
-    /// **Open** on a saved file (asks first).
     OpenRequested(String),
-    /// The user confirmed opening the saved file.
     OpenConfirmed,
-    /// The user backed out of opening the saved file.
     OpenDismissed,
-    /// The system handler was started (or failed to start) for a saved file.
     MediaOpened {
-        /// Whether the handler started without error.
         ok: bool,
     },
-    /// **Attach** or Ctrl+U: choose files to send.
     AttachRequested,
-    /// The composer's **Emoji** button: start a `:shortcode` at the cursor.
+    /// Starts a `:shortcode` at the cursor.
     EmojiRequested,
-    /// The file picker answered; the paths are redacted in `Debug`.
     FilesChosen(UploadPaths),
-    /// Files are being dragged over the window.
     FileHovered,
-    /// The files left the window without being dropped.
     FilesHoveredLeft,
-    /// A file was dropped on the window.
     FileDropped(UploadPaths),
-    /// The pause after the last dropped file ended; the number says which
-    /// drop started it, so only the last one opens the confirmation.
+    /// The pause after the last dropped file ended; the number says which drop
+    /// started it, so only the last one opens the confirmation.
     DropsDue(u64),
-    /// A file of the confirmation was read and checked.
     UploadPrepared {
-        /// The line of the confirmation.
         entry: u64,
-        /// What was found.
         outcome: Box<Outcome>,
     },
-    /// Ctrl+V in the composer.
     PasteRequested,
-    /// What the clipboard held; redacted in `Debug`.
     Pasted(ClipboardContent),
     /// The window system's text paste, after the clipboard could not be read.
     PasteFallback(Option<MessageText>),
-    /// **Send** in the confirmation.
     UploadConfirmed,
-    /// **Cancel** in the confirmation (or Esc).
     UploadCancelled,
-    /// A window opened (the first one creates the tray).
     WindowOpened(window::Id),
     /// The desktop gave the room's notification this ID.
     NotificationShown {
-        /// The room.
         room_id: RoomId,
-        /// The desktop's ID, used to update the notification.
         id: u32,
     },
-    /// The user clicked a desktop notification.
     OpenRoomFromNotification(RoomId),
-    /// A choice in the room header's notification menu.
     RoomModeChosen(ModeChoice),
-    /// **Show Twicecat** or **Quit** in the tray, or a click on the icon.
     Tray(TrayAction),
-    /// A message of the room dialogs, panels, user card and join bar.
     Rooms(RoomsMessage),
-    /// A call control: the header's call button, the call bar, the
-    /// participants panel, the incoming-call card, the Voice & audio card.
     Call(CallMessage),
-    /// **More** on a person's row of the participants panel: shows or hides
-    /// the row's volume and cleaning controls. View state only, so it is not
-    /// a [`CallMessage`] (those are the call's own controls).
+    /// Shows or hides a participant row's volume and cleaning controls. View
+    /// state only, so not a [`CallMessage`].
     CallRowMore(UserId),
-    /// A control of the Settings screen, or Ctrl+,.
     Settings(SettingsMessage),
-    /// A control of the Voice & audio card.
     Audio(crate::audio_settings::AudioMessage),
-    /// A control of the Keyboard page of Settings, or a key it waits for.
     Shortcuts(crate::shortcut_settings::ShortcutsMessage),
-    /// A control of the call's video: the stage, the camera, sharing.
     Video(crate::video::VideoMessage),
-    /// A control of the Video page of Settings.
     VideoSettings(crate::video_settings::VideoSettingsMessage),
-    /// The window's scale factor (physical pixels per logical pixel) from the
-    /// window system.
+    /// Physical pixels per logical pixel.
     WindowScale(f32),
-    /// Push-to-talk: the service's state, and keys in the window.
     Ptt(PttMessage),
-    /// A button of the spaces sidebar.
     Spaces(SpacesMessage),
-    /// A thread summary row or a control of the thread panel.
     Threads(ThreadsMessage),
-    /// A control of the room panel (tabs, close).
     RoomPanel(crate::room_panel::RoomPanelMessage),
-    /// A keyboard shortcut (see `keys`); `captured` says a widget used the
-    /// key already.
     Shortcut {
-        /// What the keys stand for.
         shortcut: crate::keys::Shortcut,
-        /// A widget used the key.
+        /// A widget used the key already.
         captured: bool,
     },
-    /// The room switcher's field, list and rows.
     Switcher(crate::switcher::SwitcherMessage),
-    /// The task that decoded fetched image bytes finished.
     MediaDecoded {
-        /// Room of the item.
         room_id: RoomId,
-        /// The media message.
         item_id: String,
-        /// Thumbnail or full image.
         size: MediaSize,
-        /// The pixels, or `None` when the bytes were refused.
+        /// `None` when the bytes were refused.
         decoded: Option<Decoded>,
     },
 }
 
-/// What `main` hands to Iced's boot function.
 pub struct Startup {
-    /// Where commands go.
     pub sink: Box<dyn CommandSink>,
-    /// The core's events.
     pub events: EventsSlot,
 }
 
-/// The app state.
 pub struct App {
     sink: Box<dyn CommandSink>,
     events: EventsSlot,
-    /// The screen shown.
     pub screen: Screen,
-    /// The room list, kept in step with the core's diffs.
     pub rooms: Vec<RoomSummary>,
-    /// How many rooms the server reported, once the first load is done.
+    /// `None` until the first load is done.
     pub total_rooms: Option<u32>,
-    /// The room list query last sent to the core (the search is trimmed).
+    /// The query last sent to the core (its search is trimmed).
     pub query: RoomListQuery,
-    /// The search field as typed, untrimmed.
+    /// As typed, untrimmed.
     pub search_input: String,
-    /// Scroll offset of the room list, in pixels.
+    /// In pixels.
     pub list_offset_y: f32,
-    /// Height of the room list viewport, in pixels.
+    /// In pixels.
     pub list_viewport_h: f32,
-    /// The window's logical width, from `window::resize_events`.
+    /// In logical pixels.
     pub window_width: f32,
-    /// Physical pixels per logical pixel, from the window system (the text
-    /// zoom is not part of it). Video is asked for in physical pixels.
+    /// Physical pixels per logical pixel, without the text zoom. Video is asked
+    /// for in physical pixels.
     pub window_scale: f32,
     /// The side panel opened last (see [`crate::layout::layout_for`]).
     pub newest_panel: crate::layout::SidePanel,
-    /// Whether the room panel is open, and its tab.
     pub room_panel: crate::room_panel::RoomPanel,
-    /// The row height the list was last laid out with, so a change of the
-    /// list as shown keeps the place in it.
+    /// The row height the list was last laid out with, to keep the place in it
+    /// when the height changes.
     pub(crate) shown_row_height: f32,
     /// The loaded length for which `LoadMoreRooms` was last sent.
     pub load_more_at: Option<usize>,
-    /// A room asked for (the call card, a notification) that the list did
-    /// not show yet; opened when it arrives (see [`App::open_room`]).
+    /// A room asked for that the list did not show yet (see [`App::open_room`]).
     pub pending_open: Option<RoomId>,
-    /// Avatar requests and answers of this session (plan Q11).
     pub avatars: Avatars,
-    /// The room whose timeline is open.
     pub selected: Option<RoomId>,
-    /// The selected room's timeline, kept in step with the core's diffs.
     pub timeline: TimelineView,
-    /// The latest trust the core reported per user, for the DM header. The
-    /// core says nothing about which room a `UserTrust` belongs to, and an
-    /// aborted watcher can still deliver one for the previous peer after the
-    /// new one, so the header looks up the selected peer by ID
-    /// ([`App::dm_peer_trust`]). Capped at [`MAX_TRUST_KEPT`].
+    /// The core does not say which room a `UserTrust` is for, and an aborted
+    /// watcher can still report the previous peer after the new one, so the
+    /// header looks up the selected peer by ID. Capped at [`MAX_TRUST_KEPT`].
     pub user_trust: Vec<(UserId, UserTrust)>,
-    /// Thumbnails, the viewer and saves (plan Q7, Q8).
     pub media: MediaModel,
-    /// Files being sent: the confirmation, drops and the server's limit.
     pub uploads: UploadModel,
-    /// Notification, tray and theme settings kept on this device. Until the
-    /// local settings storage exists these are the defaults.
     pub ui_settings: UiSettings,
-    /// The keyboard shortcuts: the defaults plus the changes saved in
-    /// `ui_settings.shortcuts` (kept in step by `set_ui_settings` and
-    /// `set_keymap`).
+    /// The defaults plus `ui_settings.shortcuts`; change it only through
+    /// `set_ui_settings` and `set_keymap`, which keep the two in step.
     pub keymap: crate::keymap::Keymap,
-    /// How many saved shortcuts could not be used at load and fell back to
-    /// their default (Settings → Keyboard says so).
+    /// How many saved shortcuts could not be used and fell back to their default.
     pub keymap_dropped: usize,
-    /// The Keyboard page of Settings: the row waiting for keys, a refusal
-    /// note, the swap question.
     pub shortcuts_ui: crate::shortcut_settings::ShortcutsUi,
-    /// The account's notification defaults and keywords, as the core last
-    /// reported them.
     pub notification_settings: Option<NotificationSettingsView>,
-    /// Notification modes the user picked that the room list has not shown
-    /// yet (`None` is "use default"). The SDK does not refresh a room's
-    /// summary right after a mode change, so the menu reads these first.
+    /// Modes the user picked that the room list has not shown yet (`None` is
+    /// "use default"): the SDK does not refresh a room's summary right after a
+    /// mode change.
     pub room_modes: HashMap<RoomId, Option<RoomNotificationModeView>>,
-    /// The tray icon and the unread count it shows.
     pub tray: TrayModel,
-    /// Room dialogs, settings, members, the user card and the join bar.
     pub rooms_ui: RoomsModel,
-    /// The Settings screen.
     pub settings_ui: SettingsModel,
     pub(crate) settings_store: Box<dyn SettingsStore>,
-    /// The logged-in account's sidebar layout (the rail shows its order and folders).
     pub sidebar: SidebarModel,
     pub(crate) sidebar_store: Box<dyn SidebarStore>,
-    /// Where the selected space is remembered (Task 11d).
     pub(crate) view_store: Box<dyn ViewStore>,
-    /// Where the restore of the remembered space stands.
     pub(crate) view_restore: crate::spaces::ViewRestore,
-    /// The spaces the user is in (the sidebar).
     pub spaces: SpacesModel,
-    /// The options card or the name dialog of the rail, when one is open.
     pub sidebar_menu: Option<SidebarMenu>,
-    /// The rail item under the pointer.
     pub rail_hover: Option<RailKey>,
     /// The rail item the left button went down on and has not left since: a
-    /// release over the same item is a click (`SpacesMessage::Release`). Cleared
-    /// when the pointer leaves it, when a drag is picked, and at the click.
+    /// release over the same item is a click.
     pub rail_press: Option<RailKey>,
-    /// The drag of the rail that runs, if any: its sweeten column and the keys
-    /// the column held when the item was picked (sidebar rework plan, S3).
     pub rail_reorder: Option<RailReorder>,
-    /// Flips whenever a rail drag is cancelled by the app (Esc, focus lost, a
-    /// card opened). The rail's column is wrapped in one more widget on odd
-    /// values, which makes iced drop sweeten's state and so ends the drag it
-    /// still holds: sweeten has no way to cancel (plan S3).
+    /// Flips whenever the app cancels a rail drag. sweeten has no way to cancel,
+    /// so the rail's column gets one more wrapper on odd values, which makes iced
+    /// drop sweeten's state and the drag with it.
     pub rail_generation: u32,
-    /// The top-level spaces whose sub-spaces the rail shows under them (the
-    /// space tree). Memory only: not in the sidebar file, empty at the start
-    /// and at logout (sidebar rework plan, T5).
+    /// The top-level spaces whose sub-spaces the rail shows. Never saved.
     pub rail_expanded: HashSet<RoomId>,
-    /// The room row or section header of the sectioned list under the pointer.
+    /// A room row or section header.
     pub list_hover: Option<ListKey>,
-    /// The same state machine (`drag.rs`) for the sectioned room list: a
-    /// press on a row or header that is a click, or becomes a drag. A press on
-    /// the rail ends it, as there is one pointer.
+    /// A press on the rail ends it, as there is one pointer.
     pub list_drag: Drag<ListKey>,
-    /// The thread panel.
     pub threads: ThreadsModel,
-    /// The room switcher (Ctrl+K).
     pub switcher: crate::switcher::SwitcherModel,
-    /// The composer's own Esc just did something; the window listener's
-    /// copy of the same key press must not close another layer.
+    /// The composer's own Esc just did something; the window listener's copy of
+    /// the same key press must not close another layer.
     pub(crate) escape_spent: bool,
     notifier: Box<dyn Notifier>,
     folding: Folding,
-    /// The OS IDs of the notifications shown per room, to close them on read.
+    /// The desktop's IDs per room, to close the notifications on read.
     shown_notifications: Shown,
     pub(crate) dialogs: Box<dyn Dialogs>,
     pub(crate) clipboard: Box<dyn Clipboard>,
-    /// The signed-in account.
     pub user_id: Option<UserId>,
-    /// The last sync state.
     pub sync_state: SyncState,
-    /// The login form.
     pub login: LoginForm,
-    /// A login request was sent and not answered yet.
     pub login_in_flight: bool,
     /// The app ended an OAuth attempt itself and sent `CancelOAuth`; the core
-    /// answers with one `LoginFailed(Cancelled)`, which must not touch the
-    /// notice or a newer attempt.
+    /// answers with one `LoginFailed(Cancelled)`, which must not touch the notice
+    /// or a newer attempt.
     pub pending_cancel: bool,
-    /// A non-secret line shown above the login form: why the last login
-    /// failed, or why the user is logged out.
+    /// Shown above the login form; never holds a secret.
     pub notice: Option<String>,
-    /// The checked OAuth URL, kept only for **Copy link**; never shown.
+    /// Kept only for **Copy link**; never shown.
     pub browser_link: Option<BrowserUrl>,
     /// `None` while the browser launcher runs, then whether it worked.
     pub browser_opened: Option<bool>,
-    /// The composer of the selected room.
     pub composer: Composer,
-    /// A non-secret line about the last failed send.
+    /// About the last failed send; never holds a secret.
     pub send_error: Option<String>,
-    /// Hover, delete confirmation, reaction picker and failure notice.
     pub actions: ActionState,
-    /// The system theme mode.
     pub theme_mode: theme::Mode,
-    /// Where the themes folder is, and how to create it.
     pub(crate) data_paths: DataPaths,
-    /// The custom themes last read from the themes folder; `None` until the
-    /// first load finishes.
+    /// `None` until the first load of the themes folder finishes.
     pub themes: Option<Loaded>,
-    /// A load of the themes folder is running.
     pub themes_loading: bool,
-    /// Spoilers the user revealed in the open room.
     pub revealed: Revealed,
-    /// Who is typing in the open room (other users, at most
-    /// [`timeline::MAX_TYPING_KEPT`]).
+    /// Other users only, at most [`timeline::MAX_TYPING_KEPT`].
     pub typing: Vec<TypingUser>,
-    /// The window has focus (read receipts wait for it).
     pub window_focused: bool,
-    /// The bar above the composer about a clicked link.
     pub link_bar: Option<LinkBar>,
     /// The name of an unknown `/command` waiting for "Send as message".
     pub command_bar: Option<String>,
     /// Counts composer changes, so only the last draft timer saves.
     pub draft_seq: u64,
-    /// The composer changed since the room was opened: only then is its
-    /// draft stored (the room's own draft may still be on its way).
+    /// The composer changed since the room was opened: only then is its draft
+    /// stored (the room's own draft may still be on its way).
     draft_dirty: bool,
-    /// The security banner and screens.
     pub security: SecurityModel,
-    /// Update checks: how this copy is updated, and a newer version found.
     pub updates: crate::updates::UpdateUi,
-    /// A crash report an earlier run left, until deleted.
+    /// A report an earlier run left, until deleted.
     pub crash: Option<crate::crash::PendingReport>,
-    /// Where crash reports go (the data directory).
     pub crash_dir: Option<std::path::PathBuf>,
-    /// The verification dialog, while a flow is open.
+    /// `Some` while a flow is open.
     pub verification: Option<VerificationModel>,
-    /// The Sessions screen and the logout warning.
     pub sessions: SessionsModel,
-    /// The call, call counts, rings and audio settings.
     pub calls: CallModel,
-    /// The Voice & audio card.
     pub audio_ui: crate::audio_settings::AudioUi,
-    /// Push-to-talk: the service while it is needed, and what it reports.
     pub ptt: PttModel,
     /// Set when the app decided to exit (the task itself is opaque to tests).
     pub exit_requested: bool,
     /// Clipboard reads sent by `drop_secrets` whose answer is still due.
     pub(crate) flushes_pending: u32,
-    /// Counts the waits of the verification card's agreeing buttons, so a
-    /// timer of an earlier wait (or flow) does nothing.
+    /// Counts the waits of the verification card's agreeing buttons, so a timer
+    /// of an earlier wait does nothing.
     pub(crate) verify_arm_counter: u64,
-    /// The core closed while the window was closing; exit waits for the
-    /// pending clipboard flushes.
+    /// The core closed while the window was closing; exit waits for the pending
+    /// clipboard flushes.
     pub(crate) core_closed: bool,
 }
 
-// Manual impl: the sink and the event slot are not `Debug`, and the composer
-// and password fields stay redacted by their own types (plan Q19).
+// Manual: the sink and the event slot are not `Debug`.
 impl std::fmt::Debug for App {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("App")
@@ -742,14 +524,13 @@ impl std::fmt::Debug for App {
     }
 }
 
-/// Core error text shown to the user: one line, at most 512 characters.
 fn safe_line(text: &str) -> String {
     text_safety::one_line_capped(text, 512)
 }
 
 impl App {
-    /// Creates the app and the boot task: ask the core to restore the session
-    /// and read the system theme.
+    /// Starts inert (no desktop services, so tests never touch them); `booter`
+    /// installs the real ones.
     pub fn new(startup: Startup) -> (Self, Task<Message>) {
         let Startup { sink, events } = startup;
         let app = Self {
@@ -781,8 +562,6 @@ impl App {
             shortcuts_ui: crate::shortcut_settings::ShortcutsUi::default(),
             notification_settings: None,
             room_modes: HashMap::new(),
-            // Inert until `booter` installs the real ones, so tests never
-            // touch the desktop.
             tray: TrayModel::new(Box::new(NoTrayFactory)),
             rooms_ui: RoomsModel::default(),
             settings_ui: SettingsModel::default(),
@@ -838,7 +617,6 @@ impl App {
             sessions: SessionsModel::default(),
             calls: CallModel::default(),
             audio_ui: crate::audio_settings::AudioUi::default(),
-            // Inert until `booter` installs the real service.
             ptt: PttModel::default(),
             exit_requested: false,
             flushes_pending: 0,
@@ -850,11 +628,8 @@ impl App {
         (app, boot)
     }
 
-    /// A boot function for `iced::application`; Iced calls it once.
-    ///
-    /// `ui_settings` are the local settings read from disk before the core
-    /// started; they decide the theme, notifications, previews and the tray
-    /// badge from the first frame. `store` writes them back on each change.
+    /// Iced calls the returned boot function once. `ui_settings` were read before
+    /// the core started, so they apply from the first frame.
     pub fn booter(
         startup: Startup,
         ui_settings: UiSettings,
@@ -879,8 +654,6 @@ impl App {
             app.set_sidebar_store(Box::new(sidebar_store.clone()));
             app.set_view_store(Box::new(crate::view_store::DiskView::new(paths.clone())));
             app.data_paths = paths.clone();
-            // The first read of the themes folder runs off the UI thread; the
-            // window shows Twicecat until it is done.
             let task = Task::batch([task, app.reload_themes()]);
             app.set_notifier(Box::new(notifications::SystemNotifier::default()));
             app.set_tray_factory(Box::new(SystemTrayFactory));
@@ -894,21 +667,18 @@ impl App {
         }
     }
 
-    /// Keeps the window within what the GPU surface can take: iced 0.14
-    /// asks wgpu for its default limits, whose largest texture side is
-    /// [`MAX_SURFACE_SIDE`] pixels, and a bigger window panicked in
-    /// `Surface::configure` (issue #47: 6899 x 9036 on Windows). Again on
-    /// every change of the display's scale and of the text scale, as iced
-    /// turns the logical size into pixels with both.
+    /// iced 0.14 asks wgpu for its default limits, and a window larger than
+    /// [`MAX_SURFACE_SIDE`] pixels panics in `Surface::configure` (issue #47).
+    /// Called again when the display's or the text scale changes, as iced turns
+    /// the logical size into pixels with both.
     pub(crate) fn cap_window_size(&self) -> Task<Message> {
         let side = max_window_side(self.window_scale, self.scale_factor());
         window::oldest()
             .and_then(move |id| window::set_max_size(id, Some(iced::Size::new(side, side))))
     }
 
-    /// Replaces the local settings (read from the settings file at boot).
-    /// The saved shortcuts become the keymap; the ones it cannot use are
-    /// counted and left out, so the next save does not write them again.
+    /// Saved shortcuts the keymap cannot use are counted and left out, so the next
+    /// save does not write them again.
     pub fn set_ui_settings(&mut self, mut settings: UiSettings) {
         let (keymap, dropped) = crate::keymap::Keymap::from_saved(
             settings
@@ -924,24 +694,20 @@ impl App {
         self.timeline.set_density(self.density());
     }
 
-    /// Replaces where the local settings are written (tests use a fake).
     pub fn set_settings_store(&mut self, store: Box<dyn SettingsStore>) {
         self.settings_store = store;
     }
 
-    /// Replaces where the sidebar layout is kept (tests use a fake).
     pub fn set_sidebar_store(&mut self, store: Box<dyn SidebarStore>) {
         self.sidebar_store = store;
     }
 
-    /// Replaces where the selected space is remembered (tests use a fake).
     pub fn set_view_store(&mut self, store: Box<dyn ViewStore>) {
         self.view_store = store;
     }
 
-    /// Does a change of the sidebar layout and saves it. Refused (and nothing
-    /// saved) when no layout is loaded, when the stored file is protected or
-    /// when the layout would pass a limit.
+    /// Refused, with nothing saved, when no layout is loaded, the stored file is
+    /// protected, or the layout would pass a limit.
     pub fn apply_sidebar(&mut self, op: SidebarOp) -> Result<Task<Message>, SidebarRefused> {
         let known: Vec<RoomId> = self
             .spaces
@@ -958,10 +724,8 @@ impl App {
         Ok(task)
     }
 
-    /// The loaded looks of the stored theme name (ASCII capitals do not
-    /// matter: the loader merges names that differ only in them). Empty while
-    /// the folder is not read, when no name is stored, and when the name is not
-    /// among the themes that loaded.
+    /// The loaded looks (light, dark) of the stored theme name; the loader merges
+    /// names that differ only in ASCII case. Empty when none is stored or loaded.
     fn stored_looks(&self) -> Vec<&crate::theme::Resolved> {
         let (Some(name), Some(loaded)) = (self.ui_settings.theme_name, self.themes.as_ref()) else {
             return Vec::new();
@@ -973,10 +737,8 @@ impl App {
             .collect()
     }
 
-    /// The theme the window uses: the stored custom theme if it loaded, else
-    /// the built-in Twicecat. A theme with one look is shown as it is, in its
-    /// own mode; `ui_settings.theme` and the system mode are read only for a
-    /// pair (see [`crate::theme::pick_look`]).
+    /// The stored custom theme if it loaded, else the built-in one. A theme with
+    /// one look ignores the light/dark choice (see [`crate::theme::pick_look`]).
     pub fn current_theme(&self) -> Theme {
         let looks = self.stored_looks();
         match crate::theme::pick_look(&looks, self.ui_settings.theme, self.theme_mode) {
@@ -985,14 +747,13 @@ impl App {
         }
     }
 
-    /// Whether the stored theme is loaded and comes as a light and dark pair,
-    /// so that the System/Light/Dark choice applies to it.
+    /// Whether the System/Light/Dark choice applies to the stored theme.
     pub fn selected_is_paired(&self) -> bool {
         self.stored_looks().iter().any(|look| look.both_modes)
     }
 
-    /// Why the stored theme is not shown, once the folder is read: a line of
-    /// words fixed by the app and a name that passed the name rules.
+    /// Why the stored theme is not shown, once the folder is read. Only fixed
+    /// words and a name that passed the name rules.
     pub fn theme_fallback(&self) -> Option<String> {
         let name = self.ui_settings.theme_name?;
         let loaded = self.themes.as_ref()?;
@@ -1022,18 +783,15 @@ impl App {
         ))
     }
 
-    /// Replaces the themes read from the folder (tests use this).
     pub fn set_themes(&mut self, loaded: Loaded) {
         self.themes = Some(loaded);
     }
 
-    /// Replaces the desktop notification service (tests use a fake).
     pub fn set_notifier(&mut self, notifier: Box<dyn Notifier>) {
         self.notifier = notifier;
     }
 
-    /// Installs what starts push-to-talk (tests use a fake) for a session
-    /// with `keyboard`. A running service is stopped.
+    /// A running service is stopped.
     pub fn set_ptt_starter(
         &mut self,
         starter: Box<dyn PttStarter>,
@@ -1042,10 +800,9 @@ impl App {
         self.ptt.set_starter(starter, keyboard);
     }
 
-    /// Runs push-to-talk while it is needed (plan Q1): in push-to-talk or
-    /// toggle mode, during a call, the mic test, or with an audio page of
-    /// Settings on show. Called after every message, from `update`, so the service
-    /// is started and dropped on the main thread.
+    /// Runs push-to-talk while it is needed: during a call, the mic test, or with
+    /// an audio page of Settings on show. Called after every message, so the
+    /// service starts and stops on the main thread.
     fn sync_ptt(&mut self) {
         let in_call = self.calls.call.is_some();
         let mic_test = self.audio_ui.mic_test.is_some();
@@ -1064,19 +821,17 @@ impl App {
             .sync(wanted, (in_call, mic_test), || sink.command_sender());
     }
 
-    /// Replaces the tray factory (tests use a fake). Only before the tray is
-    /// created.
+    /// Only before the tray is created.
     pub fn set_tray_factory(&mut self, factory: Box<dyn TrayFactory>) {
         self.tray = TrayModel::new(factory);
     }
 
-    /// The choice the room header's menu shows for `room`: what the user
-    /// picked and the list has not caught up with, else the list's mode.
+    /// What the user picked and the list has not caught up with, else the list's
+    /// mode.
     pub fn room_mode_choice(&self, room: &RoomId) -> ModeChoice {
         ModeChoice::from_mode(self.effective_room_mode(room))
     }
 
-    /// The mode of `room` for the list and the menu.
     pub fn effective_room_mode(&self, room: &RoomId) -> Option<RoomNotificationModeView> {
         match self.room_modes.get(room) {
             Some(mode) => *mode,
@@ -1116,7 +871,7 @@ impl App {
         })
     }
 
-    /// Creates the tray once, on the main thread.
+    /// Creates the tray once; must run on the main thread.
     fn ensure_tray(&mut self) {
         if self.tray.ensure(self.ui_settings.tray_badge) {
             eprintln!("twicecat: the tray icon is not available");
@@ -1153,11 +908,9 @@ impl App {
         Task::batch([self.open_room(room), focus_window()])
     }
 
-    /// Opens `room`: at once when the list shows it; otherwise brings it in
-    /// (the default query, without search, tab or space, then more pages)
-    /// and opens it when it arrives. `SelectRoom` takes only listed rooms,
-    /// and the call card's room or a notification's may be missing from a
-    /// filtered or partly loaded list: the card's **Call** did nothing
+    /// Opens `room` at once when the list shows it. A room missing from a filtered
+    /// or partly loaded list (from a call card or a notification) is brought in
+    /// first, with the default query and more pages, and opens when it arrives
     /// (issue #48).
     pub(crate) fn open_room(&mut self, room: RoomId) -> Task<Message> {
         if room_list::contains(&self.rooms, &room) {
@@ -1176,8 +929,7 @@ impl App {
         self.load_more_for_pending()
     }
 
-    /// The next page while a room to open is still missing (once per loaded
-    /// length, and only while the server has more).
+    /// The next page while a room to open is missing, once per loaded length.
     fn load_more_for_pending(&mut self) -> Task<Message> {
         let len = self.rooms.len();
         let more = self
@@ -1190,8 +942,7 @@ impl App {
         self.send(Command::LoadMoreRooms)
     }
 
-    /// After a room list change: opens the room asked for if it arrived,
-    /// else pages on (only on the default query, which `open_room` set).
+    /// Pages on only under the default query, which `open_room` set.
     fn open_pending_room(&mut self) -> Task<Message> {
         let Some(room) = self.pending_open.clone() else {
             return Task::none();
@@ -1205,8 +956,7 @@ impl App {
         }
     }
 
-    /// Shows a desktop notification built elsewhere (an incoming call), when
-    /// the settings and the window's focus allow it.
+    /// For notifications built elsewhere (an incoming call).
     pub(crate) fn notify(&mut self, request: notifications::Request) -> Task<Message> {
         if notifications::should_show(self.window_focused, &self.ui_settings) {
             self.notifier.show(request)
@@ -1215,19 +965,16 @@ impl App {
         }
     }
 
-    /// Replaces the system dialogs (tests use a fake).
     pub fn set_dialogs(&mut self, dialogs: Box<dyn Dialogs>) {
         self.dialogs = dialogs;
     }
 
-    /// Replaces the system clipboard (tests use a fake).
     pub fn set_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
         self.clipboard = clipboard;
     }
 
-    /// The selected direct message's other person and the core's latest word
-    /// on their trust: `None` unless the core named a peer for the room and
-    /// reported that user. A report for anyone else is ignored.
+    /// `None` unless the core named a peer for the selected room and reported that
+    /// user's trust.
     pub fn dm_peer_trust(&self) -> Option<(&UserId, UserTrust)> {
         let (peer, _) = self.dm_peer()?;
         self.user_trust
@@ -1236,8 +983,7 @@ impl App {
             .map(|(user, trust)| (user, *trust))
     }
 
-    /// The selected direct message's other person, as the core names them in
-    /// the room's summary (`RoomSummary::dm_peer`), with that summary.
+    /// The selected direct message's other person, with the room's summary.
     pub fn dm_peer(&self) -> Option<(&UserId, &RoomSummary)> {
         let room = self
             .selected
@@ -1246,7 +992,6 @@ impl App {
         Some((room.dm_peer.as_ref()?, room))
     }
 
-    /// Keeps the core's word on `user`'s trust, newest last.
     fn remember_trust(&mut self, user: UserId, trust: UserTrust) {
         self.user_trust.retain(|(known, _)| *known != user);
         if self.user_trust.len() >= MAX_TRUST_KEPT {
@@ -1259,15 +1004,13 @@ impl App {
         self.sink.send(command).unwrap_or_else(Task::none)
     }
 
-    /// A task that delivers `message` after `after`.
     pub(crate) fn timer(&self, after: Duration, message: Message) -> Task<Message> {
         self.sink.timer(after, message)
     }
 
-    /// Applies a message.
+    /// Pointer, hover and scroll messages skip settling: they cannot change what is
+    /// drawn, and it would rebuild every line.
     pub fn update(&mut self, message: Message) -> Task<Message> {
-        // Pointer, hover and scroll messages cannot change what is drawn:
-        // settling would rebuild every line for nothing.
         let settles = !matches!(
             message,
             Message::RoomListScrolled { .. }
@@ -1283,9 +1026,6 @@ impl App {
                 )
         );
         let task = self.apply_message(message);
-        // Whatever the message was (a room that left, another space, a
-        // search), a card or dialog of the sidebar that is about something no
-        // longer drawn goes away.
         self.close_sidebar_menu_if_gone();
         if settles {
             self.settle_list_drag();
@@ -1293,6 +1033,9 @@ impl App {
         task
     }
 
+    /// Runs the message, then settles what depends on several parts of the state:
+    /// panels, video views, the picker, the list's place, push-to-talk, the ring
+    /// card and the draft timer.
     fn apply_message(&mut self, message: Message) -> Task<Message> {
         let touches_composer = matches!(
             message,
@@ -1314,8 +1057,8 @@ impl App {
         self.sync_tabs();
         self.note_panels(panel_before, call_before);
         let task = Task::batch([task, self.video_sync_views()]);
-        // The reaction picker takes the keyboard: it must never stay open in
-        // a pane the user cannot see.
+        // The picker takes the keyboard: it must never stay open in a pane the
+        // user cannot see.
         if self
             .actions
             .picker
@@ -1324,17 +1067,16 @@ impl App {
         {
             self.actions.picker = None;
         }
-        // The room pane is shown again: what it could not report while it
-        // was hidden (the receipt for what arrived) is due now.
+        // The room pane is shown again: the receipt it held back while hidden is
+        // due now.
         let task = if fills_before && !self.pane_layout().panel_fills {
             Task::batch([task, self.read_receipt(Instant::now())])
         } else {
             task
         };
-        // The list as shown may have changed (a panel opened in a medium
-        // window): keep the first visible room at the top. A resize only
-        // records the new height: it must not start a task, and the offset
-        // stays what the scrollable really has.
+        // Keep the first visible room at the top when the list's layout changed.
+        // A resize only records the height: the offset stays what the scrollable
+        // really has.
         let task = if resized {
             self.shown_row_height = self.room_row_height();
             task
@@ -1343,8 +1085,8 @@ impl App {
             Task::batch([task, place])
         };
         self.sync_ptt();
-        // A card that just showed, or changed to another ring, waits before
-        // it answers anything.
+        // A card that just showed, or changed to another ring, waits before it
+        // answers anything.
         let task = match self.calls.sync_arming() {
             Some(seq) => Task::batch([
                 task,
@@ -1364,7 +1106,6 @@ impl App {
         }
     }
 
-    /// Sets the room list filter, keeping the search and the space.
     fn set_tab(&mut self, tab: RoomListTab) -> Task<Message> {
         let query = RoomListQuery {
             tab,
@@ -1403,8 +1144,7 @@ impl App {
                 Task::none()
             }
             Message::ToggleServerField => {
-                // A field that holds something, or that a notice is about,
-                // stays open; the button then does nothing.
+                // A field that holds something, or that a notice is about, stays open.
                 if !login::server_held(&self.login.server, self.notice.as_deref()) {
                     self.login.server_open = !self.login.server_open;
                 }
@@ -1438,8 +1178,8 @@ impl App {
                 self.pick_suggestion_at(Some(index), Instant::now())
             }
             Message::MembersDue => self.members_due_at(Instant::now()),
-            // The room pane behind a panel has no width: what it reports then
-            // is not what the user will see.
+            // The room pane behind a panel has no width: what it reports then is
+            // not what the user will see.
             Message::RowMeasured { .. } | Message::TimelineScrolled(_)
                 if self.pane_layout().panel_fills =>
             {
@@ -1451,8 +1191,7 @@ impl App {
             }
             Message::TimelineScrolled(viewport) => {
                 let bounds = viewport.bounds();
-                // The scrollable is anchored at the bottom, so its stored
-                // offset is the distance from the bottom edge.
+                // Anchored at the bottom: the offset is the distance from the bottom.
                 self.on_timeline_scrolled(viewport.absolute_offset().y, bounds.height, bounds.width)
             }
             Message::LinkClicked(target) => self.link_clicked(target),
@@ -1518,8 +1257,8 @@ impl App {
             }
             Message::NotificationShown { room_id, id } => {
                 if self.user_id.is_none() {
-                    // A late answer of a session that is gone: nothing to
-                    // fold into, so close the notification right away.
+                    // A late answer of a session that is gone: close the notification
+                    // right away.
                     self.notifier.dismiss(&[id]);
                 } else {
                     self.folding.shown(&room_id, id);
@@ -1536,14 +1275,13 @@ impl App {
                 // A key release may happen where this window does not see it.
                 self.calls.chord_held = false;
                 if !focused {
-                    // A button released outside the window is never seen.
+                    // Nor is a button released outside the window.
                     self.cancel_rail_reorder();
                     let _ = self.list_drag.cancel();
                     self.ptt.window_unfocused();
                     self.stop_capture();
                 }
-                // A second chance to create the tray, should the first
-                // window event not have reached the app.
+                // A second chance, should the first window event have been missed.
                 self.ensure_tray();
                 self.read_receipt(Instant::now())
             }
@@ -1654,8 +1392,8 @@ impl App {
                     self.logout()
                 }
             }
-            // Only for the peer the header drew: a stale click for anyone
-            // else (the room or its peer changed) is dropped.
+            // A stale click, for anyone but the peer the header draws now, is
+            // dropped.
             Message::VerifyPeerRequested(user_id) => match self.dm_peer() {
                 Some((peer, _)) if *peer == user_id => {
                     self.send(Command::RequestUserVerification { user_id })
@@ -1689,15 +1427,14 @@ impl App {
                 Task::none()
             }
             Message::Ptt(PttMessage::WindowKey(key)) => {
-                // While the card waits for a new key, the old one does not
-                // press; its release still lets go.
+                // While the card waits for a new key, the old one does not press;
+                // its release still lets go.
                 if !self.audio_ui.capturing || !key.pressed {
                     self.ptt.window_key(key);
                 }
                 Task::none()
             }
             Message::Ptt(PttMessage::WindowMouse(mouse)) => {
-                // As for the key: while the card waits, no press.
                 if !self.audio_ui.capturing || !mouse.pressed {
                     self.ptt.window_mouse(mouse);
                 }
@@ -1708,9 +1445,8 @@ impl App {
             Message::Threads(message) => self.on_threads(message),
             Message::RoomPanel(message) => self.on_room_panel(message),
             Message::Shortcut { shortcut, captured } => {
-                // The rail's card and dialog are not in `keys.rs`'s list of
-                // layers (that file is not changed for them): Esc and the
-                // room-stepping chords are settled here, before it.
+                // The rail's card and dialog are not among the layers of `keys.rs`, so
+                // Esc and the room-stepping chords are settled here first.
                 match self
                     .rail_escape(shortcut)
                     .or_else(|| self.sidebar_menu_shortcut(shortcut))
@@ -1720,8 +1456,8 @@ impl App {
                 }
             }
             Message::Switcher(message) => self.on_switcher(message),
-            // Ctrl+U and drops are for the room: with its pane hidden behind
-            // a panel the user would pick files for a room they cannot see.
+            // With its pane hidden behind a panel, the user would pick files for a
+            // room they cannot see.
             Message::AttachRequested | Message::FileHovered | Message::FileDropped(_)
                 if self.pane_layout().panel_fills =>
             {
@@ -1825,8 +1561,8 @@ impl App {
                 let save = self.save_draft();
                 self.draft_dirty = false;
                 self.draft_seq = self.draft_seq.wrapping_add(1);
-                // The core closes the thread with the old room; this is for
-                // picking the open room again.
+                // The core closes the thread with the old room; this is for picking
+                // the open room again.
                 let close_thread = self.close_thread_panel();
                 self.selected = Some(id.clone());
                 self.timeline.reset();
@@ -1838,8 +1574,7 @@ impl App {
                 self.clear_draft();
                 self.reset_link_state();
                 self.rooms_ui.reset_room();
-                // The Members and Info tabs belong to the room they were
-                // opened for.
+                // These tabs belong to the room they were opened for.
                 if matches!(
                     self.room_panel.tab,
                     crate::room_panel::RoomPanelTab::Members
@@ -1856,7 +1591,6 @@ impl App {
                 ])
             }
             Message::ChipClicked(tab) => {
-                // A chip is a toggle: clicking the active one goes back to All.
                 let tab = if tab == self.query.tab {
                     RoomListTab::All
                 } else {
@@ -1887,7 +1621,7 @@ impl App {
                     return Task::none();
                 }
                 let save = self.save_draft();
-                // The app stays alive until the core closes, so the read can
+                // The app stays alive until the core closes, so the clipboard read can
                 // still be answered.
                 let flush = self.drop_secrets();
                 self.screen = Screen::ShuttingDown;
@@ -1908,9 +1642,9 @@ impl App {
         }
     }
 
-    /// Exits once the core has closed and every clipboard flush has been
-    /// answered, so the clear write is issued first (`ShutdownDeadline`
-    /// stays the hard limit). Otherwise returns `task` unchanged.
+    /// Exits once the core has closed and every clipboard flush was answered, so the
+    /// clear write is issued first (`ShutdownDeadline` stays the hard limit).
+    /// Otherwise returns `task` unchanged.
     pub(crate) fn exit_if_flushed(&mut self, task: Task<Message>) -> Task<Message> {
         if self.screen == Screen::ShuttingDown && self.core_closed && self.flushes_pending == 0 {
             self.exit_requested = true;
@@ -1953,7 +1687,6 @@ impl App {
                 }
                 // A question about another session's layout is not this one's.
                 self.settings_ui.reset_sidebar_ask = false;
-                // The layout of this account only; nothing is written.
                 let account = user_id.clone();
                 let load = self
                     .sidebar
@@ -1962,15 +1695,15 @@ impl App {
                         Message::SidebarLoaded(SidebarAnswer::new(account.clone(), load))
                     });
                 task = Task::batch([task, load]);
-                // The space this account had selected last time, unless this
-                // is the same login again.
+                // The space this account had selected last time, unless this is the
+                // same login again.
                 if self.user_id.as_ref() != Some(&user_id)
                     || self.view_restore == crate::spaces::ViewRestore::Idle
                 {
                     task = Task::batch([task, self.load_view(&user_id)]);
                 }
-                // Another account with no logout in between: nothing of the
-                // old one's rail (open trees, hover) carries over.
+                // Another account with no logout in between: nothing of the old
+                // one's rail carries over.
                 if self.user_id.as_ref() != Some(&user_id) {
                     self.rail_expanded.clear();
                     self.rail_hover = None;
@@ -1984,8 +1717,8 @@ impl App {
             CoreEvent::LoginFailed(CoreError::Cancelled)
                 if self.pending_cancel || !self.login_in_flight =>
             {
-                // The reply to a cancel the app sent after ending the attempt
-                // itself: one reply, consumed once; or one with no attempt.
+                // The one reply to a cancel the app sent after ending the attempt
+                // itself, or one with no attempt.
                 self.pending_cancel = false;
             }
             CoreEvent::LoginFailed(error) => {
@@ -2000,8 +1733,8 @@ impl App {
                 self.screen = Screen::Login;
             }
             CoreEvent::LoggedOut => {
-                // An explicit logout drops what was remembered for the
-                // account (a session that only expired keeps it).
+                // An explicit logout drops what was remembered for the account; an
+                // expired session keeps it.
                 let forget = self.forget_view();
                 task = Task::batch([self.back_to_login("You were logged out."), forget]);
             }
@@ -2015,8 +1748,8 @@ impl App {
                 room_list::apply_room_diffs(&mut self.rooms, &diffs);
                 // The sections under a drag were placed anew.
                 self.list_drag.forget_seen();
-                // Read elsewhere: the count dropped to zero. A room that is
-                // only missing now (a filter) was not read.
+                // Read elsewhere: the count dropped to zero. A room that is only
+                // missing now (a filter) was not read.
                 for room_id in unread_before {
                     if self
                         .rooms
@@ -2027,9 +1760,8 @@ impl App {
                     }
                 }
                 self.reconcile_room_modes();
-                // A search or tab filters the list, so an open room missing
-                // from it is only hidden: keep it and its draft. Without a
-                // filter, a missing room has really gone.
+                // A search or tab filters the list, so an open room missing from it
+                // is only hidden: keep it and its draft.
                 let selection_gone = self.query == RoomListQuery::default()
                     && self
                         .selected
@@ -2039,8 +1771,7 @@ impl App {
                     self.deselect();
                 }
                 if self.rooms.is_empty() {
-                    // No scrollable is built for an empty list; it restarts
-                    // at the top.
+                    // No scrollable is built for an empty list; it restarts at the top.
                     self.list_offset_y = 0.0;
                 }
                 if self.screen == Screen::Loading && !self.rooms.is_empty() {
@@ -2064,8 +1795,8 @@ impl App {
             }
             CoreEvent::DraftLoaded { room_id, draft } => {
                 if self.selected.as_ref() == Some(&room_id) {
-                    // A reply whose message is not loaded comes back as a
-                    // plain draft; the text is never lost.
+                    // A reply whose message is not loaded comes back as a plain draft;
+                    // the text is never lost.
                     let reply = draft.reply_to.as_ref().and_then(|event| {
                         self.timeline
                             .items
@@ -2124,8 +1855,8 @@ impl App {
                     task = self.show_notice(action, &error);
                 }
             }
-            // A tag is set from the sidebar, where the room need not be the
-            // open one: the notice is shown whichever room it was.
+            // The sidebar sets tags on any room, so the notice is shown whichever
+            // room it was.
             CoreEvent::ActionFailed {
                 action: ActionKind::RoomTag,
                 error,
@@ -2221,16 +1952,15 @@ impl App {
             CoreEvent::ReauthRequired {
                 action: ReauthAction::DeleteDevices,
             } => task = self.on_sessions_reauth(),
-            // A sign-out in flight owns the page, even with its screen closed
-            // (a reset is refused while one runs).
+            // A sign-out in flight owns the page, even with its screen closed (a
+            // reset is refused while one runs).
             CoreEvent::OpenAccountManagement(url)
                 if self.sessions.pending.is_some()
                     || self.security.busy != Some(Busy::Resetting) =>
             {
                 task = self.on_sessions_url(&url);
             }
-            // Recovery and cross-signing failures belong to the security
-            // screens; other actions have no screen yet.
+            // The rest of the failures belong to the security screens.
             event @ (CoreEvent::ActionFailed { .. }
             | CoreEvent::Security(_)
             | CoreEvent::RecoveryProgress(_)
@@ -2249,8 +1979,6 @@ impl App {
             }
             CoreEvent::UserTrust { user_id, trust } => self.remember_trust(user_id, trust),
             CoreEvent::Devices(list) => self.on_devices_event(list),
-            // Phase 5 events: the app screens that show them arrive with the
-            // UI tasks of the Phase 5 plan; until then they are ignored.
             CoreEvent::Media {
                 room_id,
                 item_id,
@@ -2322,13 +2050,10 @@ impl App {
         task
     }
 
-    /// A plain `Error` strands the user unless it is handled: a failed restore
-    /// (the core emits `Error`, not `NoSession`) leaves `Starting`, and an
-    /// error during a login ends that attempt. `CoreError`'s `Display` never
-    /// carries secrets, so it is safe to show. Other screens ignore it.
-    ///
-    /// Ending an attempt that waits for the browser also cancels it in the
-    /// core, or the core stays busy and its redirect listener stays open.
+    /// A plain `Error` would strand the user in two places: a failed restore (the
+    /// core emits `Error`, not `NoSession`) and a login under way. An attempt that
+    /// waits for the browser is also cancelled in the core, or its redirect
+    /// listener stays open. `CoreError`'s `Display` never carries secrets.
     fn on_core_error(&mut self, error: &CoreError) -> Task<Message> {
         let waiting = self.screen == Screen::WaitingForBrowser;
         match self.screen {
@@ -2354,15 +2079,13 @@ impl App {
         }
     }
 
-    /// Sends `CancelOAuth` for an attempt the app ended itself, and expects
-    /// one `LoginFailed(Cancelled)` back.
+    /// For an attempt the app ended itself: one `LoginFailed(Cancelled)` comes back.
     fn cancel_in_core(&mut self) -> Task<Message> {
         self.pending_cancel = true;
         self.send(Command::CancelOAuth)
     }
 
-    /// Sends the password login from the form. The password moves into the
-    /// command and the field is cleared (plan Q19).
+    /// The password moves into the command and the field is cleared.
     fn submit_login(&mut self) -> Task<Message> {
         if self.screen != Screen::Login || self.login_in_flight {
             return Task::none();
@@ -2386,11 +2109,9 @@ impl App {
         })
     }
 
-    /// Sets the notice and returns true when the Server field holds an
-    /// address that is refused: one that hides its real server (userinfo and
-    /// the like), a name with a character that is not allowed, or plain
-    /// `http://` to a host that is not this computer. Nothing is sent for it,
-    /// and the password stays in the form (it has not been moved yet).
+    /// Sets the notice and returns true when the Server field holds an address that
+    /// is refused (it hides its real server, has a forbidden character, or is plain
+    /// `http://` to another computer). The password stays in the form.
     fn refuse_hidden_server(&mut self) -> bool {
         match login::server_refusal(&self.login.server) {
             Some(notice) => {
@@ -2401,7 +2122,6 @@ impl App {
         }
     }
 
-    /// Asks the core for an OAuth login at the server named in the form.
     fn request_oauth(&mut self) -> Task<Message> {
         if self.screen != Screen::Login || self.login_in_flight {
             return Task::none();
@@ -2419,7 +2139,6 @@ impl App {
         self.send(Command::LoginOAuth { server })
     }
 
-    /// Re-checks the OAuth URL, then opens it in a task (plan Q21).
     fn on_oauth_url(&mut self, url: &str) -> Task<Message> {
         if self.screen != Screen::Login || !self.login_in_flight {
             return Task::none();
@@ -2441,8 +2160,7 @@ impl App {
         }
     }
 
-    /// Keeps `query` and asks the core for it, unless it is the query the core
-    /// already has. The list comes back as a `Reset`, so paging may ask again.
+    /// The new list comes back as a `Reset`, so paging may ask again.
     pub(crate) fn set_query(&mut self, query: RoomListQuery) -> Task<Message> {
         if query == self.query {
             return Task::none();
@@ -2452,12 +2170,10 @@ impl App {
         self.send(Command::SetRoomListQuery(query))
     }
 
-    /// The density the app draws in.
     pub fn density(&self) -> crate::ui::tokens::Density {
         self.ui_settings.density.into()
     }
 
-    /// What the main window shows at its width.
     pub fn pane_layout(&self) -> crate::layout::PaneLayout {
         crate::layout::layout_for(
             self.window_width,
@@ -2468,9 +2184,8 @@ impl App {
         )
     }
 
-    /// Whether the spaces rail is shown wide: the saved choice, unless the
-    /// window or the open panels leave the room pane too little (see
-    /// [`crate::layout::rail_expanded_shown`]). Never changes the choice.
+    /// The saved choice, unless the window or the open panels leave the room pane
+    /// too little (see [`crate::layout::rail_expanded_shown`]).
     pub fn rail_expanded(&self) -> bool {
         let layout = self.pane_layout();
         crate::layout::rail_expanded_shown(
@@ -2482,8 +2197,8 @@ impl App {
         )
     }
 
-    /// Remembers which side panel was opened last, given which were open
-    /// before the message. Closing one leaves the other as it was.
+    /// Remembers which side panel was opened last, given which were open before the
+    /// message.
     fn note_panels(&mut self, panel_before: bool, call_before: bool) {
         let panel = self.room_panel_shown();
         let call = self.calls.panel_shown(self.selected.as_ref());
@@ -2495,22 +2210,17 @@ impl App {
         }
     }
 
-    /// The height of a row of the room list as shown now: the density's, or
-    /// the rail's fixed one.
+    /// The density's height, or the rail's fixed one.
     pub fn room_row_height(&self) -> f32 {
         room_list::list_row_height(self.density(), self.pane_layout().list)
     }
 
-    /// What follows every change of the list or of the viewport: paging and
-    /// avatar requests.
     pub(crate) fn after_list_change(&mut self) -> Task<Message> {
         Task::batch([self.check_paging(), self.request_avatars()])
     }
 
-    /// Asks the core for the avatars of the built rows that were never
-    /// requested this session (plan Q11): one `FetchAvatars`, or nothing when
-    /// the set is empty. An ID is requested once per session whatever the
-    /// answer, so a failing homeserver is not hit again by scrolling.
+    /// Asks for the avatars of the built rows. An ID is requested once per session
+    /// whatever the answer, so scrolling does not hit a failing homeserver again.
     pub(crate) fn request_avatars(&mut self) -> Task<Message> {
         let avatars: Vec<twicecat_core::api::AvatarId> = if let Some(lines) = self.section_lines() {
             let offsets = sections::line_offsets(&lines, self.density());
@@ -2537,7 +2247,6 @@ impl App {
                 len,
                 room_list::OVERSCAN_ROWS,
             );
-            // The rows as shown: in the sort's order.
             let order = self.flat_order();
             range
                 .map(|at| &self.rooms[order.as_ref().map_or(at, |order| order[at])])
@@ -2551,18 +2260,16 @@ impl App {
         self.send(Command::FetchAvatars(ids))
     }
 
-    /// The paging bookkeeping (plan Q8): asks for the next page when the
-    /// built rows reach the end of the loaded list, at most once per loaded
-    /// length.
+    /// Asks for the next page when the built rows reach the end of the loaded list,
+    /// at most once per loaded length. Sections need every room to be placed, and a
+    /// sorted flat list every room to be in order, so those load all pages wherever
+    /// the viewport is.
     fn check_paging(&mut self) -> Task<Message> {
         let len = self.rooms.len();
         if self.load_more_at == Some(len) {
             return Task::none();
         }
         if self.sections_shown() || self.flat_loads_all() {
-            // Sections need every room to be placed, and a sorted flat list
-            // every room to be in order, so the pages are asked for one
-            // after the other, wherever the viewport is.
             if !sections::must_load_all(len, self.total_rooms) {
                 return Task::none();
             }
@@ -2583,9 +2290,8 @@ impl App {
         self.send(Command::LoadMoreRooms)
     }
 
-    /// The **Emoji** button: types the opener of a shortcode and puts the
-    /// focus back in the editor. A composer that is out of sight (no room, or
-    /// a panel fills the window) takes nothing.
+    /// Types the opener of a shortcode and focuses the editor. A composer that is
+    /// out of sight takes nothing.
     fn emoji_requested(&mut self, now: Instant) -> Task<Message> {
         if self.selected.is_none() || self.pane_layout().panel_fills {
             return Task::none();
@@ -2601,8 +2307,6 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Applies an editor action to the composer of the open room and sends
-    /// what that asks for: typing notices and member searches.
     pub(crate) fn composer_action_at(
         &mut self,
         action: iced::widget::text_editor::Action,
@@ -2615,7 +2319,6 @@ impl App {
         self.run_effects(effects.search, effects.typing)
     }
 
-    /// Sends a `SetTyping` and starts or runs a member search step.
     fn run_effects(&self, search: SearchStep, typing: Option<bool>) -> Task<Message> {
         let Some(room_id) = self.selected.clone() else {
             return Task::none();
@@ -2652,8 +2355,8 @@ impl App {
     }
 
     fn composer_key_at(&mut self, key: ComposerKey, now: Instant) -> Task<Message> {
-        // A dialog, card or screen is over the room: the editor may still
-        // have the keyboard focus, but its keys are not for it.
+        // Something is over the room: the editor may still have the keyboard focus,
+        // but its keys are not for it.
         if self.any_overlay_open() || self.sidebar_menu_open() {
             return Task::none();
         }
@@ -2669,9 +2372,8 @@ impl App {
                 Task::none()
             }
             ComposerKey::Escape => {
-                // A message text block that used this Esc already says so
-                // first: the composer leaves its reply, edit and list alone,
-                // and keeps the flag for the shortcut that follows.
+                // A message text block used this Esc: leave the composer alone and keep
+                // the flag for the shortcut that follows.
                 if self.escape_spent {
                     return Task::none();
                 }
@@ -2683,11 +2385,10 @@ impl App {
         }
     }
 
-    /// The message `id` of the open timeline: its plain body, whether it is
-    /// the user's own, and its details. `None` for other kinds of item.
+    /// The plain body, whether it is the user's own, and the details; `None` for
+    /// other kinds of item. Thread item IDs carry their root and never equal a room
+    /// item's, so both lists are searched.
     fn find_message(&self, id: &str) -> Option<(&str, bool, &MessageDetails)> {
-        // Thread item IDs carry their root and never equal a room item's,
-        // so one search over both lists finds the right item.
         let thread = self.threads.panel.iter().flat_map(|p| &p.timeline.items);
         self.timeline
             .items
@@ -2705,10 +2406,9 @@ impl App {
             })
     }
 
-    /// Whether the pane that draws an item of the thread panel (`in_thread`)
-    /// or of the room's timeline is on screen: the room pane has no width
-    /// while a panel fills the window, and the thread panel is out of sight
-    /// when the call panel has the turn.
+    /// Whether the pane that draws the item is on screen: the room pane has no width
+    /// while a panel fills the window, and the thread panel is out of sight when the
+    /// call panel has the turn.
     fn pane_shows_item(&self, in_thread: bool) -> bool {
         let layout = self.pane_layout();
         if in_thread {
@@ -2720,7 +2420,6 @@ impl App {
         }
     }
 
-    /// Whether `id` is an item of the thread panel.
     fn is_thread_item(&self, id: &str) -> bool {
         self.threads
             .panel
@@ -2728,14 +2427,13 @@ impl App {
             .is_some_and(|p| p.timeline.items.iter().any(|item| item.id == id))
     }
 
-    /// The buttons message `id` offers right now, or `None` when it is gone.
+    /// `None` when the message is gone.
     fn buttons_for(&self, id: &str) -> Option<ActionButtons> {
         self.find_message(id)
             .map(|(_, is_own, details)| actions::action_buttons(details, is_own))
     }
 
-    /// The text **Copy** puts on the clipboard: the plain body, when the core
-    /// allows copying.
+    /// The plain body, when the core allows copying.
     pub fn copy_source(&self, id: &str) -> Option<&str> {
         let (body, is_own, details) = self.find_message(id)?;
         actions::action_buttons(details, is_own)
@@ -2743,8 +2441,7 @@ impl App {
             .then_some(body)
     }
 
-    /// After a reply or an edit mode ended: an edit that leaves an empty
-    /// composer ends the typing notice it started.
+    /// An edit that leaves an empty composer ends the typing notice it started.
     fn after_edit_left(&mut self, was_edit: bool) -> Task<Message> {
         if was_edit
             && matches!(self.composer.mode, composer::Mode::Normal)
@@ -2756,9 +2453,8 @@ impl App {
         }
     }
 
-    /// **Reply**: quote message `id` in the next send.
+    /// The room's composer cannot quote a thread item.
     fn request_reply(&mut self, id: String) -> Task<Message> {
-        // The room's composer cannot quote a thread item.
         if self.selected.is_none()
             || self.is_thread_item(&id)
             || !self.buttons_for(&id).is_some_and(|b| b.reply)
@@ -2776,7 +2472,6 @@ impl App {
         ])
     }
 
-    /// **Edit**: load the plain body of the user's own message `id`.
     fn request_edit(&mut self, id: String) -> Task<Message> {
         if self.selected.is_none()
             || self.is_thread_item(&id)
@@ -2791,8 +2486,7 @@ impl App {
         operation::focus(composer::COMPOSER_ID)
     }
 
-    /// The user confirmed **Delete**: redact the message, if it is still
-    /// there and the core still allows it.
+    /// Redacts only if the message is still there and the core still allows it.
     fn confirm_delete(&mut self) -> Task<Message> {
         let Some(id) = self.actions.confirm_delete.take() else {
             return Task::none();
@@ -2810,7 +2504,6 @@ impl App {
         })
     }
 
-    /// Sends `ToggleReaction` for message `id` when the core allows reacting.
     fn toggle_reaction(&self, id: &str, key: &str) -> Task<Message> {
         let Some(room_id) = self.selected.clone() else {
             return Task::none();
@@ -2825,11 +2518,10 @@ impl App {
         })
     }
 
-    /// An emoji was picked: react with it and close the picker.
     fn pick_reaction(&mut self, key: &str) -> Task<Message> {
         match self.actions.picker.take() {
-            // Defence in depth: `update` closes a hidden picker, so this
-            // only refuses what no one could have seen.
+            // Defence in depth: `update` closes a hidden picker, so this only
+            // refuses what no one could have seen.
             Some(picker) if self.pane_shows_item(picker.in_thread) => {
                 self.toggle_reaction(&picker.target, key)
             }
@@ -2838,8 +2530,8 @@ impl App {
         }
     }
 
-    /// Stores the open room's draft, or clears it when the composer is empty;
-    /// nothing when the composer was not touched since the room was opened.
+    /// Clears the stored draft when the composer is empty; does nothing when the
+    /// composer was not touched since the room was opened.
     fn save_draft(&mut self) -> Task<Message> {
         let Some(room_id) = self.selected.clone() else {
             return Task::none();
@@ -2848,8 +2540,8 @@ impl App {
             return Task::none();
         }
         let draft = self.composer.draft_parts().map(|(text, mentions, reply)| {
-            // The reply target is kept by event; an item not sent yet has
-            // none, and the draft then stays a plain message.
+            // The reply target is kept by event; an item not sent yet has none, and the
+            // draft then stays a plain message.
             let reply_to = reply.and_then(|item| {
                 self.timeline
                     .items
@@ -2866,12 +2558,10 @@ impl App {
         self.send(Command::SaveDraft { room_id, draft })
     }
 
-    /// Shows the failure line of a delete or reaction for 5 seconds.
     fn show_notice(&mut self, action: ActionKind, error: &CoreError) -> Task<Message> {
         self.show_notice_detail(action, &safe_line(&error.to_string()))
     }
 
-    /// [`Self::show_notice`] with the detail already chosen.
     fn show_notice_detail(&mut self, action: ActionKind, detail: &str) -> Task<Message> {
         let Some(text) = actions::notice_text(action, detail) else {
             return Task::none();
@@ -2879,7 +2569,7 @@ impl App {
         self.show_notice_text(text)
     }
 
-    /// Shows a failure line for 5 seconds.
+    /// Shown for [`NOTICE_DURATION`].
     pub(crate) fn show_notice_text(&mut self, text: String) -> Task<Message> {
         let seq = self.actions.notice_seq.saturating_add(1);
         self.actions.notice_seq = seq;
@@ -2888,7 +2578,7 @@ impl App {
             .timer(NOTICE_DURATION, Message::NoticeExpired(seq))
     }
 
-    /// `SetTyping(false)` for the open room when a notice is outstanding.
+    /// Does nothing unless a typing notice is outstanding.
     fn stop_typing(&mut self) -> Task<Message> {
         match &self.selected {
             Some(room_id) if self.composer.typing.stop() => self.send(Command::SetTyping {
@@ -2899,8 +2589,6 @@ impl App {
         }
     }
 
-    /// Sends the composer text to the selected room (a new message, a reply
-    /// or an edit) and resets the composer. A blank text sends nothing.
     fn submit_composer(&mut self) -> Task<Message> {
         let Some(room_id) = self.selected.clone() else {
             return Task::none();
@@ -2919,8 +2607,6 @@ impl App {
         self.send_composed(message)
     }
 
-    /// Sends `message` as a new message, a reply or an edit, as the composer
-    /// mode says, and resets the composer.
     fn send_composed(&mut self, message: OutgoingMessage) -> Task<Message> {
         self.command_bar = None;
         let command = match &self.composer.mode {
@@ -2933,16 +2619,14 @@ impl App {
         self.composer.finish_send();
         self.send_error = None;
         let sent = self.send(command);
-        // The stored draft becomes what is left: nothing, or after an edit
-        // the draft it set aside. Marked dirty here because "Send as message"
-        // reaches this without a composer message.
+        // The stored draft becomes what is left: nothing, or after an edit the
+        // draft it set aside. Marked dirty here because "Send as message" reaches
+        // this without a composer message.
         self.draft_dirty = true;
         let save = self.save_draft();
         Task::batch([sent, save, self.stop_typing()])
     }
 
-    /// Forgets everything about a login attempt: the flag, the browser link
-    /// and the password.
     fn end_login_attempt(&mut self) {
         self.login_in_flight = false;
         self.browser_link = None;
@@ -2950,18 +2634,19 @@ impl App {
         self.login.password = Password::from(String::new());
     }
 
-    /// Empties the composer without telling the room (the caller does that
-    /// where the room is still open and reachable).
+    /// Does not end the typing notice: the caller does, where the room is still
+    /// reachable.
     fn clear_draft(&mut self) {
         self.composer.clear();
         self.composer.typing.reset();
         self.send_error = None;
     }
 
+    /// Nothing of the old account outlives this. The core keeps its room list query
+    /// across sessions, so it is told; the sidebar file is not touched.
     fn back_to_login(&mut self, notice: &str) -> Task<Message> {
         self.pending_cancel = false;
         self.user_id = None;
-        // Nothing of the old account stays on screen.
         let shown = self.shown_notifications.take_all();
         if !shown.is_empty() {
             self.notifier.dismiss(&shown);
@@ -2992,13 +2677,9 @@ impl App {
         self.list_hover = None;
         self.list_drag = Drag::default();
         self.sidebar_menu = None;
-        // Memory only: no sidebar file is touched at logout.
         self.sidebar.unload();
         self.view_restore = crate::spaces::ViewRestore::Idle;
         self.forget_threads();
-        // Nothing of the old account outlives it: the switcher (its rooms),
-        // a room still to open, the search, tab and space (the core keeps
-        // its query across sessions, so it is told), and the tray's count.
         self.switcher = crate::switcher::SwitcherModel::default();
         self.pending_open = None;
         self.search_input.clear();
@@ -3025,19 +2706,15 @@ impl App {
         self.rooms_ui.reset_room();
     }
 
-    /// Forgets revealed spoilers, the link bar and the unknown-command bar
-    /// of the room left.
     fn reset_link_state(&mut self) {
         self.revealed.clear();
         self.link_bar = None;
         self.command_bar = None;
     }
 
-    /// A click on a link, pill or spoiler (plan Q19). Nothing here opens
-    /// anything itself: opening is a `Task`.
+    /// Every link asks first; opening happens on `LinkConfirmed`.
     fn link_clicked(&mut self, target: LinkTarget) -> Task<Message> {
         match target {
-            // Every link asks first; opening happens on `LinkConfirmed`.
             LinkTarget::Url(url) => {
                 self.link_bar = Some(match links::check_link_url(&url) {
                     Ok(checked) => LinkBar::Confirm(checked),
@@ -3064,7 +2741,6 @@ impl App {
         }
     }
 
-    /// Applies timeline diffs of the selected room; other rooms are ignored.
     fn apply_timeline(
         &mut self,
         room_id: &RoomId,
@@ -3078,8 +2754,6 @@ impl App {
         Task::batch([self.timeline_effects(effects), members])
     }
 
-    /// The timeline scrolled to `offset_from_bottom` pixels from the bottom
-    /// in a viewport of `viewport_h` by `width` pixels.
     pub fn on_timeline_scrolled(
         &mut self,
         offset_from_bottom: f32,
@@ -3092,8 +2766,6 @@ impl App {
         self.timeline_effects(effects)
     }
 
-    /// Turns what the timeline model asks for into a scroll task and a
-    /// `PaginateBackwards` command (plan Q14, Q16).
     fn timeline_effects(&mut self, effects: Effects) -> Task<Message> {
         let mut tasks = Vec::new();
         if let Some(y) = effects.scroll_to {
@@ -3125,10 +2797,8 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// Asks for the thumbnail of every image within one screen of the
-    /// viewport that is neither cached nor on its way (plan Q7). Rows far
-    /// away ask for nothing, and an answer already in the cache is never
-    /// asked for again.
+    /// Thumbnails for the images within one screen of the viewport that are neither
+    /// cached nor on their way.
     fn fetch_visible_media(&mut self) -> Task<Message> {
         let Some(room_id) = self.selected.clone() else {
             return Task::none();
@@ -3137,8 +2807,8 @@ impl App {
         self.fetch_thumbnails(&room_id, wanted)
     }
 
-    /// The same for the thread panel's timeline, whose item IDs
-    /// (`thread:{root}:{n}`) share the media cache with the room's.
+    /// The thread panel's item IDs (`thread:{root}:{n}`) share the media cache with
+    /// the room's.
     pub(crate) fn fetch_visible_thread_media(&mut self) -> Task<Message> {
         let Some(panel) = &self.threads.panel else {
             return Task::none();
@@ -3162,8 +2832,8 @@ impl App {
         Task::batch(tasks)
     }
 
-    /// The core answered a `FetchMedia`. The bytes are untrusted: they are
-    /// decoded in a task, never here, and only if somebody still waits.
+    /// The bytes are untrusted and decoding is CPU work: it runs in a blocking task,
+    /// a couple at a time, and only if somebody still waits.
     fn on_media(
         &mut self,
         room_id: RoomId,
@@ -3186,8 +2856,6 @@ impl App {
             }
             return Task::none();
         };
-        // Decoding untrusted bytes is CPU work: off the executor, and only
-        // a couple at a time.
         Task::perform(
             async move {
                 blocking::run(move || match size {
@@ -3206,14 +2874,12 @@ impl App {
         )
     }
 
-    /// The sender-given file name of media message `item_id` in the open
-    /// room.
+    /// Given by the sender: untrusted.
     fn media_filename(&self, item_id: &str) -> Option<&str> {
         let (_, _, details) = self.find_message(item_id)?;
         details.media.as_deref().map(|m| m.filename.as_str())
     }
 
-    /// When the message `item_id` of the room or the thread panel was sent.
     fn message_timestamp_ms(&self, item_id: &str) -> Option<u64> {
         let thread = self.threads.panel.iter().flat_map(|p| &p.timeline.items);
         self.timeline
@@ -3227,7 +2893,6 @@ impl App {
             })
     }
 
-    /// Opens the viewer on an image of the open room and asks for the file.
     fn open_viewer(&mut self, item_id: String) -> Task<Message> {
         let Some(room_id) = self.selected.clone() else {
             return Task::none();
@@ -3247,9 +2912,6 @@ impl App {
         })
     }
 
-    /// **Save...**: the dialog proposes a name made from the sender's and
-    /// the sent time by [`media::save_name`]; the answer comes back as
-    /// `SavePicked`.
     fn request_save(&mut self, item_id: &str) -> Task<Message> {
         let Some(room_id) = self.selected.clone() else {
             return Task::none();
@@ -3275,8 +2937,7 @@ impl App {
             })
     }
 
-    /// The user picked a path: send it to the core as it is. The path is
-    /// never built from the sender's file name.
+    /// The path is never built from the sender's file name.
     fn save_picked(
         &mut self,
         room_id: RoomId,
@@ -3302,8 +2963,7 @@ impl App {
         })
     }
 
-    /// The rooms with shown notifications that have unread notifications or
-    /// mentions in the list now.
+    /// Only rooms with shown notifications.
     fn rooms_with_unread_notifications(&self) -> Vec<RoomId> {
         self.shown_notifications
             .rooms()
@@ -3316,8 +2976,7 @@ impl App {
             .collect()
     }
 
-    /// The room was read: closes its shown notifications and forgets its
-    /// fold, so the next message makes a new notification.
+    /// Also forgets the fold, so the next message makes a new notification.
     fn dismiss_room_notifications(&mut self, room_id: &RoomId) {
         let ids = self.shown_notifications.take(room_id);
         if !ids.is_empty() {
@@ -3326,14 +2985,13 @@ impl App {
         self.folding.forget(room_id);
     }
 
-    /// Sends the read receipt when one is due, or starts the timer that
-    /// asks again (plan Q12). `now` is a parameter for the tests.
+    /// Sends the read receipt when one is due, or starts the timer that asks again.
+    /// Nothing is marked read while the room pane has no width; showing it again
+    /// asks once more.
     fn read_receipt(&mut self, now: Instant) -> Task<Message> {
         let Some(room_id) = self.selected.clone() else {
             return Task::none();
         };
-        // Nothing of a room pane that has no width is seen, so nothing is
-        // marked read; the resize that shows it again asks once more.
         if self.pane_layout().panel_fills {
             return Task::none();
         }
@@ -3350,12 +3008,11 @@ impl App {
         }
     }
 
-    /// `MoveReadMarker` for the room being left, when its bottom was seen
-    /// with the window focused. Never a public receipt.
+    /// For the room being left, when its bottom was seen with the window focused.
+    /// Never a public receipt. A pane hidden when the room was left did not show
+    /// what arrived meanwhile.
     fn move_read_marker(&mut self) -> Task<Message> {
         match &self.selected {
-            // Not for a pane that was hidden when the room was left: what
-            // arrived meanwhile was not seen.
             Some(room_id) if self.timeline.bottom_seen && !self.pane_layout().panel_fills => self
                 .send(Command::MoveReadMarker {
                     room_id: room_id.clone(),
@@ -3364,11 +3021,9 @@ impl App {
         }
     }
 
-    /// **Retry** or **Discard** for item `id`, only while it is a failed
-    /// local echo.
+    /// A failed echo can be retried or discarded; an upload on its way can be
+    /// cancelled, which is a discard.
     fn echo_command(&mut self, item_id: String, discard: bool) -> Task<Message> {
-        // A failed echo can be retried or discarded; an upload that is on
-        // its way can be cancelled, which is a discard.
         let allowed = self.find_message(&item_id).is_some_and(|(_, _, details)| {
             details.send_failure.is_some()
                 || (discard
@@ -3387,7 +3042,6 @@ impl App {
         })
     }
 
-    /// The window content.
     pub fn view(&self) -> Element<'_, Message> {
         match self.screen {
             Screen::Starting => {
@@ -3413,8 +3067,8 @@ impl App {
                                         screens::settings::layer(
                                             screens::room_dialogs::layer(
                                                 screens::stage::layers(
-                                                    // The drag's ghost is over the
-                                                    // list and under every card.
+                                                    // The drag's ghost is over the list and
+                                                    // under every card.
                                                     screens::room_list_pane::ghost_layer(
                                                         main_view::view(self),
                                                         self,
@@ -3449,14 +3103,12 @@ impl App {
         }
     }
 
-    /// The core's events and window close requests.
+    /// While a settings page waits for a key, keys go to it and no shortcut (Esc
+    /// included) is made of them: one listener, so the two never race.
     pub fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             bridge::events_subscription(self.events.clone()),
             window::close_requests().map(|_| Message::CloseRequested),
-            // While the Voice & audio card waits for the push-to-talk key,
-            // keys go to it and no shortcut (Esc included) is made of them:
-            // one listener, so the two never race.
             if self.audio_ui.capturing {
                 iced::event::listen_with(|event, _status, _id| match event {
                     iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocus(true)),
@@ -3469,7 +3121,6 @@ impl App {
                     other => crate::audio_settings::capture_message(&other),
                 })
             } else if self.shortcuts_ui.capturing.is_some() {
-                // The same for a shortcut's row of Settings → Keyboard.
                 iced::event::listen_with(|event, _status, _id| match event {
                     iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocus(true)),
                     iced::Event::Window(window::Event::Unfocused) => {
@@ -3481,9 +3132,8 @@ impl App {
                     other => crate::shortcut_settings::capture_message(&other),
                 })
             } else {
-                // The key events are matched against the keymap, which the
-                // listener gets through `with` (its closures cannot capture):
-                // a changed keymap restarts the listener.
+                // The keymap comes through `with`, as the listener cannot capture: a
+                // changed keymap restarts it.
                 iced::event::listen_with(|event, status, _id| match event {
                     iced::Event::Window(window::Event::Focused) => {
                         Some(Heard::Message(Message::WindowFocus(true)))
@@ -3519,21 +3169,18 @@ impl App {
         ])
     }
 
-    /// The theme for the current system mode (plan Q13).
     pub fn theme(&self) -> Option<Theme> {
         Some(self.current_theme())
     }
 }
 
-/// What the window listener heard: a message already, or a key event still
-/// to be matched against the keymap.
 #[derive(Debug, Clone)]
 enum Heard {
     Message(Message),
     Key { event: iced::Event, captured: bool },
 }
 
-/// The IDs of the image messages within one screen of `view`'s viewport.
+/// The images within one screen of the viewport.
 fn visible_images(view: &TimelineView) -> Vec<String> {
     let range = timeline::visible_window(
         &view.prefix,
@@ -3556,13 +3203,12 @@ fn visible_images(view: &TimelineView) -> Vec<String> {
         .collect()
 }
 
-/// The largest side, in pixels, of a texture under `wgpu::Limits::default()`,
-/// which iced_wgpu 0.14 requests: the window surface may not be larger.
+/// The largest texture side, in pixels, of `wgpu::Limits::default()`, which
+/// iced_wgpu 0.14 requests.
 pub(crate) const MAX_SURFACE_SIDE: f32 = 8192.0;
 
-/// The largest window side in logical units for the display's scale
-/// (`display`) and the app's text scale (`text`), so that iced's conversion
-/// (logical times both) stays within [`MAX_SURFACE_SIDE`] pixels.
+/// The largest logical side that stays within [`MAX_SURFACE_SIDE`] pixels once
+/// iced multiplies it by the display's and the text scale.
 pub(crate) fn max_window_side(display: f32, text: f32) -> f32 {
     let factor = display * text;
     let factor = if factor.is_finite() && factor > 0.0 {
@@ -8792,7 +8438,10 @@ mod tests {
         );
         let _ = ses(&mut app, SessionsMessage::RenameInput("x".repeat(500)));
         let edit = app.sessions.rename.as_ref().expect("an open field");
-        assert_eq!(edit.input.chars().count(), crate::sessions::MAX_NAME_CHARS);
+        assert_eq!(
+            edit.input.chars().count(),
+            twicecat_core::api::input::MAX_DEVICE_NAME_CHARS
+        );
     }
 
     #[test]

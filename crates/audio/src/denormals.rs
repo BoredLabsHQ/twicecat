@@ -1,29 +1,19 @@
-//! Flush-to-zero for the audio processing thread.
-//!
-//! sonora 0.2.0 (the AEC3 port) slows down 10-50x while the far end is
-//! silent: its filter states decay into denormal floats, which x86 handles
-//! about 100x slower (upstream issue dignifiedquire/sonora#34). Upstream
-//! WebRTC wraps processing in a `DenormalDisabler`; the port does not yet.
-//! Setting flush-to-zero (and denormals-are-zero on x86) on the processing
-//! thread has the same effect for everything that runs on it.
-//!
-//! This is the crate's only `unsafe` code, approved for the pre-production
-//! phase (Phase 6 plan, decision 7). Remove it once a sonora release with
-//! upstream PR #38 ships (a version bump is asked first, AGENTS.md rule 3).
+//! Flush-to-zero for the audio processing thread: filter and network states
+//! decay into denormal floats on silence, which x86 handles about 100x slower.
+//! sonora does this around its own calls; this covers everything else on the
+//! thread.
 
-/// Makes the current thread treat denormal floats as zero. Affects only
-/// this thread's floating-point control register; call it at the start of
-/// the audio processing thread. A no-op on other architectures.
+/// Affects only the calling thread. A no-op on other architectures.
 #[allow(unsafe_code)]
 pub fn flush_denormals_on_this_thread() {
     #[cfg(target_arch = "x86_64")]
     {
-        // MXCSR bit 15 = FTZ (flush results to zero), bit 6 = DAZ (treat
-        // denormal inputs as zero). SSE2 (and so MXCSR) is part of x86_64.
+        // MXCSR bit 15: flush results to zero; bit 6: treat denormal inputs as
+        // zero.
         let mut mxcsr: u32 = 0;
         // SAFETY: stmxcsr/ldmxcsr only read and write this thread's MXCSR
-        // through a valid pointer to a local; setting FTZ/DAZ changes
-        // denormal handling only, which is the purpose here.
+        // through a valid pointer to a local; FTZ/DAZ change denormal handling
+        // only.
         unsafe {
             std::arch::asm!("stmxcsr [{}]", in(reg) &mut mxcsr, options(nostack, preserves_flags));
             mxcsr |= (1 << 15) | (1 << 6);

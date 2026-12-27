@@ -1,5 +1,5 @@
-//! The two-pane main layout: the room list pane on the left and the room view
-//! (timeline pane and composer) on the right.
+//! The main screen: the top bar, the banners, and the panes with the selected
+//! room.
 
 use std::fmt;
 
@@ -37,10 +37,9 @@ use crate::ui::kit::{self, Severity};
 use crate::ui::tokens;
 use crate::verification::{MAX_PEER_USER_ID_CHARS, elide_middle};
 
-/// Width of the left pane.
 pub const LIST_PANE_WIDTH: f32 = 300.0;
 
-/// A room name ready to draw: one line, capped, a placeholder when blank.
+/// One line, capped, with a placeholder when blank.
 pub fn display_name(name: &str) -> String {
     name_or_placeholder(name, MAX_NAME_CHARS)
 }
@@ -48,16 +47,12 @@ pub fn display_name(name: &str) -> String {
 /// What the header of a direct message says about the other person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Badge {
-    /// Verified by the user.
     Verified,
-    /// Not verified.
     NotVerified,
-    /// A verified person's identity changed.
     IdentityChanged,
 }
 
 impl Badge {
-    /// The badge's words.
     pub fn label(self) -> &'static str {
         match self {
             Self::Verified => "Verified",
@@ -66,8 +61,7 @@ impl Badge {
         }
     }
 
-    /// How serious the badge is, which sets the colour of its tag: an
-    /// identity that changed must never look like a verified one.
+    /// An identity that changed must never look like a verified one.
     pub fn severity(self) -> Severity {
         match self {
             Self::Verified => Severity::Success,
@@ -76,14 +70,12 @@ impl Badge {
         }
     }
 
-    /// Whether the header offers **Verify** next to it.
     pub fn can_verify(self) -> bool {
         !matches!(self, Self::Verified)
     }
 }
 
-/// The badge for a person's trust (plan Q10); nothing for a person without a
-/// cross-signing identity.
+/// `None` for a person without a cross-signing identity.
 pub fn trust_badge(trust: UserTrust) -> Option<Badge> {
     match trust {
         UserTrust::Verified => Some(Badge::Verified),
@@ -93,53 +85,44 @@ pub fn trust_badge(trust: UserTrust) -> Option<Badge> {
     }
 }
 
-/// Longest peer ID in the header, in characters. Longer IDs are cut in the
-/// middle, so the server name stays visible.
+/// Longer IDs are cut in the middle, so the server name stays visible.
 pub const HEADER_PEER_ID_CHARS: usize = 48;
 
-/// The peer's user ID as the header shows it: one sanitized line, cut only in
-/// the middle (see [`crate::verification::elide_middle`]), never from the end.
-/// The full ID is in the verification dialog.
+/// The peer's user ID as the header shows it: one sanitized line, never cut at
+/// the end.
 pub fn peer_id_line(peer: &UserId) -> String {
     elide_middle(peer.as_str(), HEADER_PEER_ID_CHARS)
 }
 
-/// The whole ID for the tooltip: one sanitized line (no control or bidi
-/// characters, which could reorder or hide parts of it next to the trust
-/// tag), cut only past the Matrix limit and then in the middle.
+/// The whole ID for the tooltip, sanitized: control or bidi characters could
+/// reorder or hide parts of it next to the trust tag.
 pub fn peer_id_full(peer: &UserId) -> String {
     elide_middle(peer.as_str(), MAX_PEER_USER_ID_CHARS)
 }
 
-/// Longest topic line in the header, in characters.
 const TOPIC_CHARS: usize = 120;
 
-/// The topic as the header shows it: one sanitised line, capped; `None`
-/// when there is no topic.
+/// One sanitized line, capped; `None` when there is no topic.
 pub fn topic_line(topic: Option<&str>) -> Option<String> {
     let topic = topic?.trim();
     (!topic.is_empty()).then(|| one_line_capped(topic, TOPIC_CHARS))
 }
 
-/// The topic of the selected room. The room list carries no topic (the
-/// core reports it to the room settings panel only), so the header shows
-/// none yet.
+/// Always `None`: the room list carries no topic, the core reports it to the
+/// room settings only.
 fn room_topic(_app: &App) -> Option<&str> {
     None
 }
 
-/// Room pane width (logical pixels) under which the header's panel toggles
-/// keep their icon and a tooltip only. Above it they read **Members** and
-/// **Info**.
+/// Room pane width (logical pixels) under which the panel toggles show only
+/// their icon and a tooltip.
 pub const HEADER_LABELS_BELOW: f32 = 480.0;
 
-/// Whether the header's panel toggles carry words at this pane width.
 pub fn header_labels(width: f32) -> bool {
     width >= HEADER_LABELS_BELOW
 }
 
-/// The words of the **Members** toggle: with the count when the core has
-/// listed the members (`(count, truncated)`).
+/// `count` is `(listed, truncated)`, once the core has listed the members.
 fn members_label(count: Option<(usize, bool)>) -> String {
     match count {
         Some((n, true)) => format!("Members ({n}+)"),
@@ -148,25 +131,17 @@ fn members_label(count: Option<(usize, bool)>) -> String {
     }
 }
 
-/// A control in the room header, with the message a press sends.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeaderAction {
-    /// **Members**.
     Members,
-    /// The room's **Settings**.
     Settings,
-    /// **People**: the participants panel of a call.
     People,
-    /// **Verify** the other person of a direct message.
     Verify(UserId),
-    /// **Accept** an invitation.
     Accept(RoomId),
-    /// **Decline** an invitation.
     Decline(RoomId),
 }
 
 impl HeaderAction {
-    /// The message a press sends.
     pub fn message(self) -> Message {
         match self {
             Self::Members => Message::Rooms(RoomsMessage::OpenMembers),
@@ -179,16 +154,12 @@ impl HeaderAction {
     }
 }
 
-/// Room pane width (logical pixels) under which the header stacks: the title
-/// and tags on top, the buttons on their own wrapping line. Above it the
-/// buttons sit at the right of the title.
 const STACKED_HEADER_BELOW: f32 = 760.0;
 
-/// Padding of the room pane on each side.
 const ROOM_PANE_PADDING: f32 = 8.0;
 
-/// The width the room pane has, or would have if no panel filled it, for the
-/// layout shown: the window less the slots beside it. Dividers are 1 px.
+/// The width the room pane has, or would have if no panel filled it. Dividers
+/// are 1 px.
 pub fn room_pane_width(app: &App) -> f32 {
     let layout = app.pane_layout();
     let mut width = app.window_width;
@@ -207,15 +178,14 @@ pub fn room_pane_width(app: &App) -> f32 {
     (width - 2.0 * ROOM_PANE_PADDING).max(0.0)
 }
 
-/// The words that flag a room, only when it is known to be unencrypted:
-/// an encrypted room is the normal case, and a room whose encryption is not
-/// known yet is not claimed to be anything.
+/// Flags a room only when it is known to be unencrypted: encrypted is the
+/// normal case, and an unknown state is not claimed to be anything.
 pub fn unencrypted_words(encryption: RoomEncryption) -> Option<&'static str> {
     (encryption == RoomEncryption::NotEncrypted).then_some(Icon::LockOpen.label())
 }
 
-/// The room as a panel header names it: the cleaned name, then "Not
-/// encrypted" when the room is known to be unencrypted.
+/// The room as a panel header names it: the cleaned name, then the words of
+/// [`unencrypted_words`].
 pub fn context_line(name: &str, encryption: RoomEncryption) -> String {
     let name = display_name(name);
     match unencrypted_words(encryption) {
@@ -224,9 +194,8 @@ pub fn context_line(name: &str, encryption: RoomEncryption) -> String {
     }
 }
 
-/// The title of a panel header. When the panel fills the window the room
-/// header is out of sight, so the room's name (and its lock) go under the
-/// title; the trust tag of a direct message goes beside it, see
+/// The title of a panel header. A panel that fills the window hides the room
+/// header, so the room's name goes under the title; its trust tag is
 /// [`trust_strip`].
 pub fn panel_title<'a>(app: &'a App, title: text::Text<'a>, fills: bool) -> Element<'a, Message> {
     let room = fills
@@ -249,9 +218,8 @@ pub fn panel_title<'a>(app: &'a App, title: text::Text<'a>, fills: bool) -> Elem
     }
 }
 
-/// The tag for the other person of a direct message (**Identity changed**,
-/// **Not verified**, ...), when the room has one. The room header shows it;
-/// the panels show it too while they hide the header.
+/// The trust tag of a direct message. The panels show it too while they hide
+/// the room header.
 pub fn trust_strip(app: &App) -> Option<Element<'_, Message>> {
     let (_, badge) = app
         .dm_peer_trust()
@@ -259,11 +227,6 @@ pub fn trust_strip(app: &App) -> Option<Element<'_, Message>> {
     Some(kit::severity_tag(badge.severity(), badge.label()))
 }
 
-/// The room header: the avatar, the name and a line under it, tags for the
-/// open lock (unencrypted rooms only), Voice and the trust of the other person (with Verify), then the
-/// buttons. Always one element, so the column around it keeps its widget
-/// types. In a narrow pane the buttons wrap onto their own line under the
-/// tags, so nothing is cut off and the trust tag is always seen.
 fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
     let stacked = room_pane_width(app) < STACKED_HEADER_BELOW;
     let selected = app
@@ -276,14 +239,12 @@ fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
 
     let mut line = Row::new().spacing(tokens::S).align_y(iced::Center);
     if let Some(room) = selected {
-        // A room's placeholder colour comes from its ID: the same string as
-        // a user ID gives the same colour as the room list's row.
+        // A room's ID as a user ID, for the placeholder colour its row in the
+        // room list has.
         let id = UserId::from(room.id.as_str());
         line = line.push(kit::avatar(&id, &title, room.avatar.as_ref(), &app.avatars));
     }
-    // Under the name: a row of tags (it wraps rather than clips, so the
-    // trust tag is always seen), then the topic or, in a direct message, the
-    // other person's ID on its own line.
+    // The tags wrap rather than clip, so the trust tag is always seen.
     let mut tag_list: Vec<Element<'a, Message>> = Vec::new();
     if let Some(room) = selected {
         if let Some(words) = unencrypted_words(room.encryption) {
@@ -296,8 +257,8 @@ fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
     if let Some((_, badge)) = trust {
         tag_list.push(kit::severity_tag(badge.severity(), badge.label()));
     }
-    // Verify sits with the trust tag, in the row that wraps: in the header's
-    // own row it would take the width the tag and the ID need.
+    // Verify is in the row that wraps: in the header's own row it would take
+    // the width the tag and the ID need.
     if let Some((peer, _)) = trust.filter(|(_, badge)| badge.can_verify()) {
         tag_list.push(
             kit::secondary_button("Verify", Some(HeaderAction::Verify(peer.clone()).message()))
@@ -311,9 +272,8 @@ fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
         .vertical_spacing(2.0);
     let mut under = Column::new().spacing(2.0).push(tags);
     match trust {
-        // Cut by `elide_middle` to a budget, never by clipping: if the pane
-        // is narrower still, the line wraps so no part of it is lost. The
-        // tooltip has the whole ID.
+        // If the pane is narrower than the cut ID, the line wraps: no part of
+        // it is lost.
         Some((peer, _)) => {
             under = under.push(kit::tip(
                 text(peer_id_line(peer))
@@ -382,7 +342,6 @@ fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
             controls.push(call_button(call));
         }
         if app.calls.call_in(&room.id).is_some() {
-            // The participants panel (plan Q4).
             controls.push(kit::toggle_icon_button(
                 Icon::People,
                 app.calls.panel_open,
@@ -410,18 +369,16 @@ fn header<'a>(app: &'a App, title: String) -> Element<'a, Message> {
     line.into()
 }
 
-/// The message a press of the call button sends, if it is on.
 pub fn call_message(call: &CallButton) -> Option<Message> {
     call.press.clone().map(Message::Call)
 }
 
-/// Whether the call button leaves the call (and so is a danger button).
+/// A button that leaves the call is a danger button.
 fn is_leave(call: &CallButton) -> bool {
     call.press == Some(CallMessage::Leave)
 }
 
-/// The call button of a joined room (plan Q6): **Call**, **Join call (N)**,
-/// **Join voice**, **Leave call**, or **Joining...** while it is off.
+/// The call button of a joined room.
 fn call_button<'a>(call: CallButton) -> Element<'a, Message> {
     let press = call_message(&call);
     if is_leave(&call) {
@@ -431,8 +388,7 @@ fn call_button<'a>(call: CallButton) -> Element<'a, Message> {
     }
 }
 
-/// **Accept** and **Decline**, in the header of an invitation. They are off
-/// while the answer is on its way.
+/// Off while the answer is on its way.
 fn invite_buttons<'a>(app: &App, room: &RoomId) -> Element<'a, Message> {
     let idle = !app.rooms_ui.invite_busy.contains(room);
     row![
@@ -451,9 +407,7 @@ fn invite_buttons<'a>(app: &App, room: &RoomId) -> Element<'a, Message> {
     .into()
 }
 
-/// The room's notification menu: a drop-down with the four choices of plan
-/// Q11. It shows what the user picked at once, since the room list lags
-/// behind a change.
+/// Shows what the user picked at once: the room list lags behind a change.
 pub(crate) fn notification_menu<'a>(app: &'a App, room: &RoomId) -> Element<'a, Message> {
     // The menu has a value, so Ctrl + wheel (zoom) must not reach it.
     let menu = kit::menu(
@@ -469,7 +423,6 @@ pub(crate) fn notification_menu<'a>(app: &'a App, room: &RoomId) -> Element<'a, 
     kit::tip(menu, "Notifications")
 }
 
-/// The main screen: a top bar above the panes.
 pub fn view(app: &App) -> Element<'_, Message> {
     let content = main_column(
         top_bar(app, top_bar_compact(app.window_width)),
@@ -488,13 +441,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
     )
 }
 
-/// The panes, always `[spaces sidebar, room list, room pane, room panel,
-/// call panel]`: a slot with nothing to show is an empty space, so the room
-/// pane (timeline scroll, editor focus) keeps its place in the widget tree
-/// when a panel opens or closes, or the window narrows (see
-/// [`crate::layout::layout_for`]). `from_vec` does not look at its children,
-/// so the row is told to fill the window both ways: left at its default width
-/// it shrinks to its content and the room pane loses the free width.
+/// The panes, always `[spaces sidebar, room list, room pane, room panel, call
+/// panel]`: a slot with nothing to show is an empty space, so the room pane
+/// keeps its scroll and focus.
+///
+/// `from_vec` does not look at its children's sizes, so the row must be told to
+/// fill.
 pub(crate) fn main_row(app: &App) -> Element<'_, Message> {
     let layout = app.pane_layout();
     let sidebar = if layout.sidebar {
@@ -514,14 +466,12 @@ pub(crate) fn main_row(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// The room list pane and the line on its right, as one slot of the row.
 fn list_pane(app: &App) -> Element<'_, Message> {
     row![room_list_pane::view(app), kit::vertical_divider()]
         .height(Fill)
         .into()
 }
 
-/// What the timeline pane needs besides the timeline, for the open room.
 pub fn rich_env<'a>(app: &'a App, theme: &'a iced::Theme) -> RichEnv<'a> {
     RichEnv {
         theme,
@@ -538,12 +488,9 @@ pub fn rich_env<'a>(app: &'a App, theme: &'a iced::Theme) -> RichEnv<'a> {
     }
 }
 
-/// The main column, always `[top bar, banner slot, panes]`: the slot is an
-/// empty column when there is no banner, so the panes (timeline scroll,
-/// editor focus) keep their place in the widget tree when a banner comes or
-/// goes. `from_vec` does not look at its children, so the column is told to
-/// fill the window: left at its default it shrinks to the banner slot and the
-/// whole window collapses.
+/// The main column, always `[top bar, banner slot, panes]`, so a banner that
+/// comes or goes does not reset the panes. `from_vec` does not look at its
+/// children's sizes, so the column must be told to fill.
 fn main_column<'a>(
     top: Element<'a, Message>,
     banner: Element<'a, Message>,
@@ -555,7 +502,6 @@ fn main_column<'a>(
         .into()
 }
 
-/// The selected room: name, timeline, composer.
 fn room_pane(app: &App, hidden: bool) -> Element<'_, Message> {
     let selected = app
         .selected
@@ -568,16 +514,14 @@ fn room_pane(app: &App, hidden: bool) -> Element<'_, Message> {
 
     let theme = app.current_theme();
     let env = rich_env(app, &theme);
-    // The stage above the timeline takes a share of the column's height
-    // while it is open; the timeline keeps the rest.
+    // The stage takes a share of the column's height while it is open.
     let timeline_height = if stage::slot_state(app) == stage::Slot::Open {
         Length::FillPortion(stage::TIMELINE_PORTION)
     } else {
         Fill
     };
     let timeline = container(timeline_pane::view(&app.timeline, env)).height(timeline_height);
-    // The picker floats over the bottom right corner of the timeline its
-    // message is in: a thread item's is drawn by the thread panel.
+    // A thread item's picker is drawn by the thread panel.
     let picker = picker_layer(app, false);
     let mut bars: Vec<Element<'_, Message>> = Vec::new();
     if let Some(bar) = &app.link_bar {
@@ -598,9 +542,8 @@ fn room_pane(app: &App, hidden: bool) -> Element<'_, Message> {
     if let Some(notice) = &app.actions.notice {
         bars.push(kit::banner(Severity::Danger, notice.text.as_str()));
     }
-    // A composer that is out of sight takes no keys: a hidden editor with
-    // focus would send what is typed while a panel fills the window.
-    // The same goes while a dialog, card or screen covers the room.
+    // A hidden editor with focus would send what is typed, so it takes no keys
+    // while a panel, dialog or screen covers the room.
     let enabled = selected.is_some() && !hidden && !app.any_overlay_open();
     if let Some(line) = timeline_pane::typing_line(&app.typing) {
         bars.push(
@@ -625,8 +568,8 @@ fn room_pane(app: &App, hidden: bool) -> Element<'_, Message> {
         bars,
         editor(app, enabled),
     );
-    // Hidden behind a panel (a window under 800 px): the pane keeps its place
-    // in the tree with no width.
+    // Hidden behind a panel in a narrow window: no width, but it keeps its
+    // place in the tree.
     container(body)
         .width(if hidden { Length::Fixed(0.0) } else { Fill })
         .height(Fill)
@@ -635,12 +578,10 @@ fn room_pane(app: &App, hidden: bool) -> Element<'_, Message> {
         .into()
 }
 
-/// The room pane's column, always `[title, stage, timeline, bars, editor]`
-/// (the stage is an empty space without video). iced
-/// keeps a widget's state only while the widget at that place in the tree
-/// keeps its type: with the bars (link and command bars, notices, typing
-/// line, suggestion list, reply bar) as siblings, the editor moved whenever
-/// one came or went and lost its focus. `from_vec` keeps an empty bar column.
+/// The room pane's column, always `[title, stage, timeline, bars, editor]`.
+/// iced keeps a widget's state only at the same place in the tree: with the
+/// bars as siblings, the editor would lose its focus whenever one came or went.
+/// `from_vec` keeps an empty bar column.
 fn room_column<'a>(
     title: Element<'a, Message>,
     stage: Element<'a, Message>,
@@ -656,9 +597,8 @@ fn room_column<'a>(
         .into()
 }
 
-/// The reaction picker as a layer over the timeline it belongs to (the
-/// room's, or the thread panel's with `in_thread`), or `None` when it is open
-/// for the other one.
+/// `None` when the picker is open for the other timeline: the room's, or the
+/// thread panel's with `in_thread`.
 pub fn picker_layer(app: &App, in_thread: bool) -> Option<Element<'_, Message>> {
     let picker = app
         .actions
@@ -676,8 +616,8 @@ pub fn picker_layer(app: &App, in_thread: bool) -> Option<Element<'_, Message>> 
     )
 }
 
-/// The timeline with the reaction picker as an optional layer: always a
-/// stack with the timeline first, so opening the picker keeps the scroll.
+/// Always a stack with the timeline first, so opening the picker keeps the
+/// scroll.
 pub fn timeline_layer<'a>(
     timeline: Element<'a, Message>,
     picker: Option<Element<'a, Message>>,
@@ -685,11 +625,9 @@ pub fn timeline_layer<'a>(
     stack([timeline, picker.unwrap_or_else(|| space().into())]).into()
 }
 
-/// Tallest the editor grows before it scrolls, in pixels.
 const EDITOR_MAX_HEIGHT: f32 = 160.0;
 
-/// The placeholder of the editor: "Message" and the room's name, cleaned and
-/// capped (a room name is remote text), or just "Message" without a room.
+/// The room's name is remote text: cleaned and capped.
 pub fn placeholder_text(room_name: Option<&str>) -> String {
     match room_name {
         Some(name) => format!("Message {}", display_name(name)),
@@ -697,11 +635,9 @@ pub fn placeholder_text(room_name: Option<&str>) -> String {
     }
 }
 
-/// What the **Send** button sends when pressed: the message Enter sends, and
-/// only when the composer takes input and holds something to send.
-///
-/// While suggestions are open Enter picks the highlighted one, and so does
-/// the button: it never posts the half-typed `:sm` or `@al` as a message.
+/// What the **Send** button sends: the same as Enter. While suggestions are
+/// open both pick the highlighted one, so the half-typed `:sm` or `@al` is
+/// never posted.
 pub fn send_press(enabled: bool, blank: bool, suggestions_open: bool) -> Option<Message> {
     if !enabled || blank {
         return None;
@@ -716,8 +652,7 @@ pub fn send_press(enabled: bool, blank: bool, suggestions_open: bool) -> Option<
     .message()
 }
 
-/// The editor inside the field: no fill and no outline of its own, except the
-/// focus colour while it has the keyboard.
+/// No fill and no outline of its own, except the focus colour.
 fn editor_style(theme: &iced::Theme, status: text_editor::Status) -> text_editor::Style {
     let sem = theme::semantic(theme);
     let text_color = theme.palette().text;
@@ -743,7 +678,6 @@ fn editor_style(theme: &iced::Theme, status: text_editor::Status) -> text_editor
     }
 }
 
-/// The rounded field around the editor and its buttons.
 fn field_style(theme: &iced::Theme) -> container::Style {
     let sem = theme::semantic(theme);
     container::Style {
@@ -757,10 +691,8 @@ fn field_style(theme: &iced::Theme) -> container::Style {
     }
 }
 
-/// The composer: Attach, the editor, Emoji and Send on a rounded raised
-/// field. Without `enabled` the editor has no `on_action` and the buttons no
-/// press, so a hidden or room-less composer takes no input; the widget tree is
-/// the same either way, so the editor keeps its place and its focus.
+/// Without `enabled` no input reaches the composer, but the widget tree is the
+/// same, so the editor keeps its place and its focus.
 fn composer_field<'a>(
     content: &'a text_editor::Content,
     placeholder: String,
@@ -795,8 +727,7 @@ fn composer_field<'a>(
     .into()
 }
 
-/// The composer's text editor and its buttons. Without a selected room it is
-/// disabled.
+/// Disabled without a selected room.
 fn editor(app: &App, enabled: bool) -> Element<'_, Message> {
     let name = app
         .selected
@@ -814,8 +745,8 @@ fn editor(app: &App, enabled: bool) -> Element<'_, Message> {
     )
 }
 
-/// The heading of the bar above the editor and, for a reply, the quote of
-/// the message (sender and one capped line). `None` in the normal mode.
+/// The heading of the bar above the editor and, for a reply, the sender and one
+/// capped line of the message. `None` in the normal mode.
 pub fn mode_parts(app: &App) -> Option<(&'static str, Option<String>)> {
     match &app.composer.mode {
         Mode::Normal => None,
@@ -830,8 +761,7 @@ pub fn mode_parts(app: &App) -> Option<(&'static str, Option<String>)> {
     }
 }
 
-/// The text of the bar above the editor: the quote of the message being
-/// replied to, or a note about the edit. `None` in the normal mode.
+/// [`mode_parts`] as one text.
 pub fn mode_text(app: &App) -> Option<String> {
     let (heading, quote) = mode_parts(app)?;
     Some(match quote {
@@ -840,14 +770,12 @@ pub fn mode_text(app: &App) -> Option<String> {
     })
 }
 
-/// The reply or edit bar above the editor: a card with the heading, the
-/// quote on one line, and a close button that leaves the mode.
+/// The reply or edit bar above the editor.
 fn mode_bar(app: &App) -> Option<Element<'_, Message>> {
     let (heading, quote) = mode_parts(app)?;
     let mut lines = column![text(heading).size(tokens::CAPTION).style(kit::muted)];
     if let Some(quote) = quote {
-        // Clipped to the bar: an unbroken line must not run under the
-        // close button.
+        // Clipped, so an unbroken line does not run under the close button.
         lines = lines.push(
             container(text(quote).wrapping(Wrapping::None))
                 .width(Fill)
@@ -870,11 +798,8 @@ fn mode_bar(app: &App) -> Option<Element<'_, Message>> {
     )
 }
 
-/// Width of the reaction picker, in pixels.
 const PICKER_WIDTH: f32 = 360.0;
 
-/// The reaction picker: a search field and the emoji it finds, the quick row
-/// first while the search is empty.
 fn picker_panel(picker: &Picker) -> Element<'_, Message> {
     let mut grid: Row<'_, Message> = Row::new();
     for glyph in emoji::picker_results(&picker.query) {
@@ -908,8 +833,7 @@ fn picker_panel(picker: &Picker) -> Element<'_, Message> {
     .into()
 }
 
-/// The autocomplete rows (members or emojis) above the editor, or `None`
-/// while there is nothing to pick.
+/// The autocomplete rows (members or emojis) above the editor.
 fn suggestion_list(suggestions: &Suggestions) -> Option<Element<'_, Message>> {
     // (words that may be clipped, words that never are, selected)
     let rows: Vec<(String, Option<String>, bool)> = match suggestions {
@@ -943,8 +867,8 @@ fn suggestion_list(suggestions: &Suggestions) -> Option<Element<'_, Message>> {
     }
     let mut list = column![].spacing(2);
     for (index, (label, tail, selected)) in rows.into_iter().enumerate() {
-        // The clipped part gives way to the tail, so the user ID of a member
-        // is always on screen whatever the display name is.
+        // The clipped part gives way to the tail, so a member's user ID is
+        // always on screen whatever the display name is.
         let mut line = row![
             container(text(label).wrapping(Wrapping::None))
                 .width(Fill)
@@ -977,18 +901,16 @@ fn suggestion_list(suggestions: &Suggestions) -> Option<Element<'_, Message>> {
     )
 }
 
-/// How the user ID of a member row is wrapped. Shared with the layout test,
-/// which measures the text the way the widget lays it out.
+/// Shared with the layout test, which measures the text the way the widget lays
+/// it out.
 pub(crate) const SUGGESTION_TAIL_WRAPPING: Wrapping = Wrapping::WordOrGlyph;
 
-/// Longest display name in a member row of the mention picker. The user ID
-/// is what tells two members apart, so the name gets little room.
+/// The user ID is what tells two members apart, so the name gets little room.
 pub const MAX_ROW_NAME_CHARS: usize = 64;
 
-/// One member row as two parts: the display name (or the user ID when there
-/// is none) and, with a name, the user ID in parentheses. The second part is
-/// never clipped, and its length is bounded so that it wraps rather than
-/// runs past the row.
+/// The display name (or the user ID when there is none) and, with a name, the
+/// user ID in parentheses. The second part is never clipped; its length is
+/// bounded so that it wraps.
 pub fn member_row_parts(member: &twicecat_core::api::Member) -> (String, Option<String>) {
     // Cut in the middle, so the leading `@` and the `:server` both show.
     let id = elide_middle(member.user_id.as_str(), HEADER_PEER_ID_CHARS);
@@ -1001,8 +923,6 @@ pub fn member_row_parts(member: &twicecat_core::api::Member) -> (String, Option<
     }
 }
 
-/// One member row as one line: the display name and the user ID, sanitised
-/// and capped.
 pub fn member_row_label(member: &twicecat_core::api::Member) -> String {
     match member_row_parts(member) {
         (name, Some(id)) => format!("{name} {id}"),
@@ -1010,8 +930,7 @@ pub fn member_row_label(member: &twicecat_core::api::Member) -> String {
     }
 }
 
-/// The confirmation question for a link. It depends on the link kind and
-/// shows only the sanitised host (for `mailto`, the domain), never the URL.
+/// Shows only the sanitised host (for `mailto`, the domain), never the URL.
 pub fn confirm_text(url: &CheckedUrl) -> String {
     let host = one_line_capped(url.host(), MAX_NAME_CHARS);
     match url.kind() {
@@ -1021,7 +940,6 @@ pub fn confirm_text(url: &CheckedUrl) -> String {
     }
 }
 
-/// What the link bar says. Only the host of a link is ever shown.
 pub fn link_bar_text(bar: &LinkBar) -> String {
     match bar {
         LinkBar::Confirm(url) => confirm_text(url),
@@ -1030,10 +948,8 @@ pub fn link_bar_text(bar: &LinkBar) -> String {
     }
 }
 
-/// Longest command name shown in the unknown-command bar.
 const MAX_COMMAND_CHARS: usize = 64;
 
-/// What the unknown-command bar says (Element's wording).
 pub fn command_bar_text(name: &str) -> String {
     format!(
         "Unrecognised command: /{}. Begin your message with // to start it with a slash.",
@@ -1041,11 +957,9 @@ pub fn command_bar_text(name: &str) -> String {
     )
 }
 
-/// The command bar asks before anything is sent, so it is a warning.
+/// It asks before anything is sent, so it is a warning.
 pub const COMMAND_BAR_SEVERITY: Severity = Severity::Warning;
 
-/// The bar above the composer about an unknown `/command`: send the text as a
-/// message, or go back to editing it.
 fn command_bar(name: &str) -> Element<'_, Message> {
     kit::banner_with(
         COMMAND_BAR_SEVERITY,
@@ -1057,8 +971,8 @@ fn command_bar(name: &str) -> Element<'_, Message> {
     )
 }
 
-/// How serious the link bar is: a question about leaving the app is a
-/// warning, a refused or failed link an error.
+/// A question about leaving the app is a warning, a refused or failed link an
+/// error.
 pub fn link_bar_severity(bar: &LinkBar) -> Severity {
     match bar {
         LinkBar::Confirm(_) => Severity::Warning,
@@ -1066,7 +980,6 @@ pub fn link_bar_severity(bar: &LinkBar) -> Severity {
     }
 }
 
-/// The bar above the composer about a clicked link.
 fn link_bar(bar: &LinkBar) -> Element<'_, Message> {
     let actions: Vec<Element<'_, Message>> = match bar {
         LinkBar::Confirm(_) => vec![
@@ -1080,32 +993,27 @@ fn link_bar(bar: &LinkBar) -> Element<'_, Message> {
     kit::banner_with(link_bar_severity(bar), link_bar_text(bar), actions)
 }
 
-/// The signed-in user ID for the status bar: one line, capped. It comes from
-/// the server, so it is sanitised like any other remote text.
+/// The user ID comes from the server, so it is sanitised like any other remote
+/// text.
 pub fn account_label(user_id: Option<&UserId>) -> String {
     user_id.map_or_else(String::new, |id| {
         one_line_capped(&id.to_string(), MAX_NAME_CHARS)
     })
 }
 
-/// An entry of the account card in the status bar. The card is not a
-/// `pick_list`: a closed `pick_list` with nothing selected picks its last
-/// option on Ctrl + wheel up (the zoom gesture), which would have been Log
-/// out. A card of buttons takes no wheel, so Log out can sit in it.
+/// An entry of the account card. Not a `pick_list`: a closed one with nothing
+/// selected picks its last option, Log out, on Ctrl + wheel up (the zoom
+/// gesture).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountAction {
-    /// **Settings**.
     Settings,
-    /// **Voice & audio**.
     VoiceAudio,
-    /// **Sessions**.
     Sessions,
-    /// **Log out**, which starts the usual logout flow (and its warning).
     LogOut,
 }
 
 impl AccountAction {
-    /// The card's entries, in order. Log out is last, after a divider.
+    /// In order; a divider goes before the last.
     pub const ALL: [Self; 4] = [
         Self::Settings,
         Self::VoiceAudio,
@@ -1113,7 +1021,6 @@ impl AccountAction {
         Self::LogOut,
     ];
 
-    /// The message choosing the entry sends.
     pub fn message(self) -> Message {
         match self {
             Self::Settings => Message::Settings(SettingsMessage::Open),
@@ -1135,10 +1042,8 @@ impl fmt::Display for AccountAction {
     }
 }
 
-/// The account card: Settings, Voice & audio, Sessions, a divider, and Log
-/// out. It follows the Sort card: a [`kit::dialog`] with a close button.
 /// Every choice sends [`SidebarMenuMessage::Account`], which closes the card
-/// and then does what the old menu entry did.
+/// and then acts.
 pub fn account_card(app: &App, window_height: f32) -> Element<'_, Message> {
     let close = || Message::SidebarMenu(SidebarMenuMessage::Close);
     let entry = |action: AccountAction| {
@@ -1177,8 +1082,7 @@ pub fn account_card(app: &App, window_height: f32) -> Element<'_, Message> {
     )
 }
 
-/// How well the sync is going, for the colour of the status dot. The words
-/// next to the dot say the same, so the colour is never the only sign.
+/// The colour of the status dot; the words next to it say the same.
 pub fn sync_severity(state: &SyncState) -> Severity {
     match state {
         SyncState::Running => Severity::Success,
@@ -1188,25 +1092,22 @@ pub fn sync_severity(state: &SyncState) -> Severity {
     }
 }
 
-/// The words of the status bar's sync part.
 pub fn sync_text(state: &SyncState) -> String {
     format!("Sync: {}", sync_label(state))
 }
 
-/// The window width below which the top bar's search button drops its
-/// words and keeps the icon and a tooltip.
+/// Window width under which the search button keeps only its icon and a
+/// tooltip.
 pub const TOP_BAR_COMPACT_BELOW: f32 = 900.0;
 
-/// The top bar's height, whole pixels so the lines below it stay sharp.
+/// Whole pixels, so the lines below it stay sharp.
 pub const TOP_BAR_HEIGHT: f32 = 40.0;
 
-/// Whether the top bar is compact at this window width.
 pub fn top_bar_compact(width: f32) -> bool {
     width < TOP_BAR_COMPACT_BELOW
 }
 
-/// A top-bar button: the icon and, unless `compact`, the word. The word is
-/// also the tooltip, so a compact button is still named.
+/// The word is also the tooltip, so a compact button is still named.
 fn top_bar_button<'a>(
     icon: Icon,
     word: String,
@@ -1231,11 +1132,7 @@ fn top_bar_button<'a>(
     kit::tip(button, word)
 }
 
-/// The top bar, one row for the whole app: the app name and **Search rooms**
-/// on the left, the screen-sharing bar (while sharing) in the middle, and the
-/// sync dot with words and the account button on the right (Settings is an
-/// entry of the account card, and **Ctrl+,**). It is always
-/// `[left, middle, right]`, so the widgets keep their place.
+/// Always `[left, middle, right]`, so the widgets keep their place.
 fn top_bar(app: &App, compact: bool) -> Element<'_, Message> {
     let account = account_label(app.user_id.as_ref());
     let severity = sync_severity(&app.sync_state);

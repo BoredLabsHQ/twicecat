@@ -1,13 +1,11 @@
-//! `video_settings.json`: the persisted [`VideoSettings`], in a versioned
-//! wrapper, as `call_settings.json` holds the audio ones. No secrets live
-//! here.
+//! `video_settings.json`: the persisted [`VideoSettings`], versioned. No
+//! secrets live here.
 
 use serde::{Deserialize, Serialize};
 
 use crate::api::{CoreError, VideoSettings};
 use crate::paths::DataPaths;
 
-/// Current file format version.
 const VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
@@ -16,18 +14,16 @@ struct SettingsFile {
     settings: VideoSettings,
 }
 
-/// The outcome of loading: the settings to use, and an error to report when
-/// the file existed but could not be used.
+/// `problem` is set when the file existed but could not be used.
 pub(crate) struct Loaded {
     pub settings: VideoSettings,
     pub problem: Option<CoreError>,
 }
 
-/// Parses a settings file. Unknown fields are ignored and missing ones take
-/// their defaults.
+/// Unknown fields are ignored and missing ones take their defaults. serde's
+/// error is not forwarded, since it can quote file content.
 fn from_bytes(bytes: &[u8]) -> Result<VideoSettings, CoreError> {
     let file: SettingsFile = serde_json::from_slice(bytes)
-        // serde's message can quote file content; it is not forwarded.
         .map_err(|_| CoreError::Storage("video settings file is not valid".into()))?;
     if file.version != VERSION {
         return Err(CoreError::Storage(
@@ -37,18 +33,17 @@ fn from_bytes(bytes: &[u8]) -> Result<VideoSettings, CoreError> {
     Ok(file.settings)
 }
 
+/// Cannot fail: plain data.
 fn to_bytes(settings: &VideoSettings) -> Vec<u8> {
     let file = SettingsFile {
         version: VERSION,
         settings: settings.clone(),
     };
-    // Plain data: serialisation cannot fail.
     serde_json::to_vec_pretty(&file).expect("video settings serialise")
 }
 
-/// Loads the settings (blocking file I/O). A missing file gives the
-/// defaults; an unreadable or invalid one gives the defaults plus a problem
-/// to report, and is left untouched until the next save.
+/// Blocking. An unreadable or invalid file gives the defaults plus a problem to
+/// report, and is left untouched until the next save.
 pub(crate) fn load(paths: &DataPaths) -> Loaded {
     let (settings, problem) = match paths.read_video_settings() {
         Ok(None) => (VideoSettings::default(), None),
@@ -66,7 +61,7 @@ pub(crate) fn load(paths: &DataPaths) -> Loaded {
     Loaded { settings, problem }
 }
 
-/// Saves the settings (blocking file I/O).
+/// Blocking.
 pub(crate) fn save(paths: &DataPaths, settings: &VideoSettings) -> Result<(), CoreError> {
     paths
         .write_video_settings(&to_bytes(settings))

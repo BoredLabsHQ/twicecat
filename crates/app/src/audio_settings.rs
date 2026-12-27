@@ -1,15 +1,5 @@
-//! The Voice & audio pages of Settings (Phase 6 call UI plan, Task 6, Q5; no
-//! separate card since UI review fixes Task 12): devices,
-//! when the microphone sends (voice activity, push-to-talk, toggle-to-talk;
-//! the push-to-talk plan's Task 4, #15), microphone processing, levels, the
-//! mic test, the ringtone, cleaning other voices and what others learn
-//! about ours.
-//!
-//! The pages show the audio settings as the core last echoed them
-//! ([`crate::calls::CallModel::settings`]). Every change copies that value,
-//! changes one field and sends it whole with `UpdateAudioSettings`; the
-//! core validates, saves and echoes it back, so a clamped value snaps back
-//! on screen. Pure: only `App`'s handlers here send commands.
+//! The pages show the audio settings as the core last echoed them. Every change is sent whole;
+//! the core validates and echoes it back, so a clamped value snaps back on screen.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -29,52 +19,43 @@ use crate::state::{App, Message};
 use crate::text_safety::{MAX_NAME_CHARS, name_or_placeholder};
 use crate::ui::kit::Severity;
 
-/// A slider moved by the wheel or the keys has no release: its value is
-/// sent after this pause, as for the participants' volumes.
+/// A slider moved by the wheel or the keys has no release: its value is sent after this pause.
 pub const SLIDER_SETTLE: Duration = Duration::from_millis(400);
-/// The bitrates offered, kb/s (the core accepts 16 to 510).
+/// In kb/s; the core accepts 16 to 510.
 pub const BITRATES: [u16; 7] = [16, 24, 32, 48, 64, 96, 128];
-/// The level meter's floor, dBFS: quieter reads as empty.
+/// In dBFS.
 pub const METER_FLOOR_DB: f32 = -60.0;
-/// The DeepFilterNet3 attenuation limit given when it is picked.
-pub const DEFAULT_DF_LIMIT_DB: f32 = 100.0;
-/// The release delay push-to-talk starts with, coming from voice activity
-/// (the roadmap's "about 200 ms", so word endings are not cut).
-pub const DEFAULT_RELEASE_MS: u32 = 200;
-/// The voice activity threshold shown before one is set, dBFS (the core's
-/// default).
-pub const DEFAULT_THRESHOLD_DB: f32 = -50.0;
-/// Said when a captured key cannot be a push-to-talk key.
+pub use twicecat_core::api::defaults::{
+    DF_ATTENUATION_DB as DEFAULT_DF_LIMIT_DB, PTT_RELEASE_DELAY_MS as DEFAULT_RELEASE_MS,
+    VAD_THRESHOLD_DB as DEFAULT_THRESHOLD_DB,
+};
 pub const UNBINDABLE_KEY: &str = "This key cannot be used for push-to-talk. Try another, or Esc.";
 
-/// Why a captured mouse button was refused (a numbered one this system does
-/// not report outside the window).
+/// A numbered button that this system does not report outside the window.
 pub const UNBINDABLE_MOUSE: &str =
     "This mouse button cannot be used for push-to-talk. Try another, or Esc.";
 
-/// A slider of the audio pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slider {
-    /// Gain after processing, dB.
+    /// After processing, dB.
     InputGain,
-    /// Master playback volume, percent.
+    /// Percent.
     MasterVolume,
-    /// DeepFilterNet3's attenuation limit on the microphone, dB.
+    /// DeepFilterNet3's, on the microphone, dB.
     MicCleaningLimit,
-    /// The attenuation limit for other voices, dB.
+    /// For other voices, dB.
     OthersCleaningLimit,
     /// The most automatic gain may boost, dB.
     AutoGainMax,
-    /// The voice activity threshold, dBFS.
+    /// In dBFS.
     Threshold,
     /// How long push-to-talk keeps sending after a release, ms.
     ReleaseDelay,
-    /// The volume of the call sounds, percent (0 to 100: a cue plays at 100 at most).
+    /// Percent, at most 100: a cue plays at 100 at most.
     CallSoundsVolume,
 }
 
 impl Slider {
-    /// The audio page that shows this slider.
     pub const fn page(self) -> AudioPage {
         match self {
             Self::InputGain | Self::MasterVolume => AudioPage::Levels,
@@ -85,7 +66,6 @@ impl Slider {
         }
     }
 
-    /// The slider's value in `settings`.
     pub fn value(self, settings: &AudioSettings) -> f32 {
         match self {
             Self::InputGain => settings.input_gain_db,
@@ -113,7 +93,6 @@ impl Slider {
         }
     }
 
-    /// The slider's bounds.
     pub fn range(self) -> (f32, f32) {
         match self {
             Self::InputGain => limits::INPUT_GAIN_DB,
@@ -126,7 +105,6 @@ impl Slider {
         }
     }
 
-    /// What **−** and **+** beside it change.
     pub fn step(self) -> f32 {
         match self {
             Self::InputGain => 1.0,
@@ -138,12 +116,13 @@ impl Slider {
         }
     }
 
-    /// Sets the slider's value in `settings`; the core clamps it.
+    /// The core clamps the value.
     pub fn apply(self, settings: &mut AudioSettings, value: f32) {
         match self {
             Self::InputGain => settings.input_gain_db = value,
             Self::MasterVolume => {
-                settings.output_volume_percent = value.round().clamp(0.0, 200.0) as u16;
+                settings.output_volume_percent =
+                    value.round().clamp(0.0, f32::from(limits::VOLUME_PERCENT)) as u16;
             }
             Self::MicCleaningLimit => {
                 if let NoiseSuppression::DeepFilter {
@@ -179,22 +158,16 @@ impl Slider {
     }
 }
 
-/// When the microphone sends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModeChoice {
-    /// While a voice is heard.
     VoiceActivity,
-    /// While the key or button is held.
     PushToTalk,
-    /// From one press to the next.
     ToggleToTalk,
 }
 
 impl ModeChoice {
-    /// The menu, in order.
     pub const ALL: [Self; 3] = [Self::VoiceActivity, Self::PushToTalk, Self::ToggleToTalk];
 
-    /// The entry of a setting.
     pub fn of(mode: &InputMode) -> Self {
         match mode {
             InputMode::VoiceActivity { .. } => Self::VoiceActivity,
@@ -203,10 +176,8 @@ impl ModeChoice {
         }
     }
 
-    /// The setting for this entry. Between push-to-talk and toggle-to-talk
-    /// the release delay is kept; from voice activity it starts at
-    /// [`DEFAULT_RELEASE_MS`]; back to voice activity the threshold is
-    /// automatic.
+    /// The release delay is kept between push-to-talk and toggle-to-talk; from voice activity it
+    /// starts at [`DEFAULT_RELEASE_MS`].
     pub fn setting(self, now: &InputMode) -> InputMode {
         let release_delay_ms = match now {
             InputMode::PushToTalk {
@@ -240,19 +211,15 @@ impl fmt::Display for ModeChoice {
     }
 }
 
-/// An entry of the gamepad button menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonChoice {
-    /// No button.
     None,
-    /// A button.
     Button(GamepadButton),
-    /// The saved button is not one Twicecat knows (shown, not offered).
+    /// The saved button is not one Twicecat knows: shown, not offered.
     Unknown,
 }
 
 impl ButtonChoice {
-    /// The menu: none, then every button; plus the unknown saved one.
     pub fn menu(saved: Option<&str>) -> (Vec<Self>, Self) {
         let mut menu = vec![Self::None];
         menu.extend(
@@ -309,7 +276,6 @@ impl fmt::Display for ButtonChoice {
     }
 }
 
-/// A mouse button as the key row and the status words name it.
 pub fn mouse_label(button: MouseButton) -> String {
     if let Some(number) = button.number() {
         format!("Mouse button {number}")
@@ -322,8 +288,7 @@ pub fn mouse_label(button: MouseButton) -> String {
     }
 }
 
-/// The push-to-talk binding as the key row shows it: the key, the mouse
-/// button, both joined by "or" (an older file), else "None".
+/// An older file may hold both a key and a mouse button.
 pub fn binding_words(key: Option<&str>, mouse: Option<&str>) -> String {
     let mouse = mouse.map(|m| {
         m.parse::<MouseButton>()
@@ -336,8 +301,6 @@ pub fn binding_words(key: Option<&str>, mouse: Option<&str>) -> String {
     }
 }
 
-/// A stored mouse binding in a sentence: "hold the back side button
-/// (mouse 4)". A binding that does not parse is "the mouse button".
 pub fn mouse_words(binding: &str) -> String {
     match binding.parse::<MouseButton>() {
         Ok(button) => match button.number() {
@@ -349,8 +312,7 @@ pub fn mouse_words(binding: &str) -> String {
     }
 }
 
-/// A stored key binding as people write it: `Ctrl+Shift+T`, `F13`. A
-/// binding that does not parse is shown as stored.
+/// A binding that does not parse is shown as stored.
 pub fn key_label(binding: &str) -> String {
     let Ok(parsed) = binding.parse::<KeyBinding>() else {
         return binding.to_owned();
@@ -368,8 +330,7 @@ pub fn key_label(binding: &str) -> String {
         ("control", "Ctrl"),
         ("alt", "Alt"),
         ("shift", "Shift"),
-        // global-hotkey 0.9 writes the logo key as `meta`; bindings saved
-        // before say `super`, and parse to the same key.
+        // global-hotkey 0.9 writes the logo key as `meta`, older bindings say `super`.
         ("meta", logo),
     ] {
         if parts.iter().any(|p| p.eq_ignore_ascii_case(written)) {
@@ -385,29 +346,20 @@ pub fn key_label(binding: &str) -> String {
     out
 }
 
-/// A key pressed while the audio pages wait for the push-to-talk key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CapturedKey {
-    /// The physical key.
     pub code: Code,
-    /// The modifiers held.
     pub modifiers: Modifiers,
 }
 
-/// What a captured key means.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Capture {
-    /// A modifier alone: keep waiting for the key.
     Wait,
-    /// Esc: stop waiting.
     Cancel,
-    /// The binding, in the stored syntax.
     Bound(String),
-    /// Not a key push-to-talk can use.
     Refused,
 }
 
-/// Turns a captured key into a binding.
 pub fn capture(key: CapturedKey) -> Capture {
     use Code as C;
     match key.code {
@@ -434,9 +386,7 @@ pub fn capture(key: CapturedKey) -> Capture {
     }
 }
 
-/// The capture message for a window event: key presses (not repeats) of
-/// identified keys, and presses of mouse buttons other than left and right
-/// (those still work the card, Cancel included).
+/// Left and right clicks are left out: they still work the card, Cancel included.
 pub fn capture_message(event: &iced::Event) -> Option<Message> {
     if let iced::Event::Mouse(iced::mouse::Event::ButtonPressed(button)) = event {
         return (!matches!(
@@ -460,12 +410,9 @@ pub fn capture_message(event: &iced::Event) -> Option<Message> {
     })))
 }
 
-/// An entry of a device menu: a device, or the system default (`id: None`).
 #[derive(Clone, Debug)]
 pub struct DeviceChoice {
-    /// What the setting stores.
     pub id: Option<AudioDeviceId>,
-    /// What the menu shows.
     pub label: String,
 }
 
@@ -481,9 +428,7 @@ impl fmt::Display for DeviceChoice {
     }
 }
 
-/// The menu "System default" and the devices, plus the saved device when it
-/// is not connected now (it stays chosen and comes back when plugged in);
-/// and the entry that is chosen.
+/// The entries and the chosen one. A saved device that is not connected now stays in the menu.
 pub fn device_menu(
     devices: &[AudioDevice],
     chosen: Option<&AudioDeviceId>,
@@ -518,25 +463,20 @@ pub fn device_menu(
     (menu, selected)
 }
 
-/// The noise suppression menu. Each entry says where it runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoiseChoice {
-    /// None.
     Off,
-    /// WebRTC's classic suppressor (CPU).
+    /// WebRTC's classic suppressor.
     WebRtc,
-    /// RNNoise (CPU).
     RnNoise,
-    /// DeepFilterNet3 on the CPU.
     DeepFilter,
-    /// DeepFilterNet3 on the GPU, with the backend it starts on when the
-    /// probe has named one.
+    /// With the backend it starts on, when the probe has named one.
     DeepFilterGpu(Option<GpuBackend>),
 }
 
 impl NoiseChoice {
-    /// The menu, in order. The GPU entry is there when the probe found a
-    /// GPU, or when it is the setting (a GPU set up on another machine).
+    /// The GPU entry is there when the probe found a GPU, or when it is the setting (set up on
+    /// another machine).
     pub fn menu(gpu: Option<&GpuEnhancement>, now: &NoiseSuppression) -> Vec<Self> {
         let mut menu = vec![Self::Off, Self::WebRtc, Self::RnNoise, Self::DeepFilter];
         let set = matches!(now, NoiseSuppression::DeepFilter { gpu: true, .. });
@@ -546,7 +486,6 @@ impl NoiseChoice {
         menu
     }
 
-    /// The entry of a setting.
     pub fn of(ns: &NoiseSuppression, gpu: Option<&GpuEnhancement>) -> Self {
         match ns {
             NoiseSuppression::Off => Self::Off,
@@ -557,9 +496,8 @@ impl NoiseChoice {
         }
     }
 
-    /// The setting for this entry. Picking the one already set keeps its
-    /// options, and moving DeepFilterNet3 between the CPU and the GPU keeps
-    /// its limit.
+    /// Picking the one already set keeps its options; moving DeepFilterNet3 between the CPU and the
+    /// GPU keeps its limit.
     pub fn setting(self, now: &NoiseSuppression) -> NoiseSuppression {
         let on_gpu = match self {
             Self::Off => return NoiseSuppression::Off,
@@ -604,13 +542,12 @@ impl fmt::Display for NoiseChoice {
     }
 }
 
-/// The backend a GPU choice starts on: the probe lists the backends in the
-/// core's order of preference, and the core takes the first that starts.
+/// The probe lists the backends in the core's order of preference, and the core takes the first
+/// that starts.
 pub fn gpu_used(gpu: Option<&GpuEnhancement>) -> Option<GpuBackend> {
     gpu.and_then(|gpu| gpu.available.first().copied())
 }
 
-/// The GPU line of the audio pages: what the probe found, or why there is no GPU.
 pub fn gpu_status(gpu: Option<&GpuEnhancement>) -> String {
     let Some(found) = gpu else {
         return "GPU: looking for one\u{2026}".to_owned();
@@ -626,24 +563,19 @@ pub fn gpu_status(gpu: Option<&GpuEnhancement>) -> String {
     line
 }
 
-/// The noise reduction menu for people who do not want to choose an
-/// algorithm: off, a light one (RNNoise, or WebRTC's when that is set), and
-/// the strong one (DeepFilterNet3).
+/// The short menu, for people who do not want to choose an algorithm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SimpleNoise {
-    /// None.
     Off,
-    /// Steady noise (a fan, a hum), light on the computer.
+    /// RNNoise, or WebRTC's when that is set.
     Standard,
-    /// Also clicks and voices in the background, more work for the computer.
+    /// DeepFilterNet3.
     Strong,
 }
 
 impl SimpleNoise {
-    /// The menu, in order.
     pub const ALL: [Self; 3] = [Self::Off, Self::Standard, Self::Strong];
 
-    /// The entry of a setting.
     pub fn of(ns: &NoiseSuppression) -> Self {
         match ns {
             NoiseSuppression::Off => Self::Off,
@@ -652,9 +584,8 @@ impl SimpleNoise {
         }
     }
 
-    /// The menu entry of the full list that this one stands for, given the
-    /// setting now: one that is already set keeps its own options, and the
-    /// strong choice stays on the GPU when it already runs there.
+    /// An entry that is already set keeps its own options, and the strong one stays on the GPU when
+    /// it already runs there.
     pub fn choice(self, now: &NoiseSuppression, gpu: Option<&GpuEnhancement>) -> NoiseChoice {
         match self {
             Self::Off => NoiseChoice::Off,
@@ -669,7 +600,6 @@ impl SimpleNoise {
         }
     }
 
-    /// What the entry does, in a line.
     pub const fn words(self) -> &'static str {
         match self {
             Self::Off => "Your voice is sent as the microphone hears it.",
@@ -694,12 +624,10 @@ impl fmt::Display for SimpleNoise {
     }
 }
 
-/// The WebRTC suppressor's strength menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LevelChoice(pub NsLevel);
 
 impl LevelChoice {
-    /// The menu, in order.
     pub const ALL: [Self; 4] = [
         Self(NsLevel::Low),
         Self(NsLevel::Moderate),
@@ -719,12 +647,10 @@ impl fmt::Display for LevelChoice {
     }
 }
 
-/// Which voices cleaning leaves alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SkipChoice(pub SkipCleaned);
 
 impl SkipChoice {
-    /// The menu, in order.
     pub const ALL: [Self; 3] = [
         Self(SkipCleaned::Neural),
         Self(SkipCleaned::AnySuppressor),
@@ -742,7 +668,6 @@ impl fmt::Display for SkipChoice {
     }
 }
 
-/// A voice bitrate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Bitrate(pub u16);
 
@@ -752,8 +677,7 @@ impl fmt::Display for Bitrate {
     }
 }
 
-/// The bitrate menu: [`BITRATES`], plus the current value when it is not one
-/// of them (a value set elsewhere, up to 510), in order.
+/// [`BITRATES`], plus the current value when it is not one of them.
 pub fn bitrate_menu(current: u16) -> Vec<Bitrate> {
     let mut menu: Vec<u16> = BITRATES.to_vec();
     if !menu.contains(&current) {
@@ -763,7 +687,6 @@ pub fn bitrate_menu(current: u16) -> Vec<Bitrate> {
     menu.into_iter().map(Bitrate).collect()
 }
 
-/// Where cleaning runs, in words.
 pub fn backend_label(backend: EnhancerBackend) -> String {
     match backend {
         EnhancerBackend::Cpu => "Running on the CPU.".to_owned(),
@@ -773,34 +696,23 @@ pub fn backend_label(backend: EnhancerBackend) -> String {
     }
 }
 
-/// Said when the GPU failed and cleaning moved to the CPU.
 const GPU_FAILED: &str = "Running on the CPU: the GPU failed.";
-/// Said when the GPU fell behind and cleaning moved to the CPU.
 const GPU_TOO_SLOW: &str = "Running on the CPU for now: the GPU fell behind (a game may be using it). It is tried again in a while.";
 
-/// What the GPU block of the Microphone page shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GpuView {
-    /// The probe has not answered.
     Looking,
-    /// The light build has no GPU support at all.
     NotInBuild,
-    /// The full build found no GPU it can use.
     NoneFound,
-    /// At least one backend started.
     Found {
         /// The backend that runs, or that starts first when none runs yet.
         in_use: GpuBackend,
-        /// DeepFilterNet3 runs on it now.
         running: bool,
-        /// The other backends that started here.
         others: Vec<GpuBackend>,
-        /// Why cleaning moved to the CPU, when it did.
         fallback: Option<&'static str>,
     },
 }
 
-/// The GPU block's state, from the probe.
 pub fn gpu_view(gpu: Option<&GpuEnhancement>) -> GpuView {
     let Some(found) = gpu else {
         return GpuView::Looking;
@@ -833,14 +745,11 @@ pub fn gpu_view(gpu: Option<&GpuEnhancement>) -> GpuView {
     }
 }
 
-/// The light build has no GPU support at all.
 pub const NO_GPU_IN_BUILD: &str = "This is the light build: it cleans on the CPU only. The full build (cargo feature gpu) can use the GPU.";
-/// The full build found no GPU it can use.
 pub const NO_GPU_FOUND: &str =
     "No usable GPU found. The GPU needs ONNX Runtime and the GPU model (see docs/building.md).";
 
-/// Why DeepFilterNet3 offers no GPU, once the probe has answered with none;
-/// `None` while a GPU is offered or before the answer.
+/// `None` while a GPU is offered or before the probe has answered.
 pub fn no_gpu_note(gpu: Option<&GpuEnhancement>) -> Option<&'static str> {
     match gpu {
         Some(gpu) if gpu.available.is_empty() => Some(if cfg!(feature = "gpu") {
@@ -852,8 +761,6 @@ pub fn no_gpu_note(gpu: Option<&GpuEnhancement>) -> Option<&'static str> {
     }
 }
 
-/// A backend by vendor and API: NVIDIA's own (CUDA, TensorRT) or one that
-/// runs on any vendor's GPU.
 pub fn gpu_name(backend: GpuBackend) -> &'static str {
     match backend {
         GpuBackend::Cuda => "NVIDIA \u{b7} CUDA",
@@ -864,7 +771,6 @@ pub fn gpu_name(backend: GpuBackend) -> &'static str {
     }
 }
 
-/// WebGPU runs on the system's own graphics API.
 const WEBGPU_NAME: &str = if cfg!(target_os = "windows") {
     "any GPU \u{b7} WebGPU on Direct3D 12"
 } else if cfg!(target_os = "macos") {
@@ -873,8 +779,7 @@ const WEBGPU_NAME: &str = if cfg!(target_os = "windows") {
     "any GPU \u{b7} WebGPU on Vulkan"
 };
 
-/// The level meter: how full (0 to 1, from [`METER_FLOOR_DB`] to 0 dBFS),
-/// and its words.
+/// How full (0 to 1, from [`METER_FLOOR_DB`] to 0 dBFS), and its words.
 pub fn meter(level: InputLevel) -> (f32, String) {
     let fill = |db: f32| {
         if db.is_nan() {
@@ -898,8 +803,7 @@ pub fn meter(level: InputLevel) -> (f32, String) {
     )
 }
 
-/// The meter's colour zone for a level in dBFS: good up to -12, loud above
-/// that, clipping above -3.
+/// Good up to -12 dBFS, loud above that, clipping above -3.
 pub fn meter_zone(db: f32) -> Severity {
     if db.is_nan() || db <= -12.0 {
         Severity::Success
@@ -910,7 +814,7 @@ pub fn meter_zone(db: f32) -> Severity {
     }
 }
 
-/// The meter zone in words, so the colour is never the only sign.
+/// So the colour is never the only sign.
 pub const fn zone_words(zone: Severity) -> &'static str {
     match zone {
         Severity::Success => "Level is good.",
@@ -919,22 +823,16 @@ pub const fn zone_words(zone: Severity) -> &'static str {
     }
 }
 
-/// What the card says about when the microphone sends and whether it is open
-/// right now. Shown on every page in words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MicStatus {
     /// Warning while sound can leave the microphone, Info while it cannot.
     pub severity: Severity,
-    /// The send mode and the state of the microphone.
     pub words: String,
 }
 
-/// Most characters of the key's name in the status words: a stranger-made
-/// binding must not fill the top lines.
+/// A binding edited by hand must not fill the top lines.
 const MAX_STATUS_KEY_CHARS: usize = 40;
 
-/// The key or button push-to-talk uses, in words, capped: the key, else the
-/// mouse button, else the gamepad button.
 fn trigger_words(settings: &AudioSettings) -> String {
     let bindings = &settings.push_to_talk;
     match (
@@ -951,8 +849,7 @@ fn trigger_words(settings: &AudioSettings) -> String {
     }
 }
 
-/// The send mode and whether the microphone is open, in words; `None` until
-/// the settings are here.
+/// `None` until the settings are here.
 pub fn mic_status(app: &App) -> Option<MicStatus> {
     let settings = app.calls.settings.as_ref()?;
     let trigger = trigger_words(settings);
@@ -989,8 +886,7 @@ pub fn mic_status(app: &App) -> Option<MicStatus> {
         } else if app.ptt.talking {
             (true, "Microphone: open, you are sending.".to_owned())
         } else {
-            // The core keeps sending for the release delay after the key
-            // goes up, so "closed" must say so.
+            // The core keeps sending for the release delay, so "closed" must say so.
             let delay = match settings.input_mode {
                 InputMode::PushToTalk {
                     release_delay_ms, ..
@@ -1021,8 +917,7 @@ pub fn mic_status(app: &App) -> Option<MicStatus> {
     })
 }
 
-/// The banner's words while the settings are not here yet: the mic state the
-/// call already knows (muted, deafened) after "Loading".
+/// For the time before the settings arrive; the call already knows muted and deafened.
 pub fn unloaded_mic_words(app: &App) -> String {
     let state = match app.calls.call.as_ref() {
         Some(call) if call.deafened => " Microphone: closed, you are deafened.",
@@ -1032,7 +927,6 @@ pub fn unloaded_mic_words(app: &App) -> String {
     format!("Loading the audio settings\u{2026}{state}")
 }
 
-/// Each diagnostics line as its label and value, split at the first colon.
 pub fn diagnostic_rows(lines: &[String]) -> Vec<(&str, &str)> {
     lines
         .iter()
@@ -1043,7 +937,7 @@ pub fn diagnostic_rows(lines: &[String]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// The words of a danger line when audio was dropped: `None` while nothing was.
+/// `None` when nothing was dropped.
 pub fn dropout_words(stats: &AudioStats) -> Option<String> {
     (stats.capture_overruns > 0 || stats.playback_underruns > 0).then(|| {
         format!(
@@ -1054,7 +948,6 @@ pub fn dropout_words(stats: &AudioStats) -> Option<String> {
     })
 }
 
-/// The diagnostics lines of the latest statistics.
 pub fn diagnostics(stats: &AudioStats) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(erle) = stats.echo_return_loss_enhancement_db {
@@ -1084,34 +977,21 @@ pub fn diagnostics(stats: &AudioStats) -> Vec<String> {
     lines
 }
 
-/// An audio page of Settings, listed under Voice & audio by the advanced
-/// switch. Each section of the old single column is one page; nothing else
-/// about the settings changed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AudioPage {
-    /// Microphone and speakers.
     #[default]
     Devices,
-    /// When the microphone sends: the mode, the key, the gamepad button.
     Talking,
-    /// Processing, the voice activity gate and the GPU.
     Microphone,
-    /// Gain, volume, voice quality and the live meter.
     Levels,
-    /// The mic test.
     MicTest,
-    /// The ringtone.
     Ringtone,
-    /// Cleaning other people's voices.
     OtherVoices,
-    /// Telling others about our microphone's cleaning.
     Announce,
-    /// The audio numbers.
     Diagnostics,
 }
 
 impl AudioPage {
-    /// Every page, in the order of the list at the left of Settings.
     pub const ALL: [Self; 9] = [
         Self::Devices,
         Self::Talking,
@@ -1124,7 +1004,6 @@ impl AudioPage {
         Self::Diagnostics,
     ];
 
-    /// The name in the list, and the page's title.
     pub const fn label(self) -> &'static str {
         match self {
             Self::Devices => "Devices",
@@ -1139,7 +1018,6 @@ impl AudioPage {
         }
     }
 
-    /// Where the page is in [`Self::ALL`].
     pub fn index(self) -> usize {
         Self::ALL
             .iter()
@@ -1147,8 +1025,7 @@ impl AudioPage {
             .expect("every page is in ALL")
     }
 
-    /// The messages the page's controls send (by [`AudioMessage::name`]).
-    /// The sliders' four messages are on every page that has a slider.
+    /// By [`AudioMessage::name`]; a test checks them.
     pub const fn sends(self) -> &'static [&'static str] {
         match self {
             Self::Devices => &["InputDevice", "OutputDevice"],
@@ -1205,44 +1082,33 @@ impl AudioPage {
     }
 }
 
-/// The audio controls' own state; the settings, devices and meters are the
-/// call model's.
 #[derive(Debug, Default)]
 pub struct AudioUi {
-    /// Voice & audio, or one of its audio pages, is on screen in Settings:
-    /// the controls work, and the microphone test they start stops when the
-    /// page goes (not when one audio page gives way to another).
+    /// An audio page of Settings is on screen. A mic test started there stops when this ends.
     pub inline: bool,
-    /// The audio page shown when Settings is on `SettingsPage::AudioDetail`.
     pub page: AudioPage,
-    /// The mic test these pages started: `Some(loopback)` while it runs.
+    /// `Some(loopback)` while the test these pages started runs.
     pub mic_test: Option<bool>,
-    /// "Hear myself" for the mic test.
+    /// "Hear myself".
     pub loopback: bool,
-    /// A slider being moved and its value, until it is sent.
+    /// The slider being moved and its value, until it is sent.
     pub drag: Option<(Slider, f32)>,
     /// Counts slider moves, so only the last pause sends.
     pub drag_seq: u64,
-    /// The diagnostics lines are shown.
     pub diagnostics: bool,
-    /// Device names seen this session, for a saved device that is not
-    /// connected now.
+    /// For a saved device that is not connected now.
     pub names: HashMap<AudioDeviceId, String>,
-    /// Waiting for the push-to-talk key: the shortcuts and the window key
-    /// are off meanwhile.
+    /// Waiting for the push-to-talk key: the shortcuts and the window key are off meanwhile.
     pub capturing: bool,
-    /// Why the last captured key was refused.
     pub capture_note: Option<&'static str>,
 }
 
 impl AudioUi {
-    /// The audio controls on screen can be used: a Voice & audio page of
-    /// Settings is on show.
     pub fn live(&self) -> bool {
         self.inline
     }
 
-    /// The value a slider shows: the one being moved, else the setting.
+    /// The one being moved, else the setting.
     pub fn shown(&self, slider: Slider, settings: &AudioSettings) -> f32 {
         match self.drag {
             Some((moving, value)) if moving == slider => value,
@@ -1250,7 +1116,6 @@ impl AudioUi {
         }
     }
 
-    /// Remembers the names of the devices listed.
     pub fn learn_names(&mut self, devices: &AudioDevices) {
         for device in devices.inputs.iter().chain(&devices.outputs) {
             self.names.insert(device.id.clone(), device.name.clone());
@@ -1258,93 +1123,64 @@ impl AudioUi {
     }
 }
 
-/// A control of the Voice & audio pages of Settings.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AudioMessage {
-    /// Show the audio controls in Settings (the account menu, the call
-    /// bar): the basics, or Devices with the advanced switch on.
+    /// The basics, or Devices with the advanced switch on.
     Open,
-    /// Show an audio page (the call bar's push-to-talk line opens Talking);
-    /// the basics while the advanced switch is off.
+    /// The basics while the advanced switch is off.
     OpenAt(AudioPage),
-    /// An audio entry of the list at the left of Settings.
     Page(AudioPage),
-    /// Leave the audio controls: closes Settings when it shows them.
     Close,
-    /// The microphone menu.
     InputDevice(DeviceChoice),
-    /// The speakers menu.
     OutputDevice(DeviceChoice),
-    /// The noise suppression menu.
     Noise(NoiseChoice),
-    /// The WebRTC strength menu.
     Level(LevelChoice),
-    /// Echo cancellation.
     EchoCancellation(bool),
     /// Also cancel other apps' sound.
     CancelSystemAudio(bool),
-    /// Automatic gain.
     AutoGain(bool),
-    /// Remove low rumble.
     HighPass(bool),
-    /// A slider moved.
     Slide(Slider, f32),
-    /// A slider was let go.
     SlideReleased,
-    /// **−** or **+** beside a slider: one step, sent at once.
     Step(Slider, bool),
-    /// The pause after a slider move ended; stale numbers do nothing.
+    /// The pause after a slider move ended; a stale number does nothing.
     SlideDue(u64),
-    /// The bitrate menu.
     Bitrate(Bitrate),
-    /// **Test the microphone** / **Stop the test**.
     MicTest,
     /// "Hear myself".
     Loopback(bool),
-    /// The ringtone.
     Ringtone(bool),
-    /// The call sounds, as a whole.
+    /// All call sounds.
     CallSounds(bool),
-    /// A soft cue when someone else joins the call.
+    /// Someone else joins the call.
     OthersJoining(bool),
-    /// A cue when we leave the call.
+    /// We leave the call.
     LeavingSound(bool),
-    /// Clean other voices.
     CleanOthers(bool),
     /// Which voices cleaning leaves alone.
     Skip(SkipChoice),
-    /// Clean other voices on a GPU.
     CleanOthersGpu(bool),
-    /// Tell others our microphone's cleaning.
+    /// Tell others about our microphone's cleaning.
     Announce(bool),
     /// Our microphone is cleaned outside Twicecat.
     CleanedOutside(bool),
-    /// Show or hide the diagnostics.
     Diagnostics,
-    /// The input mode menu.
     Mode(ModeChoice),
-    /// Pick the voice activity threshold automatically.
     AutoThreshold(bool),
-    /// **Set key…**: wait for the push-to-talk key.
     CaptureKey,
-    /// **Cancel** while waiting.
     CancelCapture,
-    /// A key pressed while waiting.
     Captured(CapturedKey),
-    /// A mouse button (not left or right) pressed while waiting.
+    /// Never left or right.
     CapturedMouse(iced::mouse::Button),
-    /// **Clear** beside the key.
     ClearKey,
-    /// The gamepad button menu.
     Button(ButtonChoice),
 }
 
 impl AudioMessage {
-    /// The messages that belong to no audio page.
     pub const CARD_WIDE: [&'static str; 4] = ["Open", "OpenAt", "Page", "Close"];
 
-    /// The variant's name. The match is exhaustive on purpose: a new message
-    /// cannot be added without a name, and a test then asks for its page.
+    /// The match is exhaustive on purpose: a new message cannot be added without a name, and a
+    /// test then asks for its page.
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Open => "Open",
@@ -1387,9 +1223,7 @@ impl AudioMessage {
         }
     }
 
-    /// The one page whose control sends this message, when that is fixed by
-    /// the message (a slider's release or pause is any slider's: `None`, as
-    /// for the messages of the card itself).
+    /// `None` when the message is not tied to one page, as a slider's release or pause.
     pub fn page(&self) -> Option<AudioPage> {
         match self {
             Self::Slide(slider, _) | Self::Step(slider, _) => Some(slider.page()),
@@ -1403,7 +1237,6 @@ impl AudioMessage {
 }
 
 impl App {
-    /// A control of the Voice & audio pages of Settings.
     pub(crate) fn on_audio(&mut self, message: AudioMessage) -> Task<Message> {
         use AudioMessage as M;
         if !self.audio_ui.live() && !matches!(message, M::Open | M::OpenAt(_)) {
@@ -1413,15 +1246,12 @@ impl App {
             M::Open => self.open_audio_controls(AudioPage::Devices),
             M::OpenAt(page) => self.open_audio_controls(page),
             M::Page(page) => {
-                // The audio pages are chosen only with the switch on.
                 if !self.audio_pages_listed() {
                     return Task::none();
                 }
-                // A key pressed on another page would become the binding
-                // unseen.
+                // A key pressed on another page would become the binding unseen.
                 self.stop_capture();
                 self.audio_ui.page = page;
-                // The list shows the audio pages only with the switch on.
                 if self.settings_ui.open && self.settings_ui.page.is_audio() {
                     self.settings_ui.page = crate::settings::SettingsPage::AudioDetail;
                 }
@@ -1487,8 +1317,7 @@ impl App {
             M::MicTest => self.toggle_mic_test(),
             M::Loopback(on) => {
                 self.audio_ui.loopback = on;
-                // A running test starts again with the new choice (the core
-                // replaces it).
+                // The core replaces a running test.
                 if self.audio_ui.mic_test.is_some() {
                     self.audio_ui.mic_test = Some(on);
                     self.send(Command::StartMicTest { loopback: on })
@@ -1498,8 +1327,6 @@ impl App {
             }
             M::Ringtone(on) => self.edit_audio(|s| s.ringtone = on),
             M::CallSounds(on) => self.edit_audio(|s| s.call_sounds.enabled = on),
-            // The two extras only add to the master switch: off, they stay
-            // as they are.
             M::OthersJoining(on) => self.edit_audio(|s| {
                 if s.call_sounds.enabled {
                     s.call_sounds.others_joining = on;
@@ -1530,8 +1357,7 @@ impl App {
                 }
             }),
             M::CaptureKey => {
-                // The dialog takes the keyboard: a ring chord's release may
-                // go unseen, so its latch must not outlive the dialog.
+                // The dialog takes the keyboard, so a ring chord's release may go unseen.
                 self.calls.chord_held = false;
                 self.audio_ui.capturing = true;
                 self.audio_ui.capture_note = None;
@@ -1589,9 +1415,7 @@ impl App {
         }
     }
 
-    /// Opens what the person asked for in Settings: the basics, or, with the
-    /// advanced switch on, the audio page asked for. The one place besides
-    /// Settings' own pages that reads the switch.
+    /// The basics, or, with the advanced switch on, the audio page asked for.
     fn open_audio_controls(&mut self, page: AudioPage) -> Task<Message> {
         use crate::settings::SettingsPage;
         if !self.ui_settings.advanced_settings {
@@ -1609,9 +1433,8 @@ impl App {
         shown
     }
 
-    /// A Voice & audio page of Settings comes on screen or goes: the controls
-    /// start or stop being live, and a mic test they started stops with
-    /// them. Going from one audio page to another changes nothing.
+    /// A mic test started on the audio pages stops with them. Going from one audio page to another
+    /// changes nothing.
     pub(crate) fn audio_inline(&mut self, shown: bool) -> Task<Message> {
         if self.audio_ui.inline == shown {
             return Task::none();
@@ -1635,22 +1458,19 @@ impl App {
         Task::batch([slider, stop])
     }
 
-    /// An audio page (not the basics) of Settings is on screen: the push-to-
-    /// talk sources are shown there.
+    /// An audio page other than the basics is on screen: the push-to-talk sources are shown there.
     pub(crate) fn audio_pages_shown(&self) -> bool {
         self.settings_ui.open && self.settings_ui.page == crate::settings::SettingsPage::AudioDetail
     }
 
-    /// Stops waiting for the push-to-talk key.
     pub(crate) fn stop_capture(&mut self) {
         self.calls.chord_held = false;
         self.audio_ui.capturing = false;
         self.audio_ui.capture_note = None;
     }
 
-    /// Copies the echoed settings, changes them, and sends the whole value
-    /// when it changed. Before the first echo there is nothing to change:
-    /// the settings are asked for again.
+    /// Sends the settings whole when `change` changed them. Before the first echo there is nothing
+    /// to change, so they are asked for again.
     fn edit_audio(&mut self, change: impl FnOnce(&mut AudioSettings)) -> Task<Message> {
         let Some(now) = &self.calls.settings else {
             return self.send(Command::GetAudioSettings);
@@ -1660,14 +1480,12 @@ impl App {
         if next == *now {
             return Task::none();
         }
-        // Kept at once, so a second change made before the core's echo (a
-        // join in progress holds it up) builds on this one; the echo then
-        // replaces it with the effective value.
+        // Kept at once, so a second change made before the core's echo (a join in progress holds it
+        // up) builds on this one; the echo then replaces it with the effective value.
         self.calls.settings = Some(next.clone());
         self.send(Command::UpdateAudioSettings(next))
     }
 
-    /// Sends the moved slider's value, once.
     fn send_slider(&mut self) -> Task<Message> {
         let Some((slider, value)) = self.audio_ui.drag.take() else {
             return Task::none();
@@ -1680,7 +1498,7 @@ impl App {
             return self.send(Command::StopMicTest);
         }
         if self.calls.call.is_some() {
-            // The core refuses it during a call; the button is off too.
+            // The core refuses it during a call.
             return Task::none();
         }
         let loopback = self.audio_ui.loopback;
@@ -1689,16 +1507,13 @@ impl App {
         self.send(Command::StartMicTest { loopback })
     }
 
-    /// A refused call or audio command: a mic test the core could not start
-    /// (no device, a busy one) is not running.
+    /// A mic test the core could not start (no device, a busy one) is not running.
     pub(crate) fn audio_card_error(&mut self, error: &twicecat_core::api::CoreError) {
         if matches!(error, twicecat_core::api::CoreError::Audio(_)) {
             self.audio_ui.mic_test = None;
         }
     }
 
-    /// What the audio pages follow in the core's events: device names, and a call
-    /// that replaced the mic test.
     pub(crate) fn audio_card_saw(&mut self, event: &twicecat_core::api::CoreEvent) {
         use twicecat_core::api::{CallState, CoreEvent};
         match event {
@@ -1710,15 +1525,15 @@ impl App {
     }
 }
 
-/// The bounds of the input gain slider, dB.
+/// In dB.
 pub const INPUT_GAIN_RANGE: (f32, f32) = limits::INPUT_GAIN_DB;
-/// The bounds of the attenuation limit sliders, dB.
+/// In dB.
 pub const CLEANING_LIMIT_RANGE: (f32, f32) = limits::DF_ATTENUATION_DB;
-/// The bounds of the automatic gain's most boost, dB.
+/// The most boost, dB.
 pub const AUTO_GAIN_MAX_RANGE: (f32, f32) = limits::AUTO_GAIN_MAX_DB;
-/// The bounds of the voice activity threshold, dBFS.
+/// In dBFS.
 pub const THRESHOLD_RANGE: (f32, f32) = limits::VAD_THRESHOLD_DB;
-/// The bounds of the release delay, ms.
+/// In ms.
 pub const RELEASE_DELAY_RANGE: (f32, f32) = (0.0, limits::PTT_RELEASE_DELAY_MS as f32);
 
 #[cfg(test)]

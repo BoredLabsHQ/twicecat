@@ -1,9 +1,8 @@
-//! Media types of the core API: what a received media message looks like and
-//! what an upload carries.
+//! What a received media message looks like and what an upload carries.
 //!
-//! No SDK type, `mxc://` URI or encryption key appears here. A media message
-//! is addressed by `(room_id, item_id)` and the core looks the item up itself.
-//! File names are user content: every `Debug` impl hides them.
+//! No `mxc://` URI or encryption key appears here: a media message is addressed
+//! by `(room_id, item_id)` and the core looks it up. Every `Debug` impl hides
+//! file names, which are user content.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -25,17 +24,14 @@ use super::{EventId, RoomId};
 pub struct MediaBytes(Arc<[u8]>);
 
 impl MediaBytes {
-    /// Borrows the bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 
-    /// Length in bytes.
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
-    /// True when there are no bytes.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -53,58 +49,41 @@ impl fmt::Debug for MediaBytes {
     }
 }
 
-/// What a media message is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MediaKind {
-    /// A picture.
     Image,
-    /// A video.
     Video,
-    /// An audio file.
     Audio,
-    /// Any other file.
     File,
 }
 
-/// Which rendition [`Command::FetchMedia`](super::Command::FetchMedia) wants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MediaSize {
-    /// A server-made or sender-supplied preview.
+    /// Made by the server or supplied by the sender.
     Thumbnail,
-    /// The whole file.
     Full,
 }
 
-/// How far an upload has got.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UploadProgress {
-    /// Bytes sent so far.
     pub sent: u64,
-    /// Bytes to send in all.
     pub total: u64,
 }
 
-/// A description of the media in a message. `Debug` hides the file name.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MediaContent {
-    /// What the media is.
     pub kind: MediaKind,
-    /// The file name as the sender gave it. Untrusted: sanitise before
-    /// display.
+    /// As the sender gave it. Untrusted: sanitise before display.
     pub filename: String,
-    /// The declared MIME type.
+    /// As the sender declared it, like the size and dimensions below.
     pub mimetype: Option<String>,
-    /// The declared size in bytes.
     pub size: Option<u64>,
-    /// The declared width in pixels.
     pub width: Option<u32>,
-    /// The declared height in pixels.
     pub height: Option<u32>,
-    /// The declared duration, for audio and video.
     pub duration_ms: Option<u64>,
     /// A thumbnail can be fetched.
     pub has_thumbnail: bool,
-    /// Progress of the upload, for the user's own local echoes.
+    /// Only for the user's own local echoes.
     pub upload: Option<UploadProgress>,
 }
 
@@ -132,7 +111,6 @@ impl MediaContent {
     }
 }
 
-// Manual impl: the file name is user content and must not reach logs.
 impl fmt::Debug for MediaContent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MediaContent")
@@ -152,12 +130,9 @@ impl fmt::Debug for MediaContent {
     }
 }
 
-/// Where the bytes of an upload come from. `Debug` hides the path.
 #[derive(Clone, PartialEq, Eq)]
 pub enum AttachmentData {
-    /// A file the core reads itself.
     Path(PathBuf),
-    /// Bytes already in memory (a pasted image, for example).
     Bytes(MediaBytes),
 }
 
@@ -170,45 +145,28 @@ impl fmt::Debug for AttachmentData {
     }
 }
 
-/// A preview made by the caller and sent with an image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UploadThumbnail {
-    /// The encoded image.
     pub data: MediaBytes,
-    /// Its MIME type.
     pub mimetype: String,
-    /// Width in pixels.
     pub width: u32,
-    /// Height in pixels.
     pub height: u32,
 }
 
-/// A file to send as a media message. `Debug` hides the file name and path.
 #[derive(Clone, PartialEq, Eq)]
 pub struct OutgoingAttachment {
-    /// Target room.
     pub room_id: RoomId,
-    /// The file name to show.
     pub filename: String,
-    /// The MIME type.
     pub mimetype: String,
-    /// The bytes.
     pub data: AttachmentData,
-    /// What kind of message to send.
     pub kind: MediaKind,
-    /// Width of the original, for images.
     pub width: Option<u32>,
-    /// Height of the original, for images.
     pub height: Option<u32>,
-    /// A preview, for images.
     pub thumbnail: Option<UploadThumbnail>,
-    /// The event to reply to.
     pub reply_to: Option<EventId>,
-    /// Send into the thread rooted at this event.
     pub thread_root: Option<EventId>,
 }
 
-// Manual impl: the file name is user content.
 impl fmt::Debug for OutgoingAttachment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OutgoingAttachment")

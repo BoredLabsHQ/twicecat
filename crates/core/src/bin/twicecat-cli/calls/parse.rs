@@ -1,102 +1,88 @@
-//! Parsing the call and audio commands of `twicecat-cli`.
+use twicecat_core::api::{NoiseSuppression, NsLevel, SkipCleaned, VoiceCleaning, defaults, limits};
 
-use twicecat_core::api::{NoiseSuppression, NsLevel, SkipCleaned, VoiceCleaning};
-
-/// A parsed call or audio command.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CallCmd {
-    /// Join the call in the given room, or the open one.
+    /// `None` is the open room.
     Call(Option<String>),
     Leave,
-    /// Decline the ring in the given room, or the last one that rang.
+    /// `None` is the last room that rang.
     Decline(Option<String>),
-    /// List the call's participants.
     Who,
-    /// `None` toggles.
+    /// `None` toggles, here and below.
     Mute(Option<bool>),
     Deafen(Option<bool>),
     Ptt(Option<bool>),
     Devices,
-    /// Device index from `/devices`; `None` follows the system default.
+    /// An index from `/devices`; `None` follows the system default.
     Input(Option<usize>),
     Output(Option<usize>),
     Ns(NoiseSuppression),
     Aec(Option<bool>),
-    /// Cancel other applications' sound too (`/aec system`).
+    /// Cancel other applications' sound too.
     AecSystem(Option<bool>),
     Agc(Option<bool>),
-    /// The most automatic gain may boost, dB; turns it on.
+    /// The most automatic gain may boost, in dB; also turns it on.
     AgcMax(f32),
     Gate(GateArg),
-    /// Participant index from `/who`, or a user ID; their voice, or with
-    /// `share` their screen share's sound.
+    /// `who` is an index from `/who` or a user ID; `share` picks the sound of
+    /// their screen share.
     Vol {
         who: String,
         percent: u16,
         share: bool,
     },
-    /// Cleaning other people's voices.
     Clean(CleanArg),
     /// `Some(loopback)` starts, `None` stops.
     MicTest(Option<bool>),
-    /// Probe GPU speech enhancement.
     Gpu,
-    /// Show the audio settings.
     Audio,
-    /// Play a ringtone for direct calls; `None` toggles.
     Ringtone(Option<bool>),
-    /// Stop the ringtone of the rings sounding now.
     Silence,
-    /// The call sounds.
     Sounds(SoundsArg),
 }
 
-/// `/sounds` arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SoundsArg {
-    /// The master switch; `None` toggles.
+    /// `None` toggles.
     Switch(Option<bool>),
-    /// Also when others join.
     Others(bool),
-    /// Also when I leave.
     Leave(bool),
-    /// Cue volume, percent.
+    /// In percent.
     Volume(u16),
 }
 
-/// `/clean` arguments.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CleanArg {
     /// `None` toggles.
     Switch(Option<bool>),
     /// Attenuation limit, dB.
     Limit(f32),
-    /// One person (index from `/who`, or a user ID).
-    Person { who: String, choice: VoiceCleaning },
+    /// `who` is an index from `/who` or a user ID.
+    Person {
+        who: String,
+        choice: VoiceCleaning,
+    },
     /// Which voices cleaned at their source are left alone.
     Skip(SkipCleaned),
     /// Announce our suppressor.
     Announce(bool),
     /// Our microphone is cleaned before Twicecat.
     Outside(bool),
-    /// Clean on a GPU.
     Gpu(bool),
 }
 
-/// `/gate` arguments.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum GateArg {
-    /// Voice activity, threshold picked automatically.
+    /// Voice activity with an automatic threshold.
     Auto,
     /// Voice activity above this level, dBFS.
     Threshold(f32),
-    /// Push-to-talk, or with `toggle` toggle-to-talk, with this release
-    /// tail, ms (`None` keeps the current).
+    /// `release` is the tail in ms; `None` keeps the current one.
     Ptt { release: Option<u32>, toggle: bool },
 }
 
-/// Parses `/name arg` if it is a call or audio command: `None` when it is
-/// not one, `Err(usage)` when its arguments are wrong.
+/// `None` when `name` is no call or audio command, `Err(usage)` when its
+/// arguments are wrong.
 pub(crate) fn parse(name: &str, arg: &str) -> Option<Result<CallCmd, &'static str>> {
     let arg = arg.trim();
     let optional = || (!arg.is_empty()).then(|| arg.to_owned());
@@ -187,7 +173,7 @@ fn noise_suppression(arg: &str) -> Result<NoiseSuppression, &'static str> {
             };
             NoiseSuppression::DeepFilter {
                 attenuation_limit_db: match limit {
-                    None => 100.0,
+                    None => defaults::DF_ATTENUATION_DB,
                     Some(db) => db.parse().map_err(|_| USAGE)?,
                 },
                 gpu,
@@ -219,7 +205,7 @@ fn sounds(arg: &str) -> Result<SoundsArg, &'static str> {
             .trim_end_matches('%')
             .parse()
             .ok()
-            .filter(|p| *p <= 100)
+            .filter(|p| *p <= limits::CALL_SOUNDS_VOLUME_PERCENT)
             .map(SoundsArg::Volume)
             .ok_or(USAGE),
         _ => Err(USAGE),

@@ -1,11 +1,5 @@
-//! The Video page of Settings: the camera and the picture quality in a few
-//! plain choices, and, with **Show advanced settings** on, every knob the
-//! core allows for the camera and for screen sharing, with what each one
-//! does, what the encoders of this computer can do, and what is really
-//! being sent.
-//!
-//! Every control sends a [`VideoSettingsMessage`]; the page only reads the
-//! app's state.
+//! The Video page of Settings: a few plain choices and, with the advanced
+//! switch on, every knob the core allows for the camera and for screen sharing.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{Column, checkbox, column, container, pick_list, row, space, text, text_input};
@@ -28,13 +22,10 @@ use crate::video_settings::{
     VideoSettingsMessage, camera_menu, get, text_of,
 };
 
-/// Width of a control's label.
 const LABEL_WIDTH: f32 = 170.0;
-/// How text wraps on this page.
 const WRAP: Wrapping = Wrapping::WordOrGlyph;
-/// Width and height of the camera preview.
 const PREVIEW: (f32, f32) = (320.0, 180.0);
-/// Most characters of a camera or GPU name written on the page.
+/// Most characters of a camera or GPU name.
 const MAX_NAME: usize = 120;
 
 fn msg(message: VideoSettingsMessage) -> Message {
@@ -67,7 +58,6 @@ fn labelled<'a>(label: &'a str, control: Element<'a, Message>) -> Element<'a, Me
     .into()
 }
 
-/// The kind in a sentence.
 const fn kind_name(kind: VideoKind) -> &'static str {
     match kind {
         VideoKind::Camera => "camera",
@@ -75,7 +65,6 @@ const fn kind_name(kind: VideoKind) -> &'static str {
     }
 }
 
-/// The page. `advanced` is the Settings switch.
 pub fn page(app: &App) -> Element<'_, Message> {
     let advanced = app.ui_settings.advanced_settings;
     let video = &app.calls.video;
@@ -112,7 +101,6 @@ pub fn page(app: &App) -> Element<'_, Message> {
     page.into()
 }
 
-/// What the core changed in the last settings it was given, in words.
 fn adjusted_banner(app: &App) -> Element<'_, Message> {
     let lines: Vec<String> = app
         .calls
@@ -233,7 +221,6 @@ fn preview_style(theme: &Theme) -> container::Style {
     }
 }
 
-/// What a quality means, in a line.
 fn quality_note(quality: twicecat_core::api::VideoQuality, kind: VideoKind) -> String {
     use twicecat_core::api::VideoQuality as Q;
     let how = match quality {
@@ -280,8 +267,8 @@ fn screen_section<'a>(app: &'a App, settings: &'a VideoSettings) -> Element<'a, 
     )
 }
 
-/// The encoder that would send now: the one in use in a call, else the best
-/// the setting allows.
+/// The encoder that would send now: the one in use in a call, else the best the
+/// setting allows.
 fn encoder_in_use<'a>(app: &'a App, settings: &VideoSettings) -> Option<&'a VideoEncoderInfo> {
     let encoders = app.calls.video.encoders.as_ref()?;
     let wanted = encoders.in_use.or(match settings.encoder {
@@ -333,10 +320,7 @@ fn encoding_section<'a>(app: &'a App, settings: &'a VideoSettings) -> Element<'a
     )
 }
 
-// ---- advanced -----------------------------------------------------------
-
-/// A menu of numbers for `field`, and while it says Custom a field to type
-/// the number in.
+/// A menu of numbers for `field`, plus a text field while it says Custom.
 fn number_row<'a>(
     app: &'a App,
     tuning: &VideoTuning,
@@ -399,7 +383,6 @@ fn number_row<'a>(
     rows.into()
 }
 
-/// What the encoder that would send `kind` says about `codec`.
 fn codec_note(app: &App, settings: &VideoSettings, kind: VideoKind) -> Option<String> {
     let tuning = settings.tuning(kind);
     let codec = tuning.codec?;
@@ -475,7 +458,6 @@ fn tuning_section<'a>(
             "A bigger size, a faster frame rate and more data look better and use more of \
              your computer and connection.",
         ));
-    // Codec and encoder.
     body = body
         .push(labelled(
             "Codec",
@@ -518,7 +500,6 @@ fn tuning_section<'a>(
             .width(Fill),
         ),
     ));
-    // Layers.
     body = body
         .push(labelled(
             "Quality layers",
@@ -729,7 +710,6 @@ fn network_section<'a>(app: &'a App, settings: &'a VideoSettings) -> Element<'a,
     kit::card(body)
 }
 
-/// The encoders of this computer and what is being sent now.
 fn status_section(app: &App) -> Element<'_, Message> {
     let video = &app.calls.video;
     let mut body = Column::new().spacing(tokens::S).width(Fill);

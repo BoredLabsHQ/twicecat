@@ -1,9 +1,9 @@
-//! OAuth 2.0 / MAS login helpers: client metadata, the loopback redirect
-//! listener, URL policy, and error mapping. Private module: may name SDK types.
+//! OAuth 2.0 / MAS login: client metadata, the loopback redirect listener, the
+//! login URL policy and error mapping.
 //!
-//! Nothing here logs or returns the authorization URL, state, code, or tokens
-//! (the URL only goes out through `CoreEvent::OAuthUrl`, whose `Debug` is
-//! redacted).
+//! Nothing here logs or returns the authorization URL, state, code or tokens;
+//! the URL only goes out through `CoreEvent::OAuthUrl`, whose `Debug` is
+//! redacted.
 
 use std::time::Duration;
 
@@ -24,12 +24,9 @@ use crate::session::is_allowed_homeserver_url;
 /// How long the user may take to finish the browser step.
 const REDIRECT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
-/// Loopback redirect URIs registered with the authorization server. MAS lets
-/// a native client use any port on these (RFC 8252 section 7.3).
+/// MAS lets a native client use any port on these (RFC 8252 section 7.3).
 const REDIRECT_URIS: [&str; 2] = ["http://127.0.0.1/", "http://[::1]/"];
 
-/// The metadata Twicecat registers itself with: a native client using the
-/// authorization code grant with loopback redirects.
 pub(crate) fn client_metadata() -> Raw<ClientMetadata> {
     let client_uri = url::Url::parse(env!("CARGO_PKG_REPOSITORY"))
         .expect("the workspace repository URL is a valid URL");
@@ -46,13 +43,11 @@ pub(crate) fn client_metadata() -> Raw<ClientMetadata> {
     Raw::new(&metadata).expect("client metadata serializes")
 }
 
-/// Fixed message for an authorization URL that fails the policy.
 const BAD_AUTH_URL: &str = "the authorization server gave an unsafe login URL";
 
 /// Accepts only `https` URLs, and `http` only for loopback hosts, with no
-/// userinfo. The server controls this URL and the front end opens it, so
-/// anything else (`javascript:`, `file:`, cleartext) is refused. Errors carry
-/// no part of the URL.
+/// userinfo: the server controls this URL and the front end opens it. Errors
+/// carry no part of the URL.
 pub(crate) fn check_auth_url(raw: &str) -> Result<AuthUrl, CoreError> {
     let parsed = url::Url::parse(raw).map_err(|_| CoreError::Login(BAD_AUTH_URL.into()))?;
     if !parsed.username().is_empty()
@@ -64,8 +59,7 @@ pub(crate) fn check_auth_url(raw: &str) -> Result<AuthUrl, CoreError> {
     Ok(AuthUrl::from(parsed.to_string()))
 }
 
-/// Maps an SDK OAuth error to a fixed, non-secret message. SDK error text can
-/// carry URLs, response bodies, and codes.
+/// Fixed messages: SDK error text can carry URLs, response bodies and codes.
 pub(crate) fn map_oauth_error(e: &OAuthError) -> CoreError {
     use matrix_sdk::authentication::oauth::error::{
         OAuthClientRegistrationError, OAuthDiscoveryError,
@@ -88,8 +82,7 @@ pub(crate) fn map_oauth_error(e: &OAuthError) -> CoreError {
     }
 }
 
-/// Starts the redirect listener on `127.0.0.1` only (never a wildcard or
-/// public address) and returns the redirect URI with its port.
+/// Listens on `127.0.0.1` only; the returned redirect URI includes the port.
 pub(crate) async fn spawn_redirect_listener()
 -> Result<(url::Url, LocalServerRedirectHandle), CoreError> {
     LocalServerBuilder::new()
@@ -99,8 +92,8 @@ pub(crate) async fn spawn_redirect_listener()
         .map_err(|_| CoreError::Login("could not start the local redirect listener".into()))
 }
 
-/// Sends `event`, giving up with `Cancelled` when `cancel` fires (or its
-/// sender drops) or the receiver is gone, so a full channel cannot block.
+/// Gives up with `Cancelled` when `cancel` fires, its sender drops or the
+/// receiver is gone, so a full channel cannot block a cancel.
 async fn send_or_cancel(
     events: &mpsc::Sender<CoreEvent>,
     event: CoreEvent,
@@ -112,12 +105,11 @@ async fn send_or_cancel(
     }
 }
 
-/// Runs the browser part of an OAuth login on `client`: registers, emits
-/// `OAuthUrl`, waits for the redirect, and finishes the login.
+/// Runs the browser part of an OAuth login on `client`.
 ///
-/// Ends with `Err(Cancelled)` when `cancel` fires (or its sender is dropped)
-/// or `REDIRECT_TIMEOUT` passes; the pending authorization is then aborted and
-/// the listener shut down (it stops when its handle drops).
+/// Ends with `Err(Cancelled)` when `cancel` fires or its sender drops; the
+/// pending authorization is then aborted, and the listener stops when its
+/// handle drops.
 pub(crate) async fn authorize(
     client: &Client,
     events: &mpsc::Sender<CoreEvent>,
@@ -138,8 +130,6 @@ pub(crate) async fn authorize(
         _ = &mut cancel => return Err(CoreError::Cancelled),
     };
 
-    // Policy before the URL leaves the core. The state is dropped on failure
-    // with the client.
     let url = match check_auth_url(data.url.as_str()) {
         Ok(url) => url,
         Err(e) => {
@@ -147,7 +137,6 @@ pub(crate) async fn authorize(
             return Err(e);
         }
     };
-    // A front end that stopped draining events must not block cancel.
     if let Err(e) = send_or_cancel(events, CoreEvent::OAuthUrl(url), &mut cancel).await {
         oauth.abort_login(&data.state).await;
         return Err(e);
@@ -162,8 +151,8 @@ pub(crate) async fn authorize(
     };
     match query {
         // Not raced against `cancel`: dropping it could leave a device logged
-        // in on the server. A cancel in this window is handled by the caller,
-        // which logs the finished login out; shutdown bounds the wait.
+        // in on the server. The caller logs out a login finished after a
+        // cancel; shutdown bounds the wait.
         Ok(Some(query)) => oauth.finish_login(query.into()).await.map_err(|e| match e {
             matrix_sdk::Error::OAuth(e) => map_oauth_error(&e),
             _ => CoreError::Login("OAuth login failed".into()),

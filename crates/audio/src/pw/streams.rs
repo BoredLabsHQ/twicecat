@@ -1,8 +1,6 @@
-//! Our capture and playback streams. One PipeWire thread runs the main loop;
-//! the streams' `process` callbacks run in PipeWire's real-time data loop
-//! and only move samples between the graph's buffers and the lock-free
-//! rings. The format is 48 kHz mono `f32`: PipeWire converts, so nothing
-//! resamples on our side.
+//! Our capture and playback streams. Their `process` callbacks run in
+//! PipeWire's real-time data loop and only move samples between the graph's
+//! buffers and the lock-free rings, at 48 kHz mono `f32`: PipeWire converts.
 
 use std::io::Cursor;
 use std::sync::atomic::Ordering;
@@ -29,7 +27,7 @@ use crate::pipeline::{CaptureSide, IoCounters, PlaybackSide, capture_ring_len, p
 
 const SAMPLE_BYTES: usize = std::mem::size_of::<f32>();
 
-/// The running streams; dropping them disconnects them.
+/// Dropping them disconnects them.
 pub(crate) struct Streams {
     stop: pw::channel::Sender<()>,
     thread: Option<JoinHandle<()>>,
@@ -44,7 +42,6 @@ impl Drop for Streams {
     }
 }
 
-/// What [`open`] gives the processing thread.
 pub(crate) struct Opened {
     pub streams: Streams,
     pub capture: Option<CaptureSide>,
@@ -52,19 +49,18 @@ pub(crate) struct Opened {
     /// What the output device plays, when asked for.
     pub reference: Option<CaptureSide>,
     pub info: IoInfo,
-    /// The real-time module's thread utilities, if the context loaded it.
+    /// `None` when the context did not load the real-time module.
     pub thread_utils: Option<ThreadUtils>,
 }
 
-/// One direction to open.
 struct Plan {
     kind: StreamKind,
-    /// `node.name` of the chosen device; `None` follows the default.
+    /// `node.name`; `None` follows the default.
     target: Option<String>,
 }
 
-/// The chosen device's node, or `None` (the default) with a
-/// `FellBackToDefault` event when it is gone.
+/// `None` (the default) with a `FellBackToDefault` event when the chosen device
+/// is gone.
 fn target(
     id: Option<&str>,
     list: &[DeviceInfo],
@@ -81,8 +77,7 @@ fn target(
     None
 }
 
-/// What a stream is connected to, for [`IoInfo`]: the chosen device, else
-/// the current default.
+/// Of the chosen device, else the current default.
 fn stream_info(target: Option<&str>, list: &[DeviceInfo]) -> StreamInfo {
     let device = match target {
         Some(name) => list.iter().find(|d| graph::node_name(&d.id) == Some(name)),
@@ -96,7 +91,6 @@ fn stream_info(target: Option<&str>, list: &[DeviceInfo]) -> StreamInfo {
     }
 }
 
-/// Opens the configured streams on a new PipeWire thread.
 pub(crate) fn open(
     config: &IoConfig,
     counters: &Arc<IoCounters>,
@@ -143,7 +137,7 @@ pub(crate) fn open(
             target: target.clone(),
         });
         if config.echo_reference {
-            // The same device the call plays on (or the default sink).
+            // The device the call plays on.
             info.echo_reference = Some(stream_info(target.as_deref(), &devices.outputs));
             let (producer, consumer) = rtrb::RingBuffer::new(capture_ring_len(SAMPLE_RATE));
             reference = Some(CaptureSide::new(consumer, SAMPLE_RATE)?);
@@ -201,7 +195,6 @@ struct Rings {
     reference: Option<rtrb::Producer<f32>>,
 }
 
-/// The device side of a stream, owned by its callbacks.
 enum Side {
     Capture(rtrb::Producer<f32>),
     Playback(rtrb::Consumer<f32>),
@@ -209,7 +202,7 @@ enum Side {
 
 struct StreamData {
     side: Side,
-    /// The microphone: its audio paces (wakes) the processing thread.
+    /// The microphone, whose audio wakes the processing thread.
     paces: bool,
     counters: Arc<IoCounters>,
     events: mpsc::Sender<IoEvent>,
@@ -222,8 +215,8 @@ impl StreamData {
     }
 }
 
-/// 48 kHz mono `f32`, the only format we accept; PipeWire's adapter
-/// converts from and to the device.
+/// The only format we accept; PipeWire's adapter converts from and to the
+/// device.
 fn format_param() -> Result<Vec<u8>, AudioError> {
     let mut audio = AudioInfoRaw::new();
     audio.set_format(AudioFormat::F32LE);
@@ -242,7 +235,7 @@ fn format_param() -> Result<Vec<u8>, AudioError> {
         .map_err(|_| AudioError::Internal)
 }
 
-/// The capture callback: the buffer's samples into the ring.
+/// Runs in the real-time data loop.
 fn capture(stream: &pw::stream::Stream, data: &mut StreamData) {
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return;
@@ -274,8 +267,7 @@ fn capture(stream: &pw::stream::Stream, data: &mut StreamData) {
     }
 }
 
-/// The playback callback: as many samples as the graph asks for, from the
-/// ring, silence when it runs dry.
+/// Runs in the real-time data loop. Silence when the ring runs dry.
 fn playback(stream: &pw::stream::Stream, data: &mut StreamData) {
     let Some(mut buffer) = stream.dequeue_buffer() else {
         return;

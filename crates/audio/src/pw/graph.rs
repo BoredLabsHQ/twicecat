@@ -1,33 +1,28 @@
-//! What we keep from the PipeWire graph, and the properties of our streams.
-//! Pure: no PipeWire calls, so it is unit-tested.
+//! What we keep from the PipeWire graph, and the properties of our streams. No
+//! PipeWire calls, so it can be unit-tested.
 
 use std::collections::BTreeMap;
 
 use crate::devices::{DeviceInfo, DeviceList};
 
-/// Device IDs are `pipewire:<node.name>`, as cpal's PipeWire backend wrote
-/// them, so saved settings keep working.
+/// As cpal's PipeWire backend wrote device IDs, so saved settings keep working.
 pub(crate) const ID_PREFIX: &str = "pipewire:";
 /// The metadata holding the default devices.
 pub(crate) const DEFAULT_METADATA: &str = "default";
 pub(crate) const DEFAULT_SINK_KEY: &str = "default.audio.sink";
 pub(crate) const DEFAULT_SOURCE_KEY: &str = "default.audio.source";
 
-/// What a node offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NodeKind {
-    /// A microphone or another capture device, or a virtual source (a
-    /// noise-cancelling filter, for example).
+    /// Includes virtual sources, such as a noise-cancelling filter.
     Source,
-    /// Speakers or headphones.
     Sink,
-    /// Both (pro-audio profiles).
+    /// Pro-audio profiles.
     Duplex,
 }
 
-/// The kind of node a `media.class` is, if it is a device to offer. Other
-/// applications' streams (`Stream/…`) and nodes the session manager hides
-/// from device pickers (`…/Internal`) are left out.
+/// `None` for other applications' streams (`Stream/…`) and nodes the session
+/// manager hides from device pickers (`…/Internal`).
 pub(crate) fn node_kind(media_class: &str) -> Option<NodeKind> {
     match media_class {
         "Audio/Source" | "Audio/Source/Virtual" => Some(NodeKind::Source),
@@ -37,7 +32,6 @@ pub(crate) fn node_kind(media_class: &str) -> Option<NodeKind> {
     }
 }
 
-/// A device node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Node {
     /// `node.name`: stable across restarts.
@@ -48,7 +42,7 @@ pub(crate) struct Node {
 }
 
 impl Node {
-    /// From a node's properties; `None` when it is not a device to offer.
+    /// `None` when it is not a device to offer.
     pub(crate) fn from_props<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Option<Self> {
         let kind = node_kind(get("media.class")?)?;
         let name = get("node.name")?.to_owned();
@@ -69,7 +63,7 @@ pub(crate) struct Graph {
 }
 
 impl Graph {
-    /// Applies a `default` metadata property; returns whether it was one.
+    /// Returns whether it changed a default device.
     pub(crate) fn set_default(&mut self, key: Option<&str>, value: Option<&str>) -> bool {
         let slot = match key {
             Some(DEFAULT_SINK_KEY) => &mut self.default_sink,
@@ -86,7 +80,7 @@ impl Graph {
         true
     }
 
-    /// The devices, in the order PipeWire created them.
+    /// In the order PipeWire created them.
     pub(crate) fn devices(&self) -> DeviceList {
         let info = |node: &Node, default: &Option<String>| DeviceInfo {
             id: format!("{ID_PREFIX}{}", node.name),
@@ -106,7 +100,7 @@ impl Graph {
     }
 }
 
-/// The node name in a `default.audio.*` value (`{"name":"alsa_output…"}`).
+/// From a `default.audio.*` value (`{"name":"alsa_output…"}`).
 pub(crate) fn default_name(value: &str) -> Option<String> {
     let json: serde_json::Value = serde_json::from_str(value).ok()?;
     json.get("name")?
@@ -115,35 +109,26 @@ pub(crate) fn default_name(value: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The node name of a device ID of ours.
 pub(crate) fn node_name(device_id: &str) -> Option<&str> {
     device_id.strip_prefix(ID_PREFIX).filter(|n| !n.is_empty())
 }
 
-/// Which stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StreamKind {
-    /// The microphone.
     Capture,
-    /// The call's voices.
     Playback,
-    /// What the output device plays (all applications): the echo
-    /// reference for AEC.
+    /// What the output device plays, all applications included: the echo
+    /// reference.
     SinkMonitor,
 }
 
-/// The 10 ms quantum at 48 kHz.
+/// 10 ms at 48 kHz.
 pub(crate) const LATENCY: &str = "480/48000";
 
-/// Our stream's properties.
-///
-/// - `media.role = Communication`: WirePlumber's policy for calls (Bluetooth
-///   headsets switch to their headset profile, other streams may duck).
-/// - `node.latency` 10 ms and `node.rate` 48 kHz, so the graph runs our
-///   frame size and does not resample when it can avoid it.
-/// - One `node.group` for our streams, scheduled in the same cycle.
-/// - `target.object` when a device is chosen; without one the session
-///   manager picks the default and follows it.
+/// `media.role = Communication` selects WirePlumber's policy for calls (a
+/// Bluetooth headset's headset profile, ducking). One `node.group` schedules
+/// our streams in the same cycle. Without `target.object` the session manager
+/// picks the default and follows it.
 pub(crate) fn stream_properties(
     kind: StreamKind,
     target: Option<&str>,
@@ -173,8 +158,8 @@ pub(crate) fn stream_properties(
             props.push(("media.role", "Communication".to_owned()));
         }
         StreamKind::SinkMonitor => {
-            // Capture what the sink plays, not a microphone; not a call
-            // stream, so the session manager's call policy leaves it alone.
+            // Not a call stream, so the session manager's call policy leaves it
+            // alone.
             props.push(("stream.capture.sink", "true".to_owned()));
         }
     }

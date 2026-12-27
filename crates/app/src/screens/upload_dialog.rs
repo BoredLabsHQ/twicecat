@@ -1,17 +1,5 @@
-//! The upload confirmation and the "Drop to upload" hint (plan Q9, Task 10;
-//! restyled in UI/UX rework Task 15).
-//!
-//! Both are layers above the main view in a stack that is always two deep,
-//! so opening one keeps the timeline's scroll offset and the composer's
-//! focus. File names are the user's own but still go through `card_name`.
-//!
-//! The confirmation names the room the files go to (the dialog's own room,
-//! cleaned), shows each file's preview, name, size and type, and has **Cancel**
-//! and **Send** as different buttons, `tokens::M` apart. Nothing is sent until
-//! **Send** is pressed; there is no text field in it, so Enter and a key
-//! repeat do nothing. **Send** is off when the room on screen is not the room
-//! the files were meant for. The model has no caption for a file (the core's
-//! `OutgoingAttachment` has none), so none is shown.
+//! The upload confirmation and the "Drop to upload" hint. Nothing is sent until
+//! **Send** is pressed: the card has no text field, so Enter does nothing.
 
 use iced::widget::{Column, column, container, image, responsive, row, space, stack};
 use iced::{Background, Color, ContentFit, Element, Fill, Length, Theme};
@@ -29,20 +17,16 @@ use crate::ui::tokens;
 use crate::upload::{Entry, EntryState, PREVIEW_MAX, Prepared, UploadDialog};
 use crate::verification::elide_middle;
 
-/// Width of the confirmation card.
 pub const CARD_WIDTH: f32 = 520.0;
-/// The note under a JPEG photo.
 pub const EXIF_NOTE: &str = "JPEG photos can carry camera details such as the place where they \
                              were taken. The original is sent as it is.";
-/// What the card says when the room on screen is not the files' room.
 pub const WRONG_ROOM: &str = "These files were picked for a different room than the one on \
                               screen. Cancel and attach them again in the room you mean.";
-/// Longest room name or ID shown, in characters; a longer one is cut in the
-/// middle, so its end stays.
+/// A longer name or ID is cut in the middle, so its end stays.
 const ROOM_CHARS: usize = 80;
 
-/// The base with the confirmation, the drop hint or nothing as the layer
-/// above it: always a stack of two.
+/// Always a stack of two, so opening a layer keeps the timeline's scroll offset
+/// and the composer's focus.
 pub fn layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
     let top: Element<'a, Message> = match &app.uploads.dialog {
         Some(dialog) => responsive(move |size| confirmation(app, dialog, size.height)).into(),
@@ -52,7 +36,6 @@ pub fn layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Messag
     stack([base, top]).into()
 }
 
-/// "Send 3 files".
 pub fn title_text(count: usize) -> String {
     match count {
         1 => "Send 1 file".to_owned(),
@@ -60,7 +43,6 @@ pub fn title_text(count: usize) -> String {
     }
 }
 
-/// The line under a ready file's name: size and type.
 pub fn detail_text(prepared: &Prepared) -> String {
     format!(
         "{} \u{b7} {}",
@@ -69,9 +51,8 @@ pub fn detail_text(prepared: &Prepared) -> String {
     )
 }
 
-/// The tag after the room's name: "Encrypted" or "Not encrypted", and nothing
-/// for a room whose encryption is not known yet (it is not claimed to be
-/// either) or that is not in the list.
+/// `None` for a room that is not listed or whose encryption is not known yet:
+/// it is not claimed to be either.
 fn encryption_words(encryption: Option<RoomEncryption>) -> Option<&'static str> {
     match encryption {
         Some(RoomEncryption::Encrypted) => Some(Icon::Lock.label()),
@@ -80,9 +61,8 @@ fn encryption_words(encryption: Option<RoomEncryption>) -> Option<&'static str> 
     }
 }
 
-/// The room the files go to, as the card names it: the room list's name for
-/// it (cleaned and capped), else its ID cut in the middle. Taken from the
-/// dialog's own room, not from the room on screen.
+/// The dialog's own room, not the one on screen: its name in the room list,
+/// else its ID.
 pub fn target_name(app: &App, dialog: &UploadDialog) -> String {
     app.rooms
         .iter()
@@ -98,8 +78,7 @@ pub fn room_matches(app: &App, dialog: &UploadDialog) -> bool {
     app.selected.as_ref() == Some(&dialog.room_id)
 }
 
-/// A hint over the window while files are dragged over it. It takes no
-/// clicks: the drag is the window system's.
+/// It takes no clicks: the drag is the window system's.
 fn drop_hint<'a>() -> Element<'a, Message> {
     container(words("Drop to upload").size(tokens::DISPLAY))
         .center(Fill)
@@ -114,11 +93,9 @@ fn drop_hint<'a>() -> Element<'a, Message> {
         .into()
 }
 
-/// The picture box of a file: the real preview size for a lone file, a
-/// smaller one in a list.
 fn preview_box<'a>(entry: &Entry, alone: bool) -> Element<'a, Message> {
-    // The real preview size only for a lone picture; a list, or a file with
-    // no picture to show, gets the small box.
+    // The real preview size only for a lone picture; a list, or a file with no
+    // picture, gets the small box.
     let has_picture = matches!(&entry.state, EntryState::Ready(p) if p.preview.is_some());
     let scale = if alone && has_picture { 1.0 } else { 2.5 };
     let (w, h) = (PREVIEW_MAX.0 as f32 / scale, PREVIEW_MAX.1 as f32 / scale);
@@ -164,8 +141,8 @@ fn entry_row<'a>(entry: &Entry, alone: bool) -> Element<'a, Message> {
             .style(iced::widget::text::danger)
             .into(),
     };
-    // The name takes the width the picture leaves and breaks inside a word,
-    // so the end of a long file name (its extension) is always drawn.
+    // Breaks inside a word, so the end of a long file name (its extension) is
+    // always drawn.
     let label = column![words(file_title(&entry.name)), detail]
         .spacing(tokens::XS)
         .width(Fill);
@@ -194,8 +171,6 @@ fn confirmation<'a>(
         .iter()
         .find(|room| room.id == dialog_state.room_id)
         .map(|room| room.encryption);
-    // Where the files go: the room's name, cleaned, with whether it is
-    // encrypted, above the files.
     let mut target = row![
         words("To").size(tokens::CAPTION).style(muted),
         words(target_name(app, dialog_state))

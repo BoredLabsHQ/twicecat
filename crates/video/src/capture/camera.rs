@@ -1,14 +1,9 @@
-//! Cameras on Linux (plan Task 9, Q10): PipeWire's camera nodes (`Video/Source`
-//! with the `Camera` role, which the session manager makes for V4L2 and
-//! libcamera devices), their modes from the formats they enumerate, and a
-//! stream on one of them in one mode ([`super::pw_video`]).
+//! Cameras on Linux: PipeWire's camera nodes (which the session manager makes for
+//! V4L2 and libcamera devices), their modes, and a stream on one of them
+//! ([`super::pw_video`]).
 //!
-//! Inside a Flatpak sandbox the cameras are reached through the Camera
-//! portal, whose PipeWire remote shows only them ([`remote`]); outside, the
-//! session's PipeWire daemon is asked directly, as the portal would add a
-//! permission question for nothing. A camera's identifier is its node name:
-//! stable across restarts, but it can hold the device's serial, so it is
-//! never logged.
+//! A camera's identifier is its node name: stable across restarts, but it can hold
+//! the device's serial, so it is never logged.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -35,43 +30,33 @@ use pw::types::ObjectType;
 use super::pw_video::{self, Offer, StreamOptions, Target, VideoStream};
 use super::{CaptureError, FrameSink};
 
-/// How long listing may take.
 const LIST_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// A camera's pixel format, as it sends it.
+/// In order of preference: raw formats need no decoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CameraFormat {
-    /// NV12 (raw 4:2:0).
     Nv12,
-    /// YUYV, packed 4:2:2 (raw).
     Yuyv,
-    /// Motion JPEG (decoded on our side).
     Mjpeg,
 }
 
-/// One way a camera can send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CameraMode {
-    /// Width in pixels.
     pub width: u32,
-    /// Height in pixels.
     pub height: u32,
-    /// Frames per second.
     pub fps: u32,
-    /// The pixel format.
     pub format: CameraFormat,
 }
 
-/// A camera.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CameraInfo {
-    /// Identifier for [`Camera::open`] (the node's name).
+    /// The node's name, for [`Camera::open`].
     pub id: String,
-    /// What people call it.
+    /// For people; numbered when two cameras share a label.
     pub name: String,
     /// The system's preferred camera.
     pub is_default: bool,
-    /// Its modes, largest first, then fastest, raw formats before MJPEG.
+    /// Largest first, then fastest, raw formats before MJPEG.
     pub modes: Vec<CameraMode>,
 }
 
@@ -85,19 +70,14 @@ impl std::fmt::Debug for CameraInfo {
     }
 }
 
-/// Whether this process runs in a Flatpak sandbox.
 fn in_flatpak() -> bool {
     std::path::Path::new("/.flatpak-info").exists()
 }
 
 /// The PipeWire remote cameras are reached on: the Camera portal's inside a
-/// Flatpak sandbox (asking for access, once per call; the portal remembers
-/// the answer), `None` (the session's daemon) outside. Must run inside a
-/// Tokio runtime. Each listing and each camera opened takes its own remote.
-///
-/// # Errors
-/// [`CaptureError::Unavailable`] when the sandbox has no Camera portal or
-/// access is refused.
+/// Flatpak sandbox, `None` (the session's daemon) outside, where the portal would
+/// ask for permission for nothing. Each listing and each camera opened takes its
+/// own. Must run inside a Tokio runtime.
 pub async fn remote() -> Result<Option<OwnedFd>, CaptureError> {
     if !in_flatpak() {
         return Ok(None);
@@ -118,14 +98,12 @@ pub async fn remote() -> Result<Option<OwnedFd>, CaptureError> {
         .map_err(|_| CaptureError::Unavailable("no camera portal"))
 }
 
-/// Whether a node's properties make it a camera.
 fn is_camera(get: impl Fn(&str) -> Option<String>) -> bool {
     get("media.class").as_deref() == Some("Video/Source")
         && (get("media.role").as_deref() == Some("Camera")
             || matches!(get("device.api").as_deref(), Some("v4l2" | "libcamera")))
 }
 
-/// What one camera node said.
 #[derive(Default)]
 struct Found {
     name: String,
@@ -170,7 +148,6 @@ fn list_of<T: Copy + pw::spa::pod::CanonicalFixedSizedPod>(choice: &Choice<T>) -
     }
 }
 
-/// The modes one enumerated format allows.
 fn modes_in(object: &Object) -> Vec<CameraMode> {
     let get = |key: FormatProperties| {
         object
@@ -256,8 +233,7 @@ fn modes_in(object: &Object) -> Vec<CameraMode> {
     out
 }
 
-/// Every mode the enumerated formats allow, largest first, then fastest,
-/// raw formats before MJPEG; no repeats.
+/// Largest first, then fastest, raw formats before MJPEG; no repeats.
 fn modes_of(objects: &[Object]) -> Vec<CameraMode> {
     let mut modes: Vec<CameraMode> = objects.iter().flat_map(modes_in).collect();
     modes.sort_by(|a, b| {
@@ -270,11 +246,10 @@ fn modes_of(objects: &[Object]) -> Vec<CameraMode> {
     modes
 }
 
-/// The mode to open a camera in, to send `target` (width, height, fps):
-/// `wanted` when the camera has it, else the smallest that covers the
-/// target's size at its rate or more, else the largest at its rate, else the
-/// largest and fastest. At one size and rate, `format` when the camera has
-/// it, else raw formats before MJPEG (no decoding). `None` without modes.
+/// The mode to open a camera in, to send `target` (width, height, fps): `wanted`
+/// when the camera has it, else the smallest that covers the target at its rate or
+/// more, else the largest at its rate, else the largest and fastest. At one size
+/// and rate, `format` when the camera has it, else raw formats before MJPEG.
 pub fn choose_mode(
     modes: &[CameraMode],
     target: (u32, u32, u32),
@@ -299,8 +274,6 @@ pub fn choose_mode(
         return Some(mode);
     }
     let pick = |m: &CameraMode| best_format(m.width, m.height, m.fps);
-    // Covers the size, at the rate: the smallest such, the slowest rate
-    // that is enough.
     if let Some(m) = modes
         .iter()
         .filter(|m| m.width >= tw && m.height >= th && m.fps >= tfps)
@@ -308,7 +281,6 @@ pub fn choose_mode(
     {
         return pick(m);
     }
-    // At the rate, as large as it goes.
     if let Some(m) = modes
         .iter()
         .filter(|m| m.fps >= tfps)
@@ -319,7 +291,6 @@ pub fn choose_mode(
     modes.iter().max_by_key(|m| (area(m), m.fps)).and_then(pick)
 }
 
-/// A connection to PipeWire on the current thread.
 struct Session {
     mainloop: MainLoopRc,
     _context: ContextRc,
@@ -346,8 +317,8 @@ impl Session {
     }
 }
 
-/// Waits for the server to answer everything asked so far: each `sync` adds
-/// a sequence; the loop quits when all came back.
+/// Waits for the server to answer everything asked so far: the loop quits when
+/// every `sync` came back.
 struct Roundtrips {
     pending: Rc<RefCell<Vec<AsyncSeq>>>,
     _listener: pw::core::Listener,
@@ -386,8 +357,7 @@ impl Roundtrips {
     }
 }
 
-/// Runs the loop until the round trips are done, at most [`LIST_TIMEOUT`];
-/// `false` on a timeout.
+/// At most [`LIST_TIMEOUT`]; `false` on a timeout.
 fn run_until_done(mainloop: &MainLoopRc) -> bool {
     let timed_out = Rc::new(RefCell::new(false));
     let timer = mainloop.loop_().add_timer({
@@ -403,8 +373,7 @@ fn run_until_done(mainloop: &MainLoopRc) -> bool {
     !*timed_out.borrow()
 }
 
-/// The id of the video source node named `name` (a camera's identifier),
-/// asked on a connection the caller made; `None` when there is none.
+/// The video source node named `name`, asked on the caller's connection.
 pub(super) fn node_named(mainloop: &MainLoopRc, core: &CoreRc, name: &str) -> Option<u32> {
     let registry = core.get_registry_rc().ok()?;
     let found: Rc<RefCell<Option<u32>>> = Rc::default();
@@ -432,12 +401,7 @@ pub(super) fn node_named(mainloop: &MainLoopRc, core: &CoreRc, name: &str) -> Op
     *found.borrow()
 }
 
-/// The cameras now, with their modes. Blocking, a few hundred milliseconds
-/// at most (three seconds before it gives up).
-///
-/// # Errors
-/// [`CaptureError::Unavailable`] without a PipeWire daemon (or on
-/// `remote`), [`CaptureError::Failed`] when it does not answer in time.
+/// Blocking: usually a few hundred milliseconds, three seconds before it gives up.
 pub fn list(remote: Option<OwnedFd>) -> Result<Vec<CameraInfo>, CaptureError> {
     let session = Session::connect(remote)?;
     let registry = session
@@ -525,8 +489,8 @@ pub fn list(remote: Option<OwnedFd>) -> Result<Vec<CameraInfo>, CaptureError> {
     Ok(cameras_from(found.into_values().collect()))
 }
 
-/// What was found, as cameras: those with a mode we read (not a webcam's
-/// metadata node), named apart, the default marked.
+/// Leaves out nodes without a mode we read (a webcam's metadata node), numbers
+/// equal labels, and marks the default.
 fn cameras_from(mut found: Vec<Found>) -> Vec<CameraInfo> {
     found.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.name.cmp(&b.name)));
     let mut seen: BTreeMap<String, u32> = BTreeMap::new();
@@ -555,8 +519,7 @@ fn cameras_from(mut found: Vec<Found>) -> Vec<CameraInfo> {
         .collect()
 }
 
-/// Says when cameras come or go, from the registry, on its own thread.
-/// Dropping it stops the thread.
+/// Says when cameras come or go. Dropping it stops its thread.
 pub struct CameraWatcher {
     stop: pw::channel::Sender<()>,
     thread: Option<JoinHandle<()>>,
@@ -578,11 +541,8 @@ impl Drop for CameraWatcher {
 }
 
 impl CameraWatcher {
-    /// Calls `on_change` after each camera that comes (once its formats
-    /// can be read) or goes; not for the ones there at start.
-    ///
-    /// # Errors
-    /// As [`list`].
+    /// Calls `on_change` after each camera that comes (once its formats can be
+    /// read) or goes; not for the ones there at start.
     pub fn start(
         remote: Option<OwnedFd>,
         on_change: Box<dyn Fn() + Send>,
@@ -627,11 +587,9 @@ fn watch(
         let _ = ready.send(Err(CaptureError::Failed("no PipeWire registry")));
         return;
     };
-    // Each camera node, bound to hear when its formats can be read (a new
-    // node's come a moment after the node itself: listed before then, it
-    // would have no mode and not be listed at all).
+    // Bound to hear when a camera's formats can be read: a new node's come a
+    // moment after the node itself, and listed before then it has no mode.
     let nodes: Rc<RefCell<BTreeMap<u32, (Node, NodeListener)>>> = Rc::default();
-    // The cameras said so far: their formats can be read.
     let ready_cameras: Rc<RefCell<std::collections::BTreeSet<u32>>> = Rc::default();
     let started = Rc::new(RefCell::new(false));
     let on_change = Rc::new(on_change);
@@ -681,8 +639,7 @@ fn watch(
                     })
                     .register();
                 nodes.borrow_mut().insert(id, (node, listener));
-                // The cameras there at start are known before it returns
-                // (later, a round trip's end would quit the loop).
+                // Only at start: later, a round trip's end would quit the loop.
                 if !*started.borrow() {
                     roundtrips.sync(&core);
                 }
@@ -713,7 +670,7 @@ fn watch(
     session.mainloop.run();
 }
 
-/// A camera being read; dropping it stops it.
+/// Dropping it stops the camera.
 pub struct Camera {
     _stream: VideoStream,
 }
@@ -725,13 +682,9 @@ impl std::fmt::Debug for Camera {
 }
 
 impl Camera {
-    /// Opens camera `id` (from [`list`]) in `mode`; frames go to `sink`,
-    /// NV12 at the camera's own size, in the colour space it says it sends.
-    /// Blocking until the stream is connected.
-    ///
-    /// # Errors
-    /// [`CaptureError::NoSuchSource`] when the camera is gone,
-    /// [`CaptureError::Unavailable`] without PipeWire.
+    /// Frames go to `sink` as NV12 at the camera's own size, in the colour space
+    /// it says it sends. Blocking until the stream is connected.
+    /// [`CaptureError::NoSuchSource`] when the camera is gone.
     pub fn open(
         remote: Option<OwnedFd>,
         id: &str,

@@ -1,25 +1,17 @@
-//! Call media end-to-end encryption, as Element Call does it in encrypted
-//! rooms (matrix-js-sdk v43 `RTCEncryptionManager` and
-//! `ToDeviceKeyTransport`):
+//! Call media end-to-end encryption, as Element Call does it in encrypted rooms
+//! (matrix-js-sdk v43 `RTCEncryptionManager` and `ToDeviceKeyTransport`):
 //!
-//! - every member encrypts its media with its own random 16-byte key and
-//!   sends it to the other members' devices as an Olm-encrypted
+//! - every member encrypts its media with its own random 16-byte key and sends
+//!   it to the other members' devices as an Olm-encrypted
 //!   `io.element.call.encryption_keys` to-device event;
-//! - LiveKit turns each key into the frame key with HKDF-SHA-256 (salt
-//!   `LKFrameEncryptionKey`, 128 zero bytes of info, 128-bit AES-GCM), as
-//!   livekit-client does for Element Call's `MatrixKeyProvider`
-//!   (`ratchetWindowSize: 10`, `keyringSize: 256`);
-//! - a new key (index + 1 mod 256) when a member leaves, or when one joins
-//!   and our key is older than 10 s; a joiner gets the current key
-//!   otherwise. We use a new key 1 s after sending it (js-sdk
-//!   `useKeyDelay`), so the others have it first; at once if nobody is left
-//!   to send it to. (js-sdk v43 makes the new key in that case but never
-//!   uses it, so whoever left could still decrypt us until the next
-//!   rotation.)
+//! - LiveKit derives the frame key from it (HKDF-SHA-256, AES-128-GCM);
+//! - the key is replaced when a member leaves, or when one joins and it is
+//!   older than [`ROTATION_GRACE`]; a joiner gets the current key otherwise. A
+//!   new key is used [`USE_KEY_DELAY`] after it is sent, so the others have it
+//!   first, and at once if nobody is left to send it to (js-sdk v43 never uses
+//!   it then, so whoever left could still decrypt us).
 //!
-//! Received keys are taken only from Olm-decrypted events whose claimed
-//! device is the one the Olm session belongs to (js-sdk cannot check this
-//! yet). Key bytes are never logged, and neither are LiveKit's: see
+//! Key bytes are never logged, and neither are LiveKit's: see
 //! [`SECRET_LOG_TARGETS`].
 
 use std::collections::BTreeMap;
@@ -39,28 +31,21 @@ use zeroize::Zeroizing;
 
 use super::{membership, now_ms};
 
-/// Log targets that carry call keys, turned off by [`crate::logging`]
-/// whatever the filter asks. libwebrtc's own log reaches `log` under
-/// `libwebrtc`, at a level from its severity (libwebrtc 0.5.2
-/// `native/peer_connection_factory.rs:46-67`), and its frame cryptor writes
-/// the secret and the derived key there each time a key is set or
-/// ratcheted (webrtc-sdk/webrtc#308; the strings are in our prebuilt).
+/// Log targets that carry call keys, turned off by [`crate::logging`] whatever
+/// the filter asks: libwebrtc's frame cryptor logs the secret and the derived
+/// key each time a key is set or ratcheted (webrtc-sdk/webrtc#308).
 pub(crate) const SECRET_LOG_TARGETS: &[&str] = &["libwebrtc"];
 
-/// The to-device event type carrying call keys.
 pub(crate) const KEYS_EVENT: &str = "io.element.call.encryption_keys";
-/// Length of our keys (Element Call `generateRandomKey`).
+/// As Element Call's `generateRandomKey`.
 const KEY_LEN: usize = 16;
-/// Delay before we encrypt with a key we just sent.
 pub(crate) const USE_KEY_DELAY: Duration = Duration::from_secs(1);
-/// A joiner gets our current key if it is younger than this.
 const ROTATION_GRACE: Duration = Duration::from_secs(10);
 
-/// The LiveKit key provider settings matching Element Call.
+/// Must match livekit-client as Element Call sets it up (`MatrixKeyProvider`).
 pub(crate) fn key_provider_options() -> KeyProviderOptions {
     KeyProviderOptions {
         ratchet_window_size: 10,
-        // livekit-client's default for Element Call's provider.
         failure_tolerance: 10,
         key_ring_size: 256,
         key_derivation_algorithm: KeyDerivationAlgorithm::HKDF,
@@ -68,7 +53,6 @@ pub(crate) fn key_provider_options() -> KeyProviderOptions {
     }
 }
 
-/// A fresh random key.
 pub(crate) fn random_key() -> Zeroizing<Vec<u8>> {
     let mut key = Zeroizing::new(vec![0u8; KEY_LEN]);
     // Thread-local ChaCha CSPRNG, seeded from the OS.
@@ -76,8 +60,8 @@ pub(crate) fn random_key() -> Zeroizing<Vec<u8>> {
     key
 }
 
-/// A member device to share our key with; `since` (its membership's join
-/// time) tells a rejoin apart.
+/// A member device to share our key with; `since` (its membership's join time)
+/// tells a rejoin apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Recipient {
     pub user_id: String,
@@ -91,7 +75,6 @@ impl Recipient {
     }
 }
 
-/// What to send now.
 pub(crate) struct Rollout {
     pub key: Zeroizing<Vec<u8>>,
     pub index: u8,
@@ -114,7 +97,6 @@ pub(crate) struct KeyPlanner {
 }
 
 impl KeyPlanner {
-    /// Starts with `key` at index 0, which we use at once.
     pub(crate) fn new(key: Zeroizing<Vec<u8>>, now: Instant) -> Self {
         Self {
             outbound: Outbound {
@@ -126,18 +108,16 @@ impl KeyPlanner {
         }
     }
 
-    /// The key to send to whom for the current members (us excluded), or
-    /// `None` if everyone has ours. `fresh` makes a new key on rotation; a
-    /// rotation with nobody to send to still comes back (empty `to`), so we
-    /// switch to the new key.
+    /// The key to send to whom for the current members (us excluded), or `None`
+    /// if everyone has ours. A rotation with nobody to send to still comes back
+    /// (empty `to`), so we switch to the new key. A device that rejoined (same
+    /// device, new membership) counts as a joiner, not as someone who left.
     pub(crate) fn plan(
         &mut self,
         members: &[Recipient],
         now: Instant,
         fresh: impl FnOnce() -> Zeroizing<Vec<u8>>,
     ) -> Option<Rollout> {
-        // A device that rejoined (same device, new membership) counts as a
-        // joiner, not as someone who left.
         let already: Vec<&Recipient> = self
             .outbound
             .shared_with
@@ -179,13 +159,11 @@ impl KeyPlanner {
         })
     }
 
-    /// Records that `to` now has our current key.
     pub(crate) fn shared(&mut self, to: &[Recipient]) {
         self.outbound.shared_with.extend_from_slice(to);
     }
 }
 
-/// A member's key, received.
 pub(crate) struct ReceivedKey {
     pub user_id: String,
     pub device_id: String,
@@ -193,8 +171,8 @@ pub(crate) struct ReceivedKey {
     pub key: Zeroizing<Vec<u8>>,
 }
 
-/// Validates a received key event's content. `sender_device` is the device
-/// of the Olm session it arrived on: the claimed device must be that one.
+/// `sender_device` is the device of the Olm session the event arrived on: when
+/// it is known, the claimed device must be that one.
 pub(crate) fn parse_key(
     content: &Value,
     sender: &str,
@@ -224,7 +202,7 @@ pub(crate) fn parse_key(
     })
 }
 
-/// Padded standard base64, as js-sdk's `encodeBase64`.
+/// As js-sdk's `encodeBase64`.
 fn padded_base64(bytes: &[u8]) -> Zeroizing<String> {
     let mut s = Zeroizing::new(
         Base64::<matrix_sdk::ruma::serde::base64::Standard, &[u8]>::new(bytes).encode(),
@@ -235,7 +213,7 @@ fn padded_base64(bytes: &[u8]) -> Zeroizing<String> {
     s
 }
 
-/// The content of our key event (js-sdk `ToDeviceKeyTransport.sendKey`).
+/// As js-sdk's `ToDeviceKeyTransport.sendKey`.
 fn key_content(
     room_id: &str,
     key: &[u8],
@@ -253,8 +231,7 @@ fn key_content(
     })
 }
 
-/// Sends `rollout`'s key, Olm-encrypted, to its recipients (all their
-/// listed devices, as Element Call). Returns the recipients that got it.
+/// Sends `rollout`'s key, Olm-encrypted. Returns the recipients that got it.
 pub(crate) async fn send_key(
     client: &Client,
     room_id: &str,
@@ -313,9 +290,9 @@ pub(crate) async fn send_key(
 /// How often keys that did not reach every device are sent again.
 const KEY_RETRY: Duration = Duration::from_secs(5);
 
-/// Takes a member's call key from a decrypted to-device event. Keys sent
-/// in clear, for another room, or claiming another device than the Olm
-/// session's are ignored.
+/// Takes a member's call key from a decrypted to-device event. Keys sent in
+/// clear, for another room, or claiming another device than the Olm session's
+/// are ignored.
 pub(super) fn receive_key(
     event: &Raw<AnyToDeviceEvent>,
     info: Option<&EncryptionInfo>,
@@ -349,11 +326,10 @@ pub(super) fn receive_key(
     );
 }
 
-/// Shares our key with the members as they come, rotates it as they go,
-/// and retries devices it could not reach. A new key is used after
-/// `USE_KEY_DELAY`, once the others have it (also when some could not be
-/// reached: they get it on the next try), or at once with nobody to send
-/// it to.
+/// Shares our key with the members as they come, rotates it as they go, and
+/// retries devices it could not reach. A new key is used after
+/// [`USE_KEY_DELAY`] even when some devices could not be reached: they get it
+/// on the next try.
 pub(super) async fn distribute_keys(
     client: Client,
     room_id: String,

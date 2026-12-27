@@ -1,18 +1,11 @@
-//! Our own WASAPI streams (Windows), in place of cpal's, so that each one
-//! is marked as a call: `IAudioClient2::SetClientProperties` with
-//! `AudioCategory_Communications`, which must come before `Initialize`;
-//! cpal initializes its client itself, with no way in between. Windows then
-//! treats the streams as
-//! communications (its ducking of other applications, a Bluetooth headset's
-//! headset profile, a driver's communications processing mode).
+//! Our own WASAPI streams, so that each is marked as a call:
+//! `AudioCategory_Communications` must be set before `Initialize`, which cpal
+//! leaves no way to do. Windows then ducks other applications and uses a
+//! Bluetooth headset's headset profile.
 //!
-//! Each stream runs on its own thread at MMCSS priority, woken by WASAPI's
-//! event every device period, and only moves samples between the device
-//! buffer and the pipeline's lock-free ring. Windows converts to and from
-//! the device's format (`AUTOCONVERTPCM`): the rings carry 48 kHz mono
-//! `f32`, as our PipeWire client's do, so nothing resamples on our side.
-//! A device that goes away ends the thread and calls `on_lost`, and the
-//! processing thread reopens the stream (`io::reroute`).
+//! Each stream runs on its own thread at MMCSS priority. Windows converts to
+//! and from the device's format (`AUTOCONVERTPCM`): the rings carry 48 kHz mono
+//! `f32`.
 
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -37,30 +30,26 @@ use crate::pipeline::IoCounters;
 /// `WAVE_FORMAT_IEEE_FLOAT` (mmreg.h).
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 
-/// The device buffer asked for: 10 ms (one frame), in 100 ns units.
+/// 10 ms (one frame), in 100 ns units.
 const BUFFER_100NS: i64 = 100_000;
 
-/// How long a stream thread waits for WASAPI's event before looking again:
-/// a loopback gets none while nothing plays, and a stop must not wait long.
+/// A loopback gets no event while nothing plays, and a stop must not wait long.
 const WAIT_MS: u32 = 100;
 
-/// What a stream moves, and where.
 pub(crate) enum Side {
-    /// The microphone, into the capture ring.
     Capture {
         ring: rtrb::Producer<f32>,
         counters: Arc<IoCounters>,
     },
-    /// The speakers, from the playback ring.
     Render {
         ring: rtrb::Consumer<f32>,
         counters: Arc<IoCounters>,
     },
-    /// What the render device plays (the echo reference), into its ring.
+    /// What the render device plays: the echo reference.
     Loopback { ring: rtrb::Producer<f32> },
 }
 
-/// A running stream; dropping it stops it and waits for its thread.
+/// Dropping it stops it and waits for its thread.
 pub(crate) struct Stream {
     /// Shared with the thread; closed when both are done with it.
     stop: Arc<OwnedEvent>,
@@ -77,7 +66,6 @@ impl Drop for Stream {
     }
 }
 
-/// An event handle, closed when dropped.
 struct OwnedEvent(HANDLE);
 
 // SAFETY: an event handle may be signalled and waited on from any thread.
@@ -86,7 +74,7 @@ unsafe impl Send for OwnedEvent {}
 unsafe impl Sync for OwnedEvent {}
 
 impl OwnedEvent {
-    /// An auto-reset event, not signalled.
+    /// Auto-reset, not signalled.
     fn new() -> Result<Self, AudioError> {
         // SAFETY: no security attributes, no name; the handle is owned and
         // closed by `Self`.
@@ -103,9 +91,8 @@ impl Drop for OwnedEvent {
     }
 }
 
-/// Opens the endpoint with WASAPI ID `endpoint` (cpal's ID without its
-/// `wasapi:` prefix) for `side`, and starts it. Returns once it runs or
-/// failed to; `on_lost` is called (from the stream's thread) if the device
+/// `endpoint` is cpal's ID without its `wasapi:` prefix. Returns once the
+/// stream runs or failed to; `on_lost` is called from its thread if the device
 /// later goes away or the stream fails.
 pub(crate) fn open(
     endpoint: &str,
@@ -153,12 +140,11 @@ pub(crate) fn open(
     }
 }
 
-/// One initialised and started WASAPI client, on its thread.
 struct Client {
     audio: IAudioClient2,
     io: Io,
     event: OwnedEvent,
-    /// The device buffer's length in frames (render).
+    /// The device buffer's length (render).
     buffer_frames: u32,
 }
 
@@ -168,7 +154,6 @@ enum Io {
 }
 
 impl Client {
-    /// Activates, marks (call streams), initialises and starts the client.
     fn open(endpoint: &str, side: &Side) -> Result<Self, AudioError> {
         let loopback = matches!(side, Side::Loopback { .. });
         let enumerator = super::enumerator().ok_or(AudioError::Backend)?;
@@ -242,8 +227,8 @@ impl Client {
         }
     }
 
-    /// Moves samples until `stop`; `false` if the stream failed (the device
-    /// went away), `true` if it was stopped.
+    /// `false` if the stream failed (the device went away), `true` if it was
+    /// stopped.
     fn run(self, mut side: Side, stop: &OwnedEvent) -> bool {
         let raised = audio_thread_priority::promote_current_thread_to_real_time(
             crate::FRAME_LEN as u32,
@@ -280,8 +265,8 @@ impl Client {
         stopped
     }
 
-    /// Takes every captured packet into `ring` (silence flagged as such is
-    /// written as zeros). Real-time: no allocation, no locks.
+    /// Real-time: no allocation, no locks. Packets flagged silent are written
+    /// as zeros.
     fn capture(
         &self,
         io: &IAudioCaptureClient,
@@ -325,8 +310,8 @@ impl Client {
         }
     }
 
-    /// Fills the free part of the device buffer from `ring` (silence where
-    /// it runs dry, counted). Real-time: no allocation, no locks.
+    /// Real-time: no allocation, no locks. Silence, counted, where the ring
+    /// runs dry.
     fn render(
         &self,
         io: &IAudioRenderClient,

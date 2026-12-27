@@ -1,22 +1,6 @@
-//! Custom colour themes: JSON files in the user's `themes/` folder, read
-//! under hard limits and checked by [`theme::resolve`].
-//!
-//! A theme file is untrusted input (it may have been copied from anywhere).
-//! Only the 15 colour tokens of [`theme::TOKEN_NAMES`] are read, from the
-//! `color` group of a file in the design's `tokens.json` format; nothing else
-//! in the file has any effect. What is read is bounded (entries, files, size,
-//! nesting), never executed, never turned into a path or a float, and never
-//! echoed: a [`ReportLine`] holds a fixed reason and, at most, a theme name
-//! that passed the name rules.
-//!
-//! The design's original token names (`LEGACY_ALIASES`) are read as aliases of
-//! the neutral ones; if a file has both, the neutral one wins and the report
-//! says so.
-//!
-//! Files are checked before and after they are opened (no symlink, FIFO or
-//! device; same file; size). With std alone that cannot be one atomic step:
-//! someone who can write the themes folder can still swap a file for a FIFO
-//! between the two, which stalls the read (see `read_theme_file`).
+//! Custom colour themes: JSON files in the user's `themes/` folder, in the design's `tokens.json`
+//! format. A theme file is untrusted: only the colours of [`theme::TOKEN_NAMES`] are read, under
+//! hard limits, and nothing of it is echoed but a theme name that passed the name rules.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -29,27 +13,22 @@ use serde_json::Value;
 
 use crate::theme::{self, Refusal, Resolved, Tokens};
 
-/// Largest theme file read, in bytes.
+/// In bytes.
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
-/// Most directory entries looked at.
 pub const MAX_ENTRIES: usize = 1024;
-/// Most `*.json` files taken.
 pub const MAX_FILES: usize = 32;
 
 /// What `parse` did not take over from a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ParseNotes {
-    /// Tokens present but not a plain opaque sRGB hex colour: the built-in
-    /// value is used for each.
+    /// Tokens that are not a plain opaque sRGB hex colour: the built-in value is used.
     pub not_understood: usize,
-    /// Names in the `color` group that are not tokens at all (ignored).
+    /// Names in the `color` group that are not tokens at all.
     pub unknown: usize,
-    /// Older names present next to the neutral name of the same token: the
-    /// neutral one is used and the older one ignored.
+    /// Older names ignored because the neutral name of the same token is there too.
     pub aliases_ignored: usize,
 }
 
-/// Why a file gives no theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileProblem {
     /// Not JSON, or nested too deeply.
@@ -58,22 +37,18 @@ pub enum FileProblem {
     TooLarge,
     /// A symlink, FIFO, device or directory.
     NotRegular,
-    /// The file could not be opened or read.
     Unreadable,
     /// No colour token in a `color` group.
     NoColours,
     /// `theme::resolve` refused the colours.
     Refused(Refusal),
-    /// Named `.light` but its background is dark.
     SaysLight,
-    /// Named `.dark` but its background is light.
     SaysDark,
     /// Another file has the same name and mode.
     Duplicate,
 }
 
 impl FileProblem {
-    /// The fixed words for the report.
     pub fn reason(self) -> &'static str {
         match self {
             FileProblem::NotJson => "not valid JSON",
@@ -89,10 +64,8 @@ impl FileProblem {
     }
 }
 
-/// What a report line says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Note {
-    /// The file gives no theme.
     Problem(FileProblem),
     /// This many colours were made more readable.
     Adjusted(usize),
@@ -100,8 +73,7 @@ pub enum Note {
     NotUnderstood(usize),
     /// This many names in the colour group are not tokens.
     Unknown(usize),
-    /// This many older token names were ignored because the neutral name of
-    /// the same token is there too.
+    /// This many older token names were ignored for their neutral ones.
     AliasIgnored(usize),
     /// This many files have a name that is not allowed.
     NamesNotAllowed(usize),
@@ -111,12 +83,10 @@ pub enum Note {
     MoreEntries,
 }
 
-/// One line of the report: a fixed reason and a checked name, nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportLine {
-    /// The theme name, which passed the name rules (never file content).
+    /// Passed the name rules; never file content.
     pub name: Option<String>,
-    /// What happened.
     pub note: Note,
 }
 
@@ -163,17 +133,15 @@ impl fmt::Display for ReportLine {
     }
 }
 
-/// What a folder gave.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Loaded {
-    /// The themes that can be shown, in file-name order.
+    /// In file-name order.
     pub themes: Vec<Resolved>,
-    /// What to tell the user.
     pub report: Vec<ReportLine>,
 }
 
 impl Loaded {
-    /// The report as text: at most `max` lines, then "and N more".
+    /// At most `max` lines, then "and N more".
     pub fn shown(&self, max: usize) -> Vec<String> {
         let mut lines: Vec<String> = self
             .report
@@ -188,8 +156,8 @@ impl Loaded {
     }
 }
 
-/// Whether `name` may name a theme: 1 to 32 bytes of `[A-Za-z0-9 _-]`, no
-/// leading or trailing space, and not "twicecat" or "default" in any case.
+/// 1 to 32 bytes of `[A-Za-z0-9 _-]`, no leading or trailing space, and not "twicecat" or "default"
+/// in any case.
 pub fn name_allowed(name: &str) -> bool {
     twicecat_core::api::ThemeName::try_from(name).is_ok()
 }
@@ -197,8 +165,7 @@ pub fn name_allowed(name: &str) -> bool {
 /// Names of the design's tokens that no theme uses; ignored without a count.
 const KNOWN_UNUSED: [&str; 4] = ["line", "ink-faint", "phosphor", "violet-deep"];
 
-/// The design's original token names, which are read as aliases: (older name,
-/// token name). This table is the only place in the app that spells them.
+/// The design's original token names, read as aliases: (older name, token name).
 const LEGACY_ALIASES: [(&str, &str); 4] = [
     ("violet-wash", "accent-wash"),
     ("violet", "accent"),
@@ -206,7 +173,7 @@ const LEGACY_ALIASES: [(&str, &str); 4] = [
     ("violet-bright", "accent-bright"),
 ];
 
-/// `#rrggbb`, or `#rrggbbaa` with `aa = ff`, in ASCII hex; nothing else.
+/// `#rrggbb`, or `#rrggbbaa` with `aa = ff`; nothing else.
 fn parse_hex(text: &str) -> Option<Color> {
     let bytes = text.as_bytes();
     if !matches!(bytes.len(), 7 | 9) || bytes[0] != b'#' {
@@ -222,8 +189,8 @@ fn parse_hex(text: &str) -> Option<Color> {
     Some(Color::from_rgb8(channel(1)?, channel(3)?, channel(5)?))
 }
 
-/// A token's colour: its `$value` as a string, or as an object whose `hex` is
-/// the string (and whose `colorSpace`, if there, is `srgb`).
+/// `$value` is a string, or an object whose `hex` is the string (and whose `colorSpace`, if there,
+/// is `srgb`).
 fn read_colour(entry: &Value) -> Option<Color> {
     match entry.as_object()?.get("$value")? {
         Value::String(text) => parse_hex(text),
@@ -239,10 +206,8 @@ fn read_colour(entry: &Value) -> Option<Color> {
     }
 }
 
-/// Reads the colours of one theme file's bytes. A token that is missing takes
-/// the built-in value, silently; one that is present but not understood takes
-/// it and is counted. The design's original names are read as aliases (see
-/// `LEGACY_ALIASES`).
+/// A missing token takes the built-in value silently; one that is not understood takes it and is
+/// counted.
 pub fn parse(bytes: &[u8]) -> Result<(Tokens, ParseNotes), FileProblem> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(FileProblem::TooLarge);
@@ -261,8 +226,7 @@ pub fn parse(bytes: &[u8]) -> Result<(Tokens, ParseNotes), FileProblem> {
             .iter()
             .find(|(_, token)| *token == name)
             .and_then(|(alias, _)| group.get(*alias));
-        // The neutral name wins whenever it is there, valid or not (presence
-        // decides); the older name is used only when it is the only one.
+        // The neutral name wins whenever it is there, valid or not.
         let entry = match (group.get(name), older) {
             (Some(entry), older) => {
                 notes.aliases_ignored += usize::from(older.is_some());
@@ -295,9 +259,7 @@ pub fn parse(bytes: &[u8]) -> Result<(Tokens, ParseNotes), FileProblem> {
     Ok((tokens, notes))
 }
 
-/// Whether `opened` (the metadata of the open handle) is the file `looked`
-/// (the metadata of the path, without following links) saw: same device and
-/// inode. Where that cannot be told, the file type is all there is to compare.
+/// Same device and inode. Where that cannot be told, the file type is all there is to compare.
 #[cfg(unix)]
 fn is_same_file(looked: &fs::Metadata, opened: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -309,19 +271,11 @@ fn is_same_file(looked: &fs::Metadata, opened: &fs::Metadata) -> bool {
     looked.file_type() == opened.file_type()
 }
 
-/// The bytes of a theme file. The path is checked with `symlink_metadata`
-/// before it is opened (a FIFO would block `open`; symlinks and devices are
-/// refused). The opened handle is then checked again: it must be the same
-/// file (device and inode), a regular file, and within the size cap; at most
-/// one byte over the cap is read.
+/// The path is checked before it is opened (a FIFO would block `open`; symlinks and devices are
+/// refused) and the open handle again, so a file swapped in between is refused.
 ///
-/// Residual race: std offers no `O_NOFOLLOW | O_NONBLOCK` open without a new
-/// dependency, so between the check and the open an attacker who can write
-/// the themes folder may swap the file. A swap is noticed after the open (the
-/// handle is not the file that was checked and is refused), but a swap to a
-/// FIFO can still make the open itself block. That stalls only the
-/// `twicecat-themes` thread of [`load_off_thread`], never the window, and
-/// needs no `libc`.
+/// std has no `O_NOFOLLOW | O_NONBLOCK` open, so a swap to a FIFO can still block the open. That
+/// stalls only the thread of [`load_off_thread`], never the window.
 fn read_theme_file(path: &Path) -> Result<Vec<u8>, FileProblem> {
     let looked = fs::symlink_metadata(path).map_err(|_| FileProblem::Unreadable)?;
     if !looked.file_type().is_file() {
@@ -348,22 +302,18 @@ fn read_theme_file(path: &Path) -> Result<Vec<u8>, FileProblem> {
     Ok(bytes)
 }
 
-/// Reads the themes folder on a thread of its own, named `twicecat-themes`,
-/// and hands the result back through a `tokio::sync::oneshot` channel. The UI
-/// thread (and the shared [`crate::blocking`] pool) never touches the folder,
-/// so a file that stalls its read stalls only this thread. `None` if the
-/// thread could not start or panicked.
+/// On a thread of its own, not the shared [`crate::blocking`] pool, so a file that stalls its read
+/// stalls nothing else. `None` if the thread could not start or panicked.
 pub async fn load_off_thread(dir: PathBuf) -> Option<Loaded> {
     load_off_thread_with(move || load_dir(&dir)).await
 }
 
-/// [`load_off_thread`] with the loader given, so that tests can stall it.
+/// With the loader given, so that tests can stall it.
 async fn load_off_thread_with(load: impl FnOnce() -> Loaded + Send + 'static) -> Option<Loaded> {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("twicecat-themes".to_owned())
         .spawn(move || {
-            // The receiver may be gone (the app closed): nothing to tell.
             let _ = sender.send(load());
         })
         .ok()?;
@@ -371,7 +321,6 @@ async fn load_off_thread_with(load: impl FnOnce() -> Loaded + Send + 'static) ->
     receiver.await.ok()
 }
 
-/// Which side a file name asks for: `.light`, `.dark` or none.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Suffix {
     Light,
@@ -379,8 +328,7 @@ enum Suffix {
     None,
 }
 
-/// A file name `<name>[.light|.dark].json` with a name that passes the rules:
-/// the name and its suffix.
+/// `<name>[.light|.dark].json`, with a name that passes the rules.
 fn split_file_name(file_name: &OsStr) -> Option<(&str, Suffix)> {
     let stem = file_name.to_str()?.strip_suffix(".json")?;
     let (name, suffix) = if let Some(name) = stem.strip_suffix(".light") {
@@ -393,23 +341,11 @@ fn split_file_name(file_name: &OsStr) -> Option<(&str, Suffix)> {
     name_allowed(name).then_some((name, suffix))
 }
 
-/// Loads the theme files of `dir`, under these limits:
-/// - 1,024 directory entries looked at;
-/// - 32 `*.json` files with allowed names, taken in byte order of their names,
-///   64 KiB each;
-/// - no symlink, FIFO or device opened (see `read_theme_file` for the one race
-///   that remains).
+/// Takes at most [`MAX_FILES`] allowed files, in byte order of their names. A folder that cannot be
+/// read gives nothing.
 ///
-/// Files whose name is not allowed are counted apart and do not use up the
-/// 32. A folder that cannot be read gives nothing.
-///
-/// `<Name>.json`, `<Name>.light.json` and `<Name>.dark.json` all name the theme
-/// `<Name>`. When the accepted files of one name are one light and one dark
-/// look, they are a pair: both [`Resolved`] entries are returned and both have
-/// `both_modes` set. A second file with the same name and the same mode is
-/// reported and not used. Names that differ only in ASCII capitals are the
-/// same name (the first spelling in byte order is kept). See the module docs
-/// for what the report may say.
+/// One light and one dark look of one name are a pair (`both_modes`); a second file with the same
+/// name and mode is reported and not used.
 pub fn load_dir(dir: &Path) -> Loaded {
     let mut loaded = Loaded::default();
     let Ok(entries) = fs::read_dir(dir) else {
@@ -429,8 +365,7 @@ pub fn load_dir(dir: &Path) -> Loaded {
         if !file_name.as_encoded_bytes().ends_with(b".json") {
             continue;
         }
-        // The name is checked before the file limit applies, so files that
-        // are refused anyway cannot push a valid theme out of the 32.
+        // Checked before the file limit applies, so refused files cannot push a valid theme out.
         if split_file_name(&file_name).is_some() {
             names.push(file_name);
         } else {
@@ -480,9 +415,7 @@ pub fn load_dir(dir: &Path) -> Loaded {
             say(Note::Problem(problem));
             continue;
         }
-        // Names that differ only in ASCII capitals are one theme: the first
-        // spelling in byte order is kept, so a pair or a duplicate is found
-        // whatever the capitals are.
+        // Names that differ only in ASCII capitals are one theme; the first spelling is kept.
         let name = loaded
             .themes
             .iter()
@@ -512,7 +445,6 @@ pub fn load_dir(dir: &Path) -> Loaded {
         resolved.name = name;
         loaded.themes.push(resolved);
     }
-    // A light and a dark theme of one name are a pair.
     let pairs: Vec<String> = loaded
         .themes
         .iter()

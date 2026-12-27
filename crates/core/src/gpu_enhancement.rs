@@ -1,8 +1,6 @@
-//! GPU speech enhancement (plan Task 13b; cargo feature `gpu-enhancement`):
-//! which GPU backends run DeepFilterNet3 here, and loading it on one, for the
-//! microphone or (as a bank of rows) for the voices of a call (Task 16). Off
-//! by default; without the feature nothing is available and a `gpu` setting
-//! runs on the CPU.
+//! DeepFilterNet3 on the GPU (cargo feature `gpu-enhancement`): which backends
+//! run here, and loading it for the microphone or, as a bank of rows, for the
+//! voices of a call. Without the feature a `gpu` setting runs on the CPU.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -11,20 +9,18 @@ use twicecat_audio::{BatchCleaner, DeepFilter, DeepFilterBackend, DeepFilterStat
 
 use crate::api::{EnhancerBackend, GpuBackend};
 
-/// What the probe found, once per process (also filled by a GPU load that
-/// started, so a probe never runs next to a running GPU filter).
+/// What the probe found, once per process. A GPU load that started also fills
+/// it, so a probe never runs next to a running GPU filter.
 static AVAILABLE: Mutex<Option<Vec<GpuBackend>>> = Mutex::new(None);
 
-/// The backends found so far, if probed.
 pub(crate) fn probed() -> Option<Vec<GpuBackend>> {
     AVAILABLE.lock().ok().and_then(|a| a.clone())
 }
 
-/// A bank cleaning several voices on a GPU, where it runs, and its status
-/// (which says why once it gave up).
+/// A cleaner for several voices, where it runs, and its status, which says why
+/// once it gave up.
 pub(crate) type Bank = (Box<dyn BatchCleaner>, GpuBackend, DeepFilterStatus);
 
-/// Where a running filter is, for the API.
 pub(crate) fn running(backend: DeepFilterBackend, gpu: Option<GpuBackend>) -> EnhancerBackend {
     match (backend, gpu) {
         (DeepFilterBackend::Gpu, Some(backend)) => EnhancerBackend::Gpu { backend },
@@ -41,15 +37,10 @@ mod imp {
     use super::*;
     use twicecat_audio::onnx::{Accelerator, OnnxRuntime, default_runtime_dir};
 
-    /// Tried in this order ([`Accelerator::ALL`]'s). TensorRT first: on an
-    /// RTX 5090 it runs a frame in 0.13 ms for 16 µs of CPU, against 0.36 ms
-    /// and 76 µs with CUDA. Its first use on a machine builds an engine for
-    /// the GPU (about 20 s, cached after); without its libraries it fails
-    /// at once and CUDA runs. On Windows without CUDA, DirectML (the
-    /// DirectML build of the runtime; on the RTX 5090 0.30 ms for 0.11 ms
-    /// of CPU), then WebGPU (any vendor; 0.59 ms for 0.42 ms of CPU on
-    /// Vulkan, 0.93 ms for 0.85 ms on Direct3D 12) for the GPUs those do
-    /// not reach.
+    /// TensorRT first: it is several times cheaper than CUDA, and without its
+    /// libraries it fails at once and CUDA runs. Its first use on a machine
+    /// builds an engine for the GPU (about 20 s, cached after). Then DirectML,
+    /// then WebGPU for the GPUs the others do not reach.
     const PREFER: [Accelerator; 5] = Accelerator::ALL;
 
     fn backend(accelerator: Accelerator) -> GpuBackend {
@@ -66,7 +57,7 @@ mod imp {
         OnnxRuntime::load(&default_runtime_dir()?).ok()
     }
 
-    /// The runtime and the stateful model, or what is missing.
+    /// The error says what is missing.
     fn gpu_parts() -> Result<(OnnxRuntime, PathBuf), String> {
         let runtime = runtime()
             .ok_or("ONNX Runtime is not installed (scripts/fetch-onnxruntime.sh cuda13)")?;
@@ -87,11 +78,11 @@ mod imp {
         }
     }
 
-    /// Loads and probes one at a time: a CUDA graph capture in one forbids
-    /// CUDA calls in the other.
+    /// One load or probe at a time: a CUDA graph capture in one forbids CUDA
+    /// calls in the other.
     static GPU_WORK: Mutex<()> = Mutex::new(());
 
-    /// Opens each candidate backend once (blocking, about a second).
+    /// Blocking, about a second.
     pub(crate) fn probe(models: &Path) -> Vec<GpuBackend> {
         let _work = GPU_WORK.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(found) = probed() {
@@ -110,9 +101,9 @@ mod imp {
         found
     }
 
-    /// Loads DeepFilterNet3 on the first backend that starts (blocking).
-    /// `Ok` with no backend: the CPU runs (no GPU started, or it was too
-    /// slow); `Err(reason)` when the GPU parts are missing.
+    /// Loads on the first backend that starts (blocking). `Ok` with no backend:
+    /// the CPU runs, since no GPU started or it was too slow; `Err(reason)`:
+    /// the GPU parts are missing.
     pub(crate) fn load(
         models: &Path,
         attenuation_limit_db: f32,
@@ -129,10 +120,10 @@ mod imp {
         Ok((filter, gpu))
     }
 
-    /// Loads a bank cleaning `rows` voices at once on the first backend that
-    /// starts and keeps up (blocking; seconds, more for TensorRT's first
-    /// engine at this size). `Ok(None)`: no GPU started or it was too slow;
-    /// `Err(reason)` when the GPU parts are missing.
+    /// Loads a bank for `rows` voices on the first backend that starts and
+    /// keeps up (blocking: seconds, more for TensorRT's first engine at this
+    /// size). `Ok(None)`: no GPU started or it was too slow; `Err(reason)`: the
+    /// GPU parts are missing.
     pub(crate) fn load_bank(
         models: &Path,
         rows: usize,

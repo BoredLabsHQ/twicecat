@@ -1,6 +1,5 @@
-//! The engine task: owns the SDK client and turns commands into events.
-//!
-//! Only plain API types cross the public boundary. SDK types stay in here.
+//! The engine task: owns the SDK client and turns commands into events. SDK
+//! types never cross the public boundary.
 
 mod typing;
 mod video;
@@ -68,70 +67,52 @@ use crate::upload;
 use crate::verification::Target;
 use typing::TypingWatch;
 
-/// Events loaded by one back-pagination.
 pub(crate) const PAGINATION_BATCH: u16 = 20;
 
-/// Most typing users reported at once (a hostile room could list thousands).
+/// A hostile room could list thousands.
 const MAX_TYPING_USERS: usize = 16;
 
-/// Default number of rooms the room list loads per page.
 pub const DEFAULT_ROOM_LIST_PAGE_SIZE: usize = 500;
 
-/// How long a password login may take, including the SDK's own retries.
+/// Includes the SDK's own retries.
 const LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Configuration of a [`Core`].
 #[derive(Debug, Clone)]
 pub struct CoreConfig {
-    /// Where session stores and the last-account marker live.
     pub data: DataPaths,
     /// Server name or homeserver URL that wins over anything in a login
-    /// command (tests, `--homeserver`).
+    /// command.
     pub homeserver_override: Option<String>,
-    /// Page size of the room list (`DEFAULT_ROOM_LIST_PAGE_SIZE` is 500).
     pub room_list_page_size: usize,
-    /// Replaces the upload limit the server reports (tests). `None` uses the
-    /// server's.
+    /// Replaces the upload limit the server reports.
     pub max_upload_bytes_override: Option<u64>,
-    /// Audio devices for calls and the mic test (`AudioBackend::System`
-    /// unless testing).
     pub audio: AudioBackend,
-    /// Call service (MatrixRTC authorization service, lk-jwt-service URL)
-    /// to publish on instead of the homeserver's advertised one: a
-    /// self-hosted SFU, or tests. `https`, or `http` on loopback.
+    /// MatrixRTC authorization service (lk-jwt-service URL) to publish on
+    /// instead of the homeserver's advertised one. `https`, or `http` on
+    /// loopback.
     pub call_service_override: Option<String>,
-    /// Cameras and screens for calls (`VideoBackend::System` unless
-    /// testing).
     pub video: VideoBackend,
 }
 
-/// The channels to talk to a running engine.
 #[derive(Debug)]
 pub struct CoreHandle {
-    /// Send commands here.
     pub commands: mpsc::Sender<Command>,
-    /// Events arrive here; the channel closes after `Shutdown`.
+    /// Closes after `Shutdown`.
     pub events: mpsc::Receiver<CoreEvent>,
 }
 
-/// Installs the process-wide TLS crypto provider. matrix-sdk turns on
-/// rustls' aws-lc-rs provider and LiveKit's HTTP client its ring provider.
-/// With both built in, rustls cannot pick one by itself, and LiveKit's
-/// websocket (tokio-tungstenite) asks for the process default, so the first
-/// `wss://` call connection panicked. aws-lc-rs is matrix-sdk's choice.
+/// matrix-sdk turns on rustls' aws-lc-rs provider, LiveKit's HTTP client its
+/// ring one. With both built in rustls cannot pick, and LiveKit's websocket
+/// panics on the first `wss://` connection unless a process default is set. An
+/// error means one is installed already; it stays.
 fn install_tls_provider() {
-    // An error only means that a provider is installed already (an earlier
-    // core in this process, or the program embedding it chose one); it stays.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
-/// Entry point of the headless engine.
 #[derive(Debug)]
 pub struct Core;
 
 impl Core {
-    /// Spawns the engine task on the current tokio runtime.
-    ///
     /// Must be called inside a tokio runtime.
     pub fn start(config: CoreConfig, secrets: Arc<dyn SecretStore>) -> CoreHandle {
         install_tls_provider();
@@ -168,29 +149,22 @@ impl Core {
     }
 }
 
-/// A running sync service and the tasks that forward its output as events.
 struct Syncing {
     service: Arc<SyncService>,
-    /// Stops the service while an identity operation makes new keys.
     pause: SyncPause,
-    /// Asks the supervisor to end between steps (it is never aborted: an
-    /// aborted `SyncService::stop` could leave SDK tasks running).
+    /// Asks the supervisor to end between steps. It is never aborted: an
+    /// aborted `SyncService::stop` could leave SDK tasks running.
     cancel: CancelTrigger,
     supervisor: JoinHandle<()>,
     room_list: JoinHandle<()>,
-    /// Asks the room list forwarder to load one more page.
     more_rooms: mpsc::Sender<()>,
-    /// Rings and the calls in every room.
     calls: CallWatch,
-    /// The ringtone of this session's rings.
     ringer: Ringer,
-    /// Who is typing in each room, for the selected room's forwarder.
     typing: TypingWatch,
 }
 
-/// The room whose timeline is open, the task forwarding its diffs and the
-/// tasks of its actions (send, retry, discard: every network call runs
-/// there, so `handle` never waits on the network).
+/// The room whose timeline is open. Every network call of its actions runs in
+/// `tasks`, so `handle` never waits on the network.
 struct Selected {
     room_id: RoomId,
     timeline: Arc<Timeline>,
@@ -198,48 +172,43 @@ struct Selected {
     tasks: JoinSet<()>,
     /// Set once the full member list has been fetched for this selection.
     members_synced: Arc<OnceCell<()>>,
-    /// Set while a back-pagination of this room runs.
     paginating: Arc<AtomicBool>,
-    /// The open thread of this room, if any. It ends with the selection.
     thread: Option<OpenThread>,
 }
 
 impl Selected {
-    /// Ends the forwarder and the action tasks; the timeline is dropped with
-    /// `self`, after the tasks that hold clones of it.
+    /// The timeline is dropped with `self`, after the tasks that hold clones of
+    /// it.
     async fn stop(mut self) {
         if let Some(thread) = self.thread.take() {
             thread.stop().await;
         }
         self.task.abort();
-        // An aborted task ends with a cancellation error; that is expected.
         let _ = self.task.await;
         self.tasks.shutdown().await;
     }
 
-    /// Like [`Self::stop`] for a room the user moved away from: its action
-    /// tasks are not aborted but moved to `finishing`, so what the app sent
-    /// just before the switch (the read marker, "stopped typing", a reaction
-    /// clicked) still reaches the server. The session's end aborts them.
+    /// For a room the user moved away from: its action tasks move to
+    /// `finishing` instead of being aborted, so what was sent just before the
+    /// switch (read marker, "stopped typing", a reaction) still reaches the
+    /// server. The session's end aborts them.
     async fn close(mut self, finishing: &mut JoinSet<()>) {
         if let Some(thread) = self.thread.take() {
             thread.stop().await;
         }
         self.task.abort();
         let _ = self.task.await;
-        // Forget finished ones, so the set does not grow with every room.
         while finishing.try_join_next().is_some() {}
         let mut tasks = std::mem::take(&mut self.tasks);
         finishing.spawn(async move { while tasks.join_next().await.is_some() {} });
     }
 
-    /// The timeline `target` names, or why there is none.
     fn timeline_for(&self, target: TimelineTarget<'_>) -> Result<Arc<Timeline>, CoreError> {
         match target {
             TimelineTarget::Main => Ok(self.timeline.clone()),
             TimelineTarget::Item(item_id) => match route_item(item_id) {
                 Route::Main => Ok(self.timeline.clone()),
-                // The ID names its thread: one of another (or a closed)
+                // A thread item's ID names its thread: one of a closed or other
                 // thread is not found, never an item of the open one.
                 Route::Thread => self
                     .thread
@@ -255,8 +224,6 @@ impl Selected {
         }
     }
 
-    /// Runs `work` on `timeline` in the action tasks. Its error, if any, is
-    /// reported as `ActionFailed`.
     fn spawn_action<F, Fut>(
         &mut self,
         timeline: Arc<Timeline>,
@@ -286,10 +253,8 @@ impl Selected {
     }
 }
 
-/// Which of the selected room's timelines a command acts on.
 #[derive(Clone, Copy)]
 enum TimelineTarget<'a> {
-    /// The room's live timeline.
     Main,
     /// The timeline the item ID belongs to (see `route_item`).
     Item(&'a str),
@@ -306,36 +271,30 @@ struct Active {
     /// The action tasks of rooms the user moved away from
     /// ([`Selected::close`]).
     finishing: JoinSet<()>,
-    /// Avatar fetches of this session (in flight and answered).
     avatars: Avatars,
     fetcher: Arc<SdkFetcher>,
-    /// The status forwarder and the network actions of the encryption API.
     security: SecurityTasks,
-    /// Media fetches and saves, and the upload limit request.
     media: MediaTasks,
-    /// The notification handler, settings and unread totals; `None` until
-    /// the session has started them.
+    /// `None` until the session has started them.
     notifications: Option<NotificationTasks>,
-    /// Room, member and profile requests, and the session's spaces.
     rooms: RoomTasks,
 }
 
 impl Active {
-    /// Stops the timeline forwarder, then the sync forwarders, then the sync
-    /// service, so that nothing holds the client or its store afterwards (the
-    /// tasks own clones of it).
+    /// Ends everything that holds a clone of the client, then the sync service,
+    /// so nothing uses the store afterwards. The supervisor first finishes any
+    /// `stop` or `restart` it is in the middle of; only then is the service
+    /// stopped here.
     async fn stop_tasks(&mut self) {
         // From here a dropped identity task must not start the sync again.
         if let Some(sync) = &self.sync {
             sync.pause.begin_ending();
         }
-        // The security tasks hold clones of the client too, and go first.
         self.security.stop().await;
         if let Some(mut notifications) = self.notifications.take() {
             notifications.stop().await;
         }
         self.rooms.stop().await;
-        // Fetch tasks hold clones of the client, so they go next.
         self.media.stop().await;
         self.avatars.stop().await;
         if let Some(selected) = self.selected.take() {
@@ -345,21 +304,16 @@ impl Active {
         let Some(sync) = self.sync.take() else {
             return;
         };
-        // The supervisor finishes any `stop` or `restart` it is in the middle
-        // of, then ends. Only then is the service stopped here, so the store
-        // is never deleted while SDK tasks still use it.
         sync.calls.stop().await;
         sync.ringer.stop().await;
         sync.cancel.cancel();
         let _ = sync.supervisor.await;
         sync.room_list.abort();
-        // An aborted task ends with a cancellation error; that is expected.
         let _ = sync.room_list.await;
         sync.service.stop().await;
     }
 }
 
-/// Production [`SyncControl`]: restarts the real service.
 struct ServiceControl {
     service: Arc<SyncService>,
     /// Closed while an identity operation has the sync paused (`SyncPause`).
@@ -390,9 +344,8 @@ impl SyncControl for ServiceControl {
 }
 
 /// Forwards sync state changes as events and restarts the service after a
-/// failure (see [`supervise`]). When the sync comes back after an outage it
-/// also re-enables the send queue, which the SDK disables after a failed
-/// send, so that recoverable failures are retried.
+/// failure. When the sync comes back it re-enables the send queue, which the
+/// SDK disables after a failed send, so recoverable failures are retried.
 async fn forward_sync_state(
     service: Arc<SyncService>,
     client: Client,
@@ -400,14 +353,13 @@ async fn forward_sync_state(
     cancel: crate::sync::Cancel,
     gate: Arc<tokio::sync::Mutex<()>>,
 ) {
-    // Subscribe, then mark the current value as seen: the subscriber would
-    // otherwise yield it again, which the supervisor reads as a missed
-    // transition.
+    // Mark the current value as seen: the subscriber would otherwise yield it
+    // again, which the supervisor reads as a missed transition.
     let mut subscriber = service.state();
     let initial = subscriber.next_now();
     let resumed = Notify::new();
-    // Runs in this task, so it ends with the supervisor and holds the client
-    // no longer than the supervisor does.
+    // Runs in this task, so it holds the client no longer than the supervisor
+    // does.
     let reenable = async {
         loop {
             resumed.notified().await;
@@ -424,11 +376,9 @@ async fn forward_sync_state(
     }
 }
 
-/// Forwards every room list diff batch as one `RoomListChanged` event.
-///
-/// Owns the list's controller: the query in `query` (applied when the list
-/// starts, then on every change) sets the filter and goes back to the first
-/// page, and each message on `more` adds one page.
+/// Forwards every room list diff batch as one `RoomListChanged` event. A new
+/// query sets the filter and goes back to the first page; each message on
+/// `more` adds one page.
 async fn forward_room_list(
     service: Arc<SyncService>,
     page_size: usize,
@@ -511,12 +461,9 @@ async fn forward_room_list(
     }
 }
 
-/// Forwards the initial timeline items as one `Reset`, then the room's stored
-/// draft (after the items, so a reply draft can find its message), then every
-/// diff batch.
-///
-/// `wrap` makes the event for a batch of diffs (the room's `TimelineDiff` or
-/// the open thread's `ThreadDiff`); `after_first` follows the first batch.
+/// Forwards the initial items as one `Reset`, then `after_first` (a stored
+/// draft must follow the items, so a reply draft can find its message), then
+/// every diff batch. `wrap` makes the event for a batch of diffs.
 pub(crate) async fn forward_timeline(
     items: Vector<Arc<SdkTimelineItem>>,
     stream: impl Stream<Item = Vec<VectorDiff<Arc<SdkTimelineItem>>>>,
@@ -548,15 +495,13 @@ pub(crate) async fn forward_timeline(
     }
 }
 
-/// How long shutdown waits for a pending OAuth task (and a logout) before
-/// giving up on it.
+/// How long shutdown waits for a pending OAuth task, and for a logout.
 const OAUTH_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How long the devices stay open after a leave cue has played, so the
-/// device's own buffers drain.
+/// Lets the device's own buffers drain after a leave cue.
 const CUE_TAIL: Duration = Duration::from_millis(50);
-/// The longest the devices of a left call take to close before they are let
-/// go of (their reporting task still closes them when dropped).
+/// The longest the devices of a left call take to close before they are let go
+/// of (their reporting task still closes them when dropped).
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct Engine {
@@ -564,54 +509,40 @@ struct Engine {
     secrets: Arc<dyn SecretStore>,
     events: mpsc::Sender<CoreEvent>,
     active: Option<Active>,
-    /// An OAuth login waiting for the browser.
     oauth: Option<PendingOAuth>,
-    /// The latest room list query. It outlives sessions, so one set before
-    /// login applies when the list starts.
+    /// Outlives sessions, so a query set before login applies when the list
+    /// starts.
     room_list_query: watch::Sender<RoomListQuery>,
-    /// Audio settings, loaded from disk on first use.
     audio_settings: Option<AudioSettings>,
-    /// Video settings, loaded from disk on first use.
     video_settings: Option<crate::api::VideoSettings>,
-    /// The video encoders LiveKit has here, found on first use.
     video_encoders: Option<crate::call::VideoEncodersAvailable>,
-    /// Hot-plug watcher, started by the first `ListAudioDevices`.
     device_watcher: Option<twicecat_audio::DeviceWatcher>,
-    /// Open devices and the voice engine (mic test for now).
     audio_session: Option<AudioSession>,
-    /// The local user's call.
     call: Option<CallSession>,
-    /// Per-user volumes, shared with the call's participant reporting.
+    /// Shared with the call's participant reporting.
     user_volumes: UserVolumes,
-    /// Microphone mute and deafen requested for the call.
     mic_muted: bool,
     deafened: bool,
     /// Consecutive SFU reconnects of the current call.
     call_reconnects: u32,
-    /// Our call membership is gone from the room state: the microphone is
-    /// held (not sent) until it is back or the call ends.
+    /// Our call membership is gone from the room state: the microphone is held
+    /// (not sent) until it is back or the call ends.
     call_held: bool,
-    /// Whether the ringtone may play, and where; each session's ringer
-    /// follows it.
     ring_gate: watch::Sender<RingGate>,
     /// The devices of the call just left, closing once its leave cue has
-    /// played (see [`Engine::close_after_cue`]). Awaited before anything
-    /// opens devices again, so two sessions never overlap.
+    /// played. Awaited before anything opens devices again, so two sessions
+    /// never overlap.
     closing: Option<JoinHandle<()>>,
-    /// Screen captures: their ends, and a portal picker that is up.
     captures: video::Captures,
-    /// The daily update checks, while the user has them on.
     update_checks: Option<JoinHandle<()>>,
 }
 
-/// An OAuth login in progress. Its task builds the client, emits `OAuthUrl`,
-/// waits for the redirect, and returns the logged-in client; the engine then
-/// checks and persists the session (see [`Engine::on_oauth_done`]).
+/// An OAuth login waiting for the browser. The engine checks and persists the
+/// session of the client the task returns ([`Engine::on_oauth_done`]).
 struct PendingOAuth {
-    /// Fires the cancellation; taken by `CancelOAuth`.
     cancel: Option<oneshot::Sender<()>>,
-    /// A cancel (or shutdown) was requested. A login that still succeeds is
-    /// then discarded, not adopted.
+    /// A cancel or shutdown was requested: a login that still succeeds is
+    /// discarded, not adopted.
     cancelled: bool,
     task: JoinHandle<Result<Client, CoreError>>,
     /// What the user asked for; a bare name binds the returned account.
@@ -620,8 +551,8 @@ struct PendingOAuth {
     passphrase: Zeroizing<String>,
 }
 
-/// Waits for the pending OAuth task, or forever when there is none. Safe to
-/// drop and call again: awaiting a `JoinHandle` by reference loses nothing.
+/// Never resolves when there is none. Cancellation safe: awaiting a
+/// `JoinHandle` by reference loses nothing.
 async fn next_oauth(
     pending: &mut Option<PendingOAuth>,
 ) -> Result<Result<Client, CoreError>, tokio::task::JoinError> {
@@ -631,8 +562,7 @@ async fn next_oauth(
     }
 }
 
-/// The current call's next SFU notice, or forever without a call (or once
-/// its notices end).
+/// Never resolves without a call, or once its notices end.
 async fn next_media_notice(call: &mut Option<CallSession>) -> MediaNotice {
     match call {
         Some(call) => match call.notices.recv().await {
@@ -643,7 +573,6 @@ async fn next_media_notice(call: &mut Option<CallSession>) -> MediaNotice {
     }
 }
 
-/// How often the device watcher re-lists audio devices.
 const DEVICE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 fn audio_device(info: twicecat_audio::DeviceInfo) -> AudioDevice {
@@ -661,7 +590,6 @@ fn audio_devices(list: twicecat_audio::DeviceList) -> AudioDevices {
     }
 }
 
-/// Runs blocking work (keychain, file system) off the async threads.
 pub(super) async fn blocking<T, F>(f: F) -> Result<T, CoreError>
 where
     T: Send + 'static,
@@ -680,7 +608,6 @@ fn fs_err(_: impl std::any::Any) -> CoreError {
     CoreError::Storage("could not access the data directory".into())
 }
 
-/// Result of waiting on the session-change channel.
 enum Change {
     Got(SessionChange),
     Missed,
@@ -698,7 +625,6 @@ async fn next_change(active: &mut Option<Active>) -> Change {
     }
 }
 
-/// Finds the timeline item with this `TimelineItem::id`.
 async fn find_item(timeline: &Timeline, item_id: &str) -> Result<Arc<SdkTimelineItem>, CoreError> {
     timeline
         .items()
@@ -709,9 +635,8 @@ async fn find_item(timeline: &Timeline, item_id: &str) -> Result<Arc<SdkTimeline
         .ok_or(CoreError::ItemNotFound)
 }
 
-/// Queues a message, as a reply when it names the item to reply to.
+/// A refused reply target sends nothing.
 async fn send_task(timeline: Arc<Timeline>, message: OutgoingMessage) -> Result<(), CoreError> {
-    // Resolve the reply target first: a refused reply sends nothing.
     let reply_to = match &message.reply_to {
         None => None,
         Some(item_id) => {
@@ -737,8 +662,6 @@ async fn send_task(timeline: Arc<Timeline>, message: OutgoingMessage) -> Result<
         .map_err(|_| CoreError::Internal("the message could not be queued".into()))
 }
 
-/// Replaces the content of one of the user's own messages. The new content
-/// goes through the same `outgoing_content` (sanitizer and tag cap) as a send.
 async fn edit_task(
     timeline: Arc<Timeline>,
     item_id: String,
@@ -756,7 +679,6 @@ async fn edit_task(
         .map_err(|_| CoreError::Internal("the message could not be edited".into()))
 }
 
-/// Redacts a message. The reason is exposed only at the SDK call.
 async fn redact_task(
     timeline: Arc<Timeline>,
     item_id: String,
@@ -773,7 +695,6 @@ async fn redact_task(
         .map_err(|_| CoreError::Internal("the message could not be redacted".into()))
 }
 
-/// Adds the user's reaction to a message, or removes it when present.
 async fn react_task(
     timeline: Arc<Timeline>,
     item_id: String,
@@ -789,9 +710,9 @@ async fn react_task(
         .map_err(|_| CoreError::Internal("the reaction could not be sent".into()))
 }
 
-/// Answers a member search with the best matches among the joined members.
-/// The member list is fetched once per selection (`synced`); the search
-/// itself reads only the local store.
+/// Answers a member search with the best matches among the joined members. The
+/// list is fetched once per selection (`synced`); the search itself reads only
+/// the local store.
 async fn members_task(
     timeline: Arc<Timeline>,
     synced: Arc<OnceCell<()>>,
@@ -816,7 +737,6 @@ async fn members_task(
         })
         .collect();
     let members = rank_members(query.expose(), all);
-    // A dropped receiver just means nobody listens any more.
     let _ = events
         .send(CoreEvent::Members {
             room_id: RoomId::from(room.room_id().as_str()),
@@ -827,8 +747,8 @@ async fn members_task(
     Ok(())
 }
 
-/// The send handle of the failed local echo `item_id`, and whether the
-/// failure is unrecoverable (the request is parked until unwedged).
+/// The send handle of a failed local echo, and whether it is wedged
+/// (unrecoverable, parked until unwedged).
 async fn local_echo(timeline: &Timeline, item_id: &str) -> Result<(SendHandle, bool), CoreError> {
     let item = find_item(timeline, item_id).await?;
     let event = item.as_event().ok_or(CoreError::NotAllowed)?;
@@ -845,8 +765,7 @@ async fn local_echo(timeline: &Timeline, item_id: &str) -> Result<(SendHandle, b
     Ok((handle, wedged))
 }
 
-/// Sends a failed local echo again: unwedges it when needed, then re-enables
-/// the room's send queue, which a failure disabled.
+/// A failure disabled the room's send queue: it is enabled again here.
 async fn retry_task(timeline: Arc<Timeline>, item_id: String) -> Result<(), CoreError> {
     let (handle, wedged) = local_echo(&timeline, &item_id).await?;
     if wedged {
@@ -859,24 +778,22 @@ async fn retry_task(timeline: Arc<Timeline>, item_id: String) -> Result<(), Core
     Ok(())
 }
 
-/// Drops a local echo, then re-enables the room's send queue so that later
-/// messages go out.
+/// The send queue is enabled again even when the abort failed: it must not stay
+/// stuck.
 async fn discard_task(timeline: Arc<Timeline>, item_id: String) -> Result<(), CoreError> {
     let (handle, _) = local_echo(&timeline, &item_id).await?;
     let result = handle.abort().await;
-    // Enabled even when the abort failed: the queue must not stay stuck.
     timeline.room().send_queue().set_enabled(true);
     result
         .map(drop)
         .map_err(|_| CoreError::Internal("the message could not be discarded".into()))
 }
 
-/// Marks a back-pagination as running; at most one runs per selection.
-/// Dropping the permit frees the slot.
+/// At most one back-pagination runs per selection; dropping the permit frees
+/// the slot.
 pub(crate) struct PaginationPermit(Arc<AtomicBool>);
 
 impl PaginationPermit {
-    /// Takes the slot, or `None` while another pagination holds it.
     pub(crate) fn try_acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
         flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .ok()
@@ -890,8 +807,8 @@ impl Drop for PaginationPermit {
     }
 }
 
-/// Loads 20 older events, unless a pagination of this room is already
-/// running (then the request is dropped: the app asks again when idle).
+/// Dropped while a pagination of this room is already running: the app asks
+/// again when idle.
 async fn paginate_task(timeline: Arc<Timeline>, flag: Arc<AtomicBool>) -> Result<(), CoreError> {
     let Some(_permit) = PaginationPermit::try_acquire(&flag) else {
         return Ok(());
@@ -903,8 +820,6 @@ async fn paginate_task(timeline: Arc<Timeline>, flag: Arc<AtomicBool>) -> Result
         .map_err(|_| CoreError::Internal("older messages could not be loaded".into()))
 }
 
-/// Sends a read receipt for the newest event, and moves the read marker when
-/// asked.
 async fn mark_read_task(timeline: Arc<Timeline>, fully_read: bool) -> Result<(), CoreError> {
     let fail = |_| CoreError::Internal("the read receipt could not be sent".into());
     timeline
@@ -929,7 +844,6 @@ async fn move_marker_task(timeline: Arc<Timeline>) -> Result<(), CoreError> {
         .map_err(|_| CoreError::Internal("the read marker could not be moved".into()))
 }
 
-/// Tells the room whether the user is typing.
 async fn typing_task(timeline: Arc<Timeline>, typing: bool) -> Result<(), CoreError> {
     timeline
         .room()
@@ -938,7 +852,6 @@ async fn typing_task(timeline: Arc<Timeline>, typing: bool) -> Result<(), CoreEr
         .map_err(|_| CoreError::Internal("the typing notice could not be sent".into()))
 }
 
-/// The API state for an SDK back-pagination status.
 fn pagination_state(status: PaginationStatus) -> PaginationState {
     match status {
         PaginationStatus::Idle {
@@ -949,9 +862,7 @@ fn pagination_state(status: PaginationStatus) -> PaginationState {
     }
 }
 
-/// Forwards the back-pagination status of the room as `Pagination` events,
-/// the current value first. Ends with the selection (it is aborted) or when
-/// the receiver is gone.
+/// Forwards the back-pagination status of the room, the current value first.
 async fn forward_pagination(
     room_id: RoomId,
     timeline: Arc<Timeline>,
@@ -974,7 +885,6 @@ async fn forward_pagination(
     }
 }
 
-/// The typing users with the names the room's members have, if known.
 fn typing_users(ids: Vec<OwnedUserId>, names: &HashMap<OwnedUserId, String>) -> Vec<TypingUser> {
     ids.into_iter()
         .take(MAX_TYPING_USERS)
@@ -985,9 +895,9 @@ fn typing_users(ids: Vec<OwnedUserId>, names: &HashMap<OwnedUserId, String>) -> 
         .collect()
 }
 
-/// Forwards who else is typing in the room as `Typing` events: whoever
-/// already is when the room opens, then each change. Ends with the selection
-/// (it is aborted) or the sync.
+/// Forwards who else is typing: whoever already is when the room opens, then
+/// each change. Only the latest list matters; one replaced meanwhile is
+/// skipped.
 async fn forward_typing(
     room_id: RoomId,
     timeline: Arc<Timeline>,
@@ -995,13 +905,11 @@ async fn forward_typing(
     events: mpsc::Sender<CoreEvent>,
 ) {
     let room = timeline.room();
-    // Nobody typing when the room opens needs no event.
     let current = receiver.borrow_and_update().clone();
     let mut next = (!current.is_empty()).then_some(current);
     loop {
         let ids = match next.take() {
             Some(ids) => ids,
-            // Only the latest list matters; one replaced meanwhile is skipped.
             None => {
                 if receiver.changed().await.is_err() {
                     return;
@@ -1011,7 +919,6 @@ async fn forward_typing(
         };
         let mut names = HashMap::new();
         for id in ids.iter().take(MAX_TYPING_USERS) {
-            // A failed lookup just leaves the name out.
             if let Ok(Some(member)) = room.get_member_no_sync(id).await
                 && let Some(name) = member.display_name()
             {
@@ -1028,17 +935,15 @@ async fn forward_typing(
     }
 }
 
-/// Parses an event ID; a malformed one is refused.
 fn parse_event_id(id: &crate::api::EventId) -> Result<OwnedEventId, CoreError> {
     OwnedEventId::try_from(id.as_str()).map_err(|_| CoreError::NotAllowed)
 }
 
-/// Parses a user ID; a malformed one is refused.
 fn parse_user_id(id: &str) -> Result<OwnedUserId, CoreError> {
     OwnedUserId::try_from(id).map_err(|_| CoreError::NotAllowed)
 }
 
-/// A room the account knows, in one of `states`; `NotAllowed` in any other.
+/// `NotAllowed` when the room is in none of `states`.
 fn room_in(client: &Client, id: &RoomId, states: &[RoomState]) -> Result<Room, CoreError> {
     let room = client
         .get_room(&parse_room_id(id)?)
@@ -1092,15 +997,14 @@ impl Engine {
             session.stop().await;
         }
         self.cancel_oauth_and_wait().await;
-        // Stop sync and drop the client before the events sender so that, once
-        // the channel closes, the store is already released.
+        // Before the events sender goes, so that the store is already released
+        // once the channel closes.
         if let Some(mut active) = self.active.take() {
             active.stop_tasks().await;
         }
     }
 
     async fn emit(&self, event: CoreEvent) {
-        // A dropped receiver just means nobody listens any more.
         let _ = self.events.send(event).await;
     }
 
@@ -1126,13 +1030,12 @@ impl Engine {
                 }
             }
             Command::Logout => self.logout().await,
-            // Awaited here, not in the action set: it is a local store write,
-            // and a draft saved just before `Shutdown` must not be cut off.
+            // Awaited here, not in the action set: a draft saved just before
+            // `Shutdown` must not be cut off.
             Command::SaveDraft { room_id, draft } => {
                 self.save_draft(&room_id, draft.as_ref()).await
             }
             Command::LoginOAuth { server } => self.login_oauth(server).await,
-            // The task ends with `Cancelled`, which `on_oauth_done` reports.
             Command::CancelOAuth => {
                 if let Some(pending) = self.oauth.as_mut() {
                     pending.cancelled = true;
@@ -1148,8 +1051,6 @@ impl Engine {
             }
             Command::SendMessage { text } => self.send_message(&text).await,
             Command::SetRoomListQuery(query) => {
-                // The value is stored even with no forwarder listening; an
-                // unchanged query does not wake one.
                 self.room_list_query.send_if_modified(|current| {
                     let changed = *current != query;
                     if changed {
@@ -1164,23 +1065,19 @@ impl Engine {
                     .as_ref()
                     .and_then(|a| a.sync.as_ref())
                     .map(|s| s.more_rooms.clone());
-                // A full channel already has requests pending. With no sync
-                // there is no list, so this is a no-op.
+                // A full channel already has requests pending.
                 if let Some(more) = more {
                     let _ = more.try_send(());
                 }
             }
-            // Validated, bounded and deduplicated in `avatars`; the fetches run
-            // in tasks, so this never waits for the network.
             Command::FetchAvatars(ids) => match self.active.as_mut() {
                 Some(active) => active.avatars.request(ids, &active.fetcher, &self.events),
-                // No session to fetch with: every ID is unavailable.
                 None => answer_unavailable(ids, &self.events).await,
             },
             Command::Send(message) => {
                 let room_id = message.room_id.clone();
-                // A threaded message goes through the thread's timeline,
-                // which adds the relation.
+                // A threaded message goes through the thread's timeline, which
+                // adds the relation.
                 let root = match message.thread_root.as_ref().map(parse_event_id) {
                     None => None,
                     Some(Ok(root)) => Some(root),
@@ -1287,8 +1184,6 @@ impl Engine {
                 })
                 .await;
             }
-            // Network work runs in the security tasks, so `handle` never
-            // waits for it.
             Command::BootstrapCrossSigning { password } => match self.active.as_mut() {
                 Some(active) => {
                     let pause = active.sync.as_ref().map(|s| s.pause.clone());
@@ -1411,7 +1306,6 @@ impl Engine {
                 ),
                 None => self.not_logged_in(ActionKind::SignOutDevices).await,
             },
-            // Audio settings.
             Command::GetAudioSettings => {
                 let settings = self.audio_settings().await.clone();
                 self.emit(CoreEvent::AudioSettings(settings)).await;
@@ -1491,16 +1385,13 @@ impl Engine {
             Command::SetUserCleaning { user_id, cleaning } => {
                 let mut settings = self.audio_settings().await.clone();
                 settings.user_cleaning.insert(user_id, cleaning);
-                // Stored, echoed and applied to the call like any change.
                 self.store_audio_settings(settings.validated()).await;
             }
             Command::JoinCall { room_id, intent } => self.join_call(room_id, intent).await,
             Command::LeaveCall => {
                 if self.call.is_some() {
-                    // The only leave that plays the leave cue.
                     self.end_call(false, true).await;
                 } else {
-                    // No call, no cue: a repeated leave is silent.
                     self.emit(CoreEvent::Error(CoreError::NotInCall)).await;
                 }
             }
@@ -1541,8 +1432,8 @@ impl Engine {
             | Command::StartCameraPreview { .. }
             | Command::StopCameraPreview) => self.video_command(command).await,
             Command::StopMicTest => {
-                // Only a mic test: the app may still ask after it sent
-                // `JoinCall`, whose audio has replaced the test by then.
+                // The app may still ask after it sent `JoinCall`, whose audio
+                // has replaced the test by then.
                 if self
                     .audio_session
                     .as_ref()
@@ -1598,7 +1489,6 @@ impl Engine {
                 )
                 .await;
             }
-            // Handled in `run`.
             Command::Shutdown => {}
             Command::CreateRoom(request) => {
                 self.room_job(RoomId::from(""), ActionKind::Rooms, |_| {
@@ -1610,7 +1500,6 @@ impl Engine {
             Command::CreateDm { user_id } => {
                 self.room_job(RoomId::from(""), ActionKind::Rooms, |client| {
                     let user = parse_user_id(user_id.as_str())?;
-                    // A chat with oneself is not a DM.
                     if client.user_id() == Some(&user) {
                         return Err(CoreError::NotAllowed);
                     }
@@ -1723,8 +1612,7 @@ impl Engine {
     }
 
     /// Runs a room or profile request in the background, or answers why it
-    /// can't be. `make` checks the input and finds the rooms, in that order.
-    /// Says whether the job was queued.
+    /// can't be. Returns whether it was queued.
     async fn room_job(
         &mut self,
         room_id: RoomId,
@@ -1753,8 +1641,8 @@ impl Engine {
         }
     }
 
-    /// Leaves a room, closing its timeline when it is the open one. A leave
-    /// that is refused keeps the timeline open.
+    /// Closes the room's timeline when it is the open one, unless the leave
+    /// could not be queued.
     async fn leave_room(&mut self, room_id: RoomId) {
         let queued = self
             .room_job(room_id.clone(), ActionKind::Rooms, |client| {
@@ -1773,7 +1661,6 @@ impl Engine {
         }
     }
 
-    /// Starts reporting a room's settings, in place of the last room's.
     async fn open_room_details(&mut self, room_id: RoomId) {
         let result = match self.active.as_mut() {
             None => Err(CoreError::NotLoggedIn),
@@ -1797,9 +1684,9 @@ impl Engine {
         }
     }
 
-    /// Lists audio devices (blocking enumeration off the async threads) and,
-    /// the first time, starts the hot-plug watcher, which sends
-    /// `AudioDevices` again whenever the list changes.
+    /// The first call also starts the hot-plug watcher, which sends
+    /// `AudioDevices` again whenever the list changes. The watcher runs on a
+    /// plain thread, so its blocking send is fine.
     async fn list_audio_devices(&mut self) {
         match blocking(twicecat_audio::list_devices).await {
             Ok(Ok(list)) => {
@@ -1816,8 +1703,6 @@ impl Engine {
         if self.device_watcher.is_none() {
             let events = self.events.clone();
             let watcher = twicecat_audio::DeviceWatcher::spawn(DEVICE_POLL_INTERVAL, move |list| {
-                // A plain thread, not a runtime one, so blocking is fine; a
-                // closed channel means the engine is gone.
                 let _ = events.blocking_send(CoreEvent::AudioDevices(audio_devices(list)));
             });
             match watcher {
@@ -1827,9 +1712,9 @@ impl Engine {
         }
     }
 
-    /// The audio settings, loading them from disk on first use. A file that
-    /// cannot be used is reported once and replaced by the defaults in memory
-    /// (the file itself stays until the next save).
+    /// Loaded from disk on first use. A file that cannot be used is reported
+    /// once and replaced by the defaults in memory; the file itself stays until
+    /// the next save.
     async fn audio_settings(&mut self) -> &AudioSettings {
         if self.audio_settings.is_none() {
             let paths = self.config.data.clone();
@@ -1848,8 +1733,8 @@ impl Engine {
         self.audio_settings.as_ref().expect("loaded above")
     }
 
-    /// Adopts already validated settings, saves them, and echoes them back.
-    /// A failed save is reported; the settings still apply for this run.
+    /// Adopts already validated settings, saves them, and echoes them back. A
+    /// failed save is reported; the settings still apply for this run.
     async fn store_audio_settings(&mut self, settings: AudioSettings) {
         let paths = self.config.data.clone();
         let to_save = settings.clone();
@@ -1869,14 +1754,12 @@ impl Engine {
             self.emit(CoreEvent::Error(e)).await;
         }
         self.emit(CoreEvent::AudioSettings(settings.clone())).await;
-        // A running session follows; a device change reopens it.
         if let Some(session) = &self.audio_session
             && !session.apply(&settings)
         {
             match session.mode() {
                 Mode::MicTest { loopback } => self.start_mic_test(loopback).await,
-                // Rewiring a running call's media to new devices is a
-                // follow-up; the new devices are used from the next call.
+                // A running call's media is not rewired to new devices.
                 Mode::Call => {
                     self.emit(CoreEvent::Error(CoreError::Audio(
                         "the new audio devices are used from the next call".into(),
@@ -1887,7 +1770,9 @@ impl Engine {
         }
     }
 
-    /// Joins `room_id`'s call, leaving another call first.
+    /// Leaves another call first, without its leave cue: the new room's join
+    /// cue follows. The join cue plays only for a join that worked, not for a
+    /// repeat join, a reconnect or a failure.
     async fn join_call(&mut self, room_id: RoomId, intent: CallIntent) {
         let Some(active) = self.active.as_ref() else {
             self.emit(CoreEvent::Error(CoreError::NotLoggedIn)).await;
@@ -1896,7 +1781,6 @@ impl Engine {
         let client = active.client.clone();
         if let Some(call) = &self.call {
             if call.room_id == room_id {
-                // Already in this call: `Connected` again, and no join cue.
                 let encrypted = call.encrypted;
                 self.emit(CoreEvent::CallState(CallState::Connected {
                     room_id,
@@ -1905,14 +1789,11 @@ impl Engine {
                 .await;
                 return;
             }
-            // The gate stays closed from here: a ring still sounding (the
-            // one being answered) must not play while one call ends and
-            // the next begins.
+            // The gate stays closed from here: a ring still sounding must not
+            // play while one call ends and the next begins.
             self.update_ring_gate(true);
-            // No leave cue when switching: the new room's join cue follows.
             self.end_call(true, false).await;
         }
-        // Participants carry the per-user volumes.
         let volumes = crate::call::volumes_of(self.audio_settings().await);
         if let Ok(mut shared) = self.user_volumes.write() {
             *shared = volumes;
@@ -1920,10 +1801,9 @@ impl Engine {
         self.mic_muted = false;
         self.deafened = false;
         self.call_held = false;
-        // A reconnection count left by the last call would keep this one
-        // on "Reconnecting" after a short membership loss.
+        // A count left by the last call would keep this one on "Reconnecting"
+        // after a short membership loss.
         self.call_reconnects = 0;
-        // No ringtone while joining or in a call.
         self.update_ring_gate(true);
         self.emit(CoreEvent::CallState(CallState::Joining {
             room_id: room_id.clone(),
@@ -1946,7 +1826,6 @@ impl Engine {
                 if let Some(calls) = self.calls() {
                     calls.set_sent(&room_id, session.notification.clone());
                     if calls.take_ring(&room_id).is_some() {
-                        // Answered here.
                         self.emit(CoreEvent::RingingStopped {
                             room_id: room_id.clone(),
                         })
@@ -1954,8 +1833,6 @@ impl Engine {
                     }
                 }
                 self.call = Some(session);
-                // The one place the join cue plays: a join that worked, not
-                // a repeat join, a reconnect or a failure.
                 self.play_call_cue(Cue::Joined);
                 self.emit(CoreEvent::CallState(CallState::Connected {
                     room_id,
@@ -1964,7 +1841,6 @@ impl Engine {
                 .await;
             }
             Err(e) => {
-                // A failed join is silent: no join cue, no leave cue.
                 self.stop_call_audio().await;
                 self.update_ring_gate(false);
                 self.emit(CoreEvent::CallState(CallState::Left {
@@ -1977,8 +1853,8 @@ impl Engine {
         }
     }
 
-    /// Opens the audio devices for a call (replacing a mic test). Without
-    /// usable devices the call still joins, silent, and the error is shown.
+    /// Replaces a mic test. Without usable devices the call still joins,
+    /// silent, and the error is shown.
     async fn start_call_audio(&mut self) -> CallAudio {
         self.finish_closing().await;
         if let Some(session) = self.audio_session.take() {
@@ -2025,7 +1901,6 @@ impl Engine {
         }
     }
 
-    /// Closes the call's audio devices, if they are open.
     async fn stop_call_audio(&mut self) {
         self.finish_closing().await;
         if self
@@ -2038,7 +1913,7 @@ impl Engine {
         }
     }
 
-    /// Applies mute and deafen (deafen also mutes, as in Discord).
+    /// Deafen also mutes.
     fn apply_mute(&self) {
         let muted = effective_mute(self.mic_muted, self.deafened, self.call_held);
         if let Some(session) = &self.audio_session {
@@ -2050,8 +1925,8 @@ impl Engine {
         }
     }
 
-    /// Holds or releases our camera, screen share and its sound with the
-    /// call membership (the microphone is held by `apply_mute`).
+    /// Holds or releases our camera, screen share and its sound with the call
+    /// membership (the microphone is held by `apply_mute`).
     fn apply_hold(&mut self) {
         let held = self.call_held;
         if let Some(call) = &mut self.call {
@@ -2059,7 +1934,6 @@ impl Engine {
         }
     }
 
-    /// Reacts to the SFU connection of the current call.
     async fn on_media_notice(&mut self, notice: MediaNotice) {
         let Some(call) = &self.call else {
             return;
@@ -2075,7 +1949,6 @@ impl Engine {
                 .await;
             }
             MediaNotice::Reconnected => {
-                // Back in the same call: no join cue.
                 self.call_reconnects = 0;
                 if !self.call_held {
                     self.emit_connected(room_id).await;
@@ -2108,7 +1981,6 @@ impl Engine {
         }
     }
 
-    /// Reports the call as connected again.
     async fn emit_connected(&mut self, room_id: RoomId) {
         let encrypted = self.call.as_ref().is_some_and(|c| c.encrypted);
         self.emit(CoreEvent::CallState(CallState::Connected {
@@ -2120,7 +1992,7 @@ impl Engine {
 
     /// Ends the call because its connection or membership is lost for good:
     /// closes the SFU connection and the audio devices, so nothing more is
-    /// sent, and reports why.
+    /// sent.
     async fn fail_call(&mut self, room_id: RoomId, reason: &'static str) {
         self.call_held = false;
         if let Some(call) = self.call.take() {
@@ -2140,9 +2012,7 @@ impl Engine {
         .await;
     }
 
-    /// Tells the ringtone whether it may play (not `in_call`, the setting)
-    /// and where (output device, master volume). Settings not loaded yet
-    /// read as the defaults.
+    /// Settings not loaded yet read as the defaults.
     fn update_ring_gate(&self, in_call: bool) {
         let settings = self.audio_settings.clone().unwrap_or_default();
         let gate = RingGate::from_settings(&settings, in_call);
@@ -2153,12 +2023,10 @@ impl Engine {
         });
     }
 
-    /// The session's call watcher, while syncing.
     fn calls(&self) -> Option<&CallWatch> {
         self.active.as_ref()?.sync.as_ref().map(|s| &s.calls)
     }
 
-    /// Declines the ring in `room_id`, on every device of ours.
     async fn decline_call(&mut self, room_id: RoomId) {
         let Some(active) = self.active.as_ref() else {
             self.emit(CoreEvent::Error(CoreError::NotLoggedIn)).await;
@@ -2196,16 +2064,15 @@ impl Engine {
         }
     }
 
-    /// Leaves the current call, if any, silently: for shutdown, the end of a
-    /// session and logout (the user's own leave is `end_call(false, true)`).
+    /// Leaves silently: for shutdown, the end of a session and logout.
     async fn leave_call(&mut self) {
         self.end_call(false, false).await;
     }
 
-    /// Leaves the current call, if any; `joining_next` keeps the ringtone's
-    /// gate closed for the call joined right after. With `leave_sound` the
-    /// leave cue plays (when the settings allow it) and the devices close
-    /// once it has played, without delaying `Left`.
+    /// `joining_next` keeps the ringtone's gate closed for the call joined
+    /// right after. With `leave_sound` the leave cue plays (when the settings
+    /// allow it) and the devices close once it has played, without delaying
+    /// `Left`.
     async fn end_call(&mut self, joining_next: bool, leave_sound: bool) {
         self.call_held = false;
         if let Some(call) = self.call.take() {
@@ -2229,8 +2096,7 @@ impl Engine {
         }
     }
 
-    /// Plays `cue` in the call's audio if the settings allow it. Returns how
-    /// long it lasts when it was queued. A cue logs only its kind.
+    /// Returns how long the cue lasts when it was queued.
     fn play_call_cue(&self, cue: Cue) -> Option<Duration> {
         let sounds = self.audio_settings.as_ref()?.call_sounds;
         let volume = call_sounds::playable_volume(&sounds, cue)?;
@@ -2247,17 +2113,14 @@ impl Engine {
         Some(Duration::from_micros(micros))
     }
 
-    /// Closes the call's devices once a cue of `length` has played, in a
-    /// task, so the call's `Left` does not wait for it. The task is bounded
-    /// (`CUE_TAIL` after the cue, then `CLOSE_TIMEOUT` to close), and
-    /// everything that opens or ends audio awaits it first
-    /// ([`Engine::finish_closing`]).
+    /// Closes the call's devices in a task once a cue of `length` has played,
+    /// so `Left` does not wait for it. Everything that opens or ends audio
+    /// awaits that task first ([`Engine::finish_closing`]). The microphone
+    /// sends nothing meanwhile.
     fn close_after_cue(&mut self, length: Duration) {
         let Some(session) = self.audio_session.take() else {
             return;
         };
-        // The devices linger for the cue, but the microphone sends nothing
-        // and no level or stats are reported meanwhile.
         session.begin_closing();
         self.closing = Some(tokio::spawn(async move {
             tokio::time::sleep(length + CUE_TAIL).await;
@@ -2272,15 +2135,12 @@ impl Engine {
         }));
     }
 
-    /// Waits for the devices of a call just left to close (at most the cue's
-    /// length plus the closing bounds).
     async fn finish_closing(&mut self) {
         if let Some(task) = self.closing.take() {
             let _ = task.await;
         }
     }
 
-    /// Queues a notification settings change, or answers why it can't be.
     async fn notification_job(&self, room_id: RoomId, job: Result<notifications::Job, CoreError>) {
         let result = match (&self.active, job) {
             (None, _) => Err(CoreError::NotLoggedIn),
@@ -2300,12 +2160,9 @@ impl Engine {
         }
     }
 
-    /// Opens the microphone (and, with `loopback`, the speakers) and starts
-    /// reporting levels; replaces a running mic test.
+    /// Replaces a running mic test. Refused during a call or while joining,
+    /// when the running session is the call's audio.
     async fn start_mic_test(&mut self, loopback: bool) {
-        // Refused before the running session is touched: during a call it
-        // is the call's audio (also while joining, once the call's audio
-        // has started).
         let call_audio = self
             .audio_session
             .as_ref()
@@ -2348,8 +2205,7 @@ impl Engine {
         self.notification_job(room_id, job).await;
     }
 
-    /// Answers a Phase 4 action sent without a session. These actions belong
-    /// to no room, so `room_id` is empty.
+    /// For actions that belong to no room, so `room_id` is empty.
     async fn not_logged_in(&self, action: ActionKind) {
         self.emit(CoreEvent::ActionFailed {
             room_id: RoomId::from(""),
@@ -2359,17 +2215,15 @@ impl Engine {
         .await;
     }
 
-    /// Starts the security status forwarder of the new session.
+    /// Runs before the sync starts, so that no notification is missed.
     async fn start_security(&mut self) {
         if let Some(active) = self.active.as_mut() {
-            // Before the sync starts, so that no notification is missed.
             let spaces = active.rooms.subscribe_children();
             active.notifications =
                 Some(NotificationTasks::start(&active.client, &self.events, spaces).await);
             active.security.start(&active.client, &self.events);
             active.rooms.start(&active.client, &self.events);
             active.media.send_limits(&active.client, &self.events);
-            // Local echoes of uploads carry progress.
             active.client.send_queue().enable_upload_progress(true);
         }
     }
@@ -2401,8 +2255,6 @@ impl Engine {
         }
     }
 
-    /// Answers `FetchMedia` with `Media`. Network work runs in the media
-    /// tasks, so `handle` never waits on it.
     async fn fetch_media(&mut self, room_id: RoomId, item_id: String, size: MediaSize) {
         let found = self.media_item(&room_id, &item_id).await;
         let events = self.events.clone();
@@ -2447,8 +2299,8 @@ impl Engine {
         .await;
     }
 
-    /// Queues a file as a media message. Anything refused here sends nothing
-    /// (no request, no local echo); later failures arrive as `ActionFailed`.
+    /// Anything refused here sends nothing (no request, no local echo); later
+    /// failures arrive as `ActionFailed`.
     async fn send_attachment(&mut self, attachment: OutgoingAttachment) {
         let room_id = attachment.room_id.clone();
         let result = self.try_queue_attachment(attachment);
@@ -2466,7 +2318,6 @@ impl Engine {
         let limit = self.config.max_upload_bytes_override;
         let active = self.active.as_mut().ok_or(CoreError::NotLoggedIn)?;
         let mime = upload::validate(&attachment)?;
-        // Only a joined room takes a file.
         let joined = parse_room_id(&attachment.room_id)
             .ok()
             .and_then(|id| active.client.get_room(&id))
@@ -2496,7 +2347,6 @@ impl Engine {
             .queue_upload(&active.client, &self.events, limit, job)
     }
 
-    /// Answers `SaveMedia` with `MediaSaved` or `ActionFailed { Media, .. }`.
     async fn save_media(&mut self, room_id: RoomId, item_id: String, path: std::path::PathBuf) {
         let error = match self.media_item(&room_id, &item_id).await {
             Ok((msgtype, local_echo)) => match self.active.as_mut() {
@@ -2545,7 +2395,6 @@ impl Engine {
         .await;
     }
 
-    /// Why a new login cannot start now, if so.
     fn login_busy(&self) -> Option<CoreError> {
         if self.active.is_some() {
             Some(CoreError::Login("already logged in".into()))
@@ -2556,7 +2405,7 @@ impl Engine {
         }
     }
 
-    /// Starts an OAuth login; the outcome arrives through `on_oauth_done`.
+    /// The outcome arrives through `on_oauth_done`.
     async fn login_oauth(&mut self, server: String) {
         if let Some(e) = self.login_busy() {
             self.emit(CoreEvent::LoginFailed(e)).await;
@@ -2584,7 +2433,6 @@ impl Engine {
         let task_passphrase = passphrase.clone();
         let task = tokio::spawn(async move {
             let mut cancelled = cancelled;
-            // Dropping the build future on cancel abandons the network call.
             let client = tokio::select! {
                 c = build_client(&dir, &task_passphrase, ServerSpec::NameOrUrl(&task_server)) => c?,
                 _ = &mut cancelled => return Err(CoreError::Cancelled),
@@ -2602,8 +2450,9 @@ impl Engine {
         });
     }
 
-    /// Finishes an OAuth login: the same account binding and persistence as a
-    /// password login, then sync. On any failure the store directory goes.
+    /// The same account binding and persistence as a password login. On any
+    /// failure the store directory is removed; the removal waits for the
+    /// dropped client's stores to close (Windows cannot delete an open file).
     async fn on_oauth_done(
         &mut self,
         joined: Result<Result<Client, CoreError>, tokio::task::JoinError>,
@@ -2639,9 +2488,6 @@ impl Engine {
                 self.start_sync().await;
             }
             Err(e) => {
-                // The client is already dropped; its stores close shortly
-                // after, which the removal waits for (Windows cannot delete
-                // an open file).
                 let paths = self.config.data.clone();
                 let sid = pending.session_id;
                 let _ = blocking(move || paths.remove_session_store_dir(&sid)).await;
@@ -2650,8 +2496,9 @@ impl Engine {
         }
     }
 
-    /// On shutdown: cancels a pending OAuth login, waits (bounded) for its
-    /// task to release the client, and removes its store directory.
+    /// For shutdown. A task that does not end in time (stuck network call, or a
+    /// front end that stopped draining events) is aborted and awaited, so the
+    /// store is released before its directory is removed.
     async fn cancel_oauth_and_wait(&mut self) {
         self.cancel_oauth_and_wait_within(OAUTH_STOP_TIMEOUT).await;
     }
@@ -2664,9 +2511,6 @@ impl Engine {
         if let Some(cancel) = pending.cancel.take() {
             let _ = cancel.send(());
         }
-        // The task drops the client when it ends. If it does not end in time
-        // (stuck network call or a front end that stopped draining events),
-        // abort it and wait for the abort, so the store is released.
         match tokio::time::timeout(limit, &mut pending.task).await {
             Ok(Ok(Ok(client))) => self.discard_client(client).await,
             Ok(_) => {}
@@ -2681,8 +2525,7 @@ impl Engine {
     }
 
     /// Logs out a client whose login was cancelled after it succeeded (best
-    /// effort, bounded) and drops it, which releases its store. Nothing is
-    /// persisted.
+    /// effort, bounded). Nothing was persisted.
     async fn discard_client(&self, client: Client) {
         match tokio::time::timeout(OAUTH_STOP_TIMEOUT, client.logout()).await {
             Ok(Ok(())) => {}
@@ -2690,8 +2533,7 @@ impl Engine {
         }
     }
 
-    /// Stores `draft` as the composer draft of `room_id`, or removes it
-    /// (`None` or blank). Without a session or a known room, nothing happens.
+    /// `None` or a blank draft removes the stored one.
     async fn save_draft(&self, room_id: &RoomId, draft: Option<&Draft>) {
         let Some(active) = self.active.as_ref() else {
             return;
@@ -2711,7 +2553,6 @@ impl Engine {
         }
     }
 
-    /// Opens the timeline of `room_id`, replacing any previous selection.
     async fn select_room(&mut self, room_id: RoomId) -> Result<(), CoreError> {
         let active = self.active.as_mut().ok_or(CoreError::NotLoggedIn)?;
         let sdk_id = parse_room_id(&room_id)?;
@@ -2722,8 +2563,8 @@ impl Engine {
         if let Some(previous) = active.selected.take() {
             previous.close(&mut active.finishing).await;
         }
-        // Threaded replies belong to their thread's timeline (Q16); the
-        // builder from `RoomExt` keeps the read receipt tracking.
+        // Threaded replies belong to their thread's timeline; the builder from
+        // `RoomExt` keeps the read receipt tracking.
         let timeline = room
             .timeline_builder()
             .with_focus(TimelineFocus::Live {
@@ -2735,8 +2576,8 @@ impl Engine {
             .build()
             .await
             .map_err(|_| CoreError::Internal("could not open the room timeline".into()))?;
-        // Typing and receipts of the open room arrive through sliding sync
-        // only when the room is subscribed.
+        // Typing and receipts of the open room arrive through sliding sync only
+        // when the room is subscribed.
         let typing = match active.sync.as_ref() {
             Some(sync) => {
                 sync.service
@@ -2765,8 +2606,6 @@ impl Engine {
                 room_id: wrap_room.clone(),
                 diffs,
             },
-            // The draft follows the items, so a reply draft can find its
-            // message.
             draft
                 .map(|draft| CoreEvent::DraftLoaded {
                     room_id: room_id.clone(),
@@ -2776,8 +2615,6 @@ impl Engine {
                 .collect(),
         ));
         let timeline = Arc::new(timeline);
-        // Both forwarders live in the action set, so they end with the
-        // selection.
         let mut tasks = JoinSet::new();
         tasks.spawn(forward_pagination(
             room_id.clone(),
@@ -2801,7 +2638,7 @@ impl Engine {
             paginating: Arc::new(AtomicBool::new(false)),
             thread: None,
         });
-        // A DM with exactly one other user shows that user's trust (Q10).
+        // A DM with exactly one other user shows that user's trust.
         if let Some(peer) = security::dm_peer_of(&room, active.client.user_id()) {
             active.security.watch_user_trust(
                 &active.client,
@@ -2812,9 +2649,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Runs an action on the selected room's timeline in the background, or
-    /// reports `ActionFailed` when there is no session or `room_id` is not the
-    /// selected room.
+    /// Runs an action on the selected room's timeline in the background.
+    /// `ActionFailed` when `room_id` is not the selected room.
     async fn run_action<F, Fut>(&mut self, room_id: RoomId, action: ActionKind, work: F)
     where
         F: FnOnce(Arc<Timeline>) -> Fut,
@@ -2824,9 +2660,8 @@ impl Engine {
             .await;
     }
 
-    /// Like [`Self::run_action`] on the timeline `target` names: the room's,
-    /// or the open thread's. A target that is not there (no open thread, or
-    /// another one) fails the action.
+    /// Like [`Self::run_action`] on the timeline `target` names; a target that
+    /// is not open fails the action.
     async fn run_action_on<F, Fut>(
         &mut self,
         room_id: RoomId,
@@ -2854,7 +2689,6 @@ impl Engine {
         self.fail(room_id, action, error).await;
     }
 
-    /// Answers a command with `ActionFailed`.
     async fn fail(&self, room_id: RoomId, action: ActionKind, error: CoreError) {
         self.emit(CoreEvent::ActionFailed {
             room_id,
@@ -2864,8 +2698,9 @@ impl Engine {
         .await;
     }
 
-    /// Opens the thread rooted at `root` in the selected room, closing the
-    /// open one. The thread's items arrive as `ThreadDiff`s.
+    /// Closes the open thread. A new thread timeline is empty until it
+    /// paginates once: the root and the replies the sync did not bring come
+    /// from there.
     async fn open_thread(&mut self, room_id: RoomId, root: crate::api::EventId) {
         let result = match self.active.as_mut() {
             None => Err(CoreError::NotLoggedIn),
@@ -2889,14 +2724,11 @@ impl Engine {
             }
         };
         match result {
-            // A new thread timeline is empty until it paginates once: the
-            // root and the replies the sync did not bring come from there.
             Ok(()) => self.paginate_thread(room_id, root).await,
             Err(error) => self.fail(room_id, ActionKind::Thread, error).await,
         }
     }
 
-    /// Closes the open thread, if any.
     async fn close_thread(&mut self) {
         let Some(active) = self.active.as_mut() else {
             return self
@@ -2908,7 +2740,8 @@ impl Engine {
         }
     }
 
-    /// Loads older events of the open thread.
+    /// Without an open thread the action fails before it runs, so the default
+    /// flag is never used.
     async fn paginate_thread(&mut self, room_id: RoomId, root: crate::api::EventId) {
         let parsed = parse_event_id(&root);
         let events = self.events.clone();
@@ -2920,7 +2753,6 @@ impl Engine {
             .and_then(|s| s.thread.as_ref())
             .map(|t| (t.paginating.clone(), t.cancelled()))
             .unwrap_or_else(|| (Arc::default(), tokio::sync::watch::channel(false).1));
-        // Without an open thread the action below fails before it runs.
         match parsed {
             Ok(id) => {
                 self.run_action_on(
@@ -2937,7 +2769,6 @@ impl Engine {
         }
     }
 
-    /// Sends a text message to the selected room.
     async fn send_message(&self, text: &MessageText) {
         let Some(active) = self.active.as_ref() else {
             self.emit(CoreEvent::Error(CoreError::NotLoggedIn)).await;
@@ -2947,7 +2778,6 @@ impl Engine {
             self.emit(CoreEvent::Error(CoreError::NoRoomSelected)).await;
             return;
         };
-        // The text is exposed only here, where the SDK needs it.
         let content = RoomMessageEventContent::text_plain(text.expose());
         if selected.timeline.send(content.into()).await.is_err() {
             let error = CoreError::Internal("the message could not be queued".into());
@@ -2956,7 +2786,7 @@ impl Engine {
         }
     }
 
-    /// Picks the server: override, then the command's, then the MXID's.
+    /// Precedence: the override, then the command's, then the user ID's.
     fn pick_server(&self, username: &str, server: Option<String>) -> Result<String, CoreError> {
         if let Some(s) = self.config.homeserver_override.clone().or(server) {
             return Ok(s);
@@ -3024,9 +2854,14 @@ impl Engine {
             .await
     }
 
-    /// Checks a freshly logged-in client (password or OAuth) and persists its
-    /// session. `username` is what the user typed for a password login; OAuth
-    /// has none.
+    /// Checks a freshly logged-in client and persists its session. `username`
+    /// is what the user typed for a password login; OAuth has none.
+    ///
+    /// A homeserver must not choose which account's record we overwrite, so the
+    /// returned user ID must name the account asked for, and its server name
+    /// must be served by the homeserver we talked to. Until both hold nothing
+    /// is persisted, and no logout is sent either: the caller removes the store
+    /// directory.
     async fn adopt_login(
         &self,
         client: Client,
@@ -3035,15 +2870,9 @@ impl Engine {
         session_id: &str,
         passphrase: Zeroizing<String>,
     ) -> Result<(Active, CoreEvent), CoreError> {
-        // Never talk to a homeserver that fails the policy, not even to log
-        // out: drop the local session only (the caller removes the store dir).
         ensure_homeserver_after_login(&client)?;
 
-        // A homeserver must not choose which account's record we overwrite:
-        // check before anything is persisted. No logout is sent to it either.
-        // The returned user ID must name the account asked for, and its server
-        // name must be served by the homeserver we actually talked to. A bare
-        // server name (no `://`) means the client was built by discovery from
+        // A bare server name means the client was built by discovery from
         // exactly that name.
         let typed_server = (!server.contains("://")).then_some(server);
         let returned = client.user_id().map(ToString::to_string);
@@ -3142,10 +2971,9 @@ impl Engine {
         ))
     }
 
-    /// Looks for a stored record of `user_id`. `Ok(None)` if there is none (or
-    /// it is unreadable and so unusable anyway); `Ok(Some(session_id))` if it
-    /// is for the same homeserver origin, so the new login may replace it;
-    /// `Err(WRONG_ACCOUNT)` if it is for another homeserver.
+    /// The session ID of a stored record the new login may replace. `None` when
+    /// there is none or it is unreadable; `WRONG_ACCOUNT` when it is for
+    /// another homeserver.
     async fn existing_record_session(
         &self,
         user_id: &str,
@@ -3264,13 +3092,12 @@ impl Engine {
         )))
     }
 
-    /// Builds and starts the sync service and the event forwarders.
     async fn start_sync(&mut self) {
         if self.active.is_none() {
             return;
         }
-        // The ringtone's gate needs the stored settings (ringtone on or
-        // off, device, volume) before the first ring can arrive.
+        // The ringtone's gate needs the stored settings before the first ring
+        // can arrive.
         let _ = self.audio_settings().await;
         let Some(active) = self.active.as_ref() else {
             return;
@@ -3348,7 +3175,6 @@ impl Engine {
         }
     }
 
-    /// Leaves the call and stops the mic test, when the session ends.
     async fn end_session_audio(&mut self) {
         self.leave_call().await;
         self.finish_closing().await;
@@ -3357,12 +3183,12 @@ impl Engine {
         }
     }
 
+    /// Refreshed tokens must reach the keychain, or the next start restores a
+    /// revoked refresh token.
     async fn rewrite_record(&mut self) {
         let Some(active) = self.active.as_mut() else {
             return;
         };
-        // Refreshed tokens (Matrix or OAuth) must reach the keychain, or the
-        // next start restores a revoked refresh token.
         match active
             .client
             .session()
@@ -3377,7 +3203,6 @@ impl Engine {
         }
     }
 
-    /// Deletes the record, the last-account marker, and the store directory.
     async fn delete_local(&self, record: &SessionRecord) {
         let secrets = self.secrets.clone();
         let paths = self.config.data.clone();
@@ -3415,13 +3240,12 @@ impl Engine {
     }
 }
 
-/// The microphone is not sent while muted, deafened, or while our call
-/// membership is gone (`held`).
+/// `held`: our call membership is gone.
 fn effective_mute(mic_muted: bool, deafened: bool, held: bool) -> bool {
     mic_muted || deafened || held
 }
 
-/// Why a notice ends the call (`None`: it does not).
+/// `None`: the notice does not end the call.
 fn failure_reason(notice: &MediaNotice) -> Option<&'static str> {
     match notice {
         MediaNotice::Disconnected => Some("the call server connection was lost"),

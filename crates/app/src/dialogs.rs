@@ -1,11 +1,6 @@
-//! System dialogs and the clipboard behind traits, so `update` never opens a
-//! window or touches the desktop and tests use fakes (plan Q8, Q9, Tasks 9
-//! and 10).
-//!
-//! The real implementation asks the desktop for a save or open dialog (the
-//! XDG portal on Linux) parented to the app window. The path a save dialog
-//! returns is what the user chose; nothing the sender wrote is ever joined
-//! onto it. The clipboard is read by `arboard` on a worker thread.
+//! System dialogs and the clipboard behind traits, so `update` never touches the
+//! desktop and tests use fakes. Nothing the sender wrote is ever joined onto a
+//! path the user chose.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -18,28 +13,24 @@ use twicecat_core::api::MessageText;
 
 use crate::blocking;
 
-/// What the app asks the desktop to show.
 pub trait Dialogs: Send {
-    /// A save dialog proposing `suggested_name`. The task yields the chosen
-    /// path, or `None` when the user cancelled. The name is already
-    /// sanitised by [`crate::media::suggested_file_name`].
+    /// `None` when the user cancelled. The name must already be sanitised by
+    /// [`crate::media::suggested_file_name`].
     fn save_file(&self, suggested_name: &str) -> Task<Option<PathBuf>>;
 
-    /// A dialog to choose files to send. The task yields the chosen paths,
-    /// empty when the user cancelled.
+    /// Empty when the user cancelled.
     fn pick_files(&self) -> Task<Vec<PathBuf>>;
 
-    /// A dialog to choose one picture (a room picture). The task yields the
-    /// chosen path, or `None` when the user cancelled.
+    /// `None` when the user cancelled.
     fn pick_image(&self) -> Task<Option<PathBuf>>;
 }
 
-/// The desktop's own dialogs through `rfd`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemDialogs;
 
-/// Builds a dialog parented to the oldest window, when there is one, and
-/// runs `show` on it.
+/// Runs `show` on a dialog parented to the oldest window, when there is one. The
+/// parent is read on the window thread; the dialog itself runs as an ordinary
+/// future.
 fn parented<T: Send + 'static>(
     title: &'static str,
     file_name: Option<String>,
@@ -71,8 +62,6 @@ fn parented<T: Send + 'static>(
 
 impl Dialogs for SystemDialogs {
     fn save_file(&self, suggested_name: &str) -> Task<Option<PathBuf>> {
-        // The parent is read on the window thread (`window::run`); the
-        // dialog itself then runs as an ordinary future.
         parented("Save file", Some(suggested_name.to_owned()), |dialog| {
             Box::pin(async move { dialog.save_file().await.map(|h| h.path().to_path_buf()) })
         })
@@ -105,25 +94,22 @@ impl Dialogs for SystemDialogs {
     }
 }
 
-/// The largest clipboard image the app takes, in bytes of RGBA pixels.
+/// In bytes of RGBA pixels.
 pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 
-/// What the clipboard held. `Debug` shows the kind and sizes only.
+/// `Debug` shows the kind and sizes only.
 #[derive(Clone)]
 pub enum ClipboardContent {
-    /// A picture as 8-bit RGBA pixels.
+    /// 8-bit RGBA pixels.
     Image {
-        /// Width in pixels.
         width: u32,
-        /// Height in pixels.
         height: u32,
         /// `width * height * 4` bytes.
         rgba: Arc<Vec<u8>>,
     },
-    /// Text.
     Text(MessageText),
-    /// Nothing the app could read: empty, another kind of data, or an error.
-    /// The caller falls back to the window system's own text paste.
+    /// Empty, another kind of data, or an error. The caller falls back to the
+    /// window system's own text paste.
     Unavailable,
 }
 
@@ -137,14 +123,11 @@ impl fmt::Debug for ClipboardContent {
     }
 }
 
-/// Reads the system clipboard.
 pub trait Clipboard: Send {
-    /// A task that yields what the clipboard holds now: a picture first,
-    /// then text.
+    /// A picture first, then text.
     fn read(&self) -> Task<ClipboardContent>;
 }
 
-/// The clipboard through `arboard`, read on a worker thread.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClipboard;
 
@@ -158,7 +141,6 @@ impl Clipboard for SystemClipboard {
     }
 }
 
-/// `arboard`'s picture, then its text. Any error is `Unavailable`.
 fn read_system() -> ClipboardContent {
     let Ok(mut clipboard) = arboard::Clipboard::new() else {
         return ClipboardContent::Unavailable;
@@ -185,15 +167,13 @@ fn read_system() -> ClipboardContent {
     }
 }
 
-/// Asks the system to open a saved file with its default program. `true`
-/// when the handler started. Callers ask the user first, with a warning for
-/// a file that may run code (see [`crate::media::may_run_code`]).
+/// `true` when the handler started. Callers ask the user first, with a warning
+/// for a file that may run code (see [`crate::media::may_run_code`]).
 pub fn open_file(path: &Path) -> bool {
     open::that_detached(path).is_ok()
 }
 
-/// Asks the system to show a folder in the file manager. `true` when the
-/// handler started. Like [`open_file`], this starts a process: run it inside a
+/// `true` when the handler started. This starts a process: run it inside a
 /// `Task`, never in `update`.
 pub fn open_folder(path: &Path) -> bool {
     open::that_detached(path).is_ok()

@@ -1,9 +1,8 @@
-//! Call and audio commands of `twicecat-cli`: parsing, settings edits, and
-//! the call shown in the terminal. Pure apart from what the caller prints
-//! and sends, so most of it is unit-tested.
+//! Call and audio commands of `twicecat-cli`, and the call shown in the
+//! terminal.
 //!
-//! A terminal reports key presses, not releases, so `/ptt` toggles
-//! transmitting instead of holding it.
+//! A terminal reports key presses, not releases, so `/ptt` toggles transmitting
+//! instead of holding it.
 
 mod parse;
 mod show;
@@ -14,30 +13,27 @@ use std::time::{Duration, Instant};
 use twicecat_core::api::{
     AudioDevices, AudioSettings, CallEndReason, CallIntent, CallState, Command, CoreEvent,
     EnhancerBackend, InputLevel, InputMode, ListDiff, Participant, RoomId, RoomSummary,
-    SoundSource, UserId,
+    SoundSource, UserId, defaults,
 };
 
 pub(crate) use self::parse::{CallCmd, CleanArg, GateArg, SoundsArg, parse};
 use self::show::{person, room_label};
 use super::{resolve_room, sanitize};
 
-/// Push-to-talk release tail when `/gate ptt` gives none and none is set.
-const DEFAULT_RELEASE_MS: u32 = 200;
 /// How often the mic test prints a level line.
 const LEVEL_EVERY: Duration = Duration::from_secs(1);
 
-/// What the CLI knows about calls and audio.
 #[derive(Default)]
 pub(crate) struct Calls {
     settings: Option<AudioSettings>,
     devices: AudioDevices,
-    /// Print the next `AudioDevices` / `AudioSettings` (asked for).
+    /// Asked for: print the next one that arrives.
     show_devices: bool,
     show_settings: bool,
-    /// The room of our call (joining, in it, or reconnecting).
+    /// Set while joining, in the call, and reconnecting.
     call: Option<RoomId>,
     participants: Vec<Participant>,
-    /// Devices in each room's call, for `/rooms`.
+    /// Devices in each room's call.
     counts: HashMap<String, u32>,
     ringing: BTreeSet<String>,
     last_ring: Option<RoomId>,
@@ -46,11 +42,10 @@ pub(crate) struct Calls {
     transmitting: bool,
     mic_test: bool,
     last_level: Option<Instant>,
-    /// Where other voices were cleaned, from the last stats.
+    /// As the last stats said.
     remote_cleaning: Option<EnhancerBackend>,
 }
 
-/// The commands to send and the lines to print for one input or event.
 #[derive(Debug, Default)]
 pub(crate) struct Reply {
     pub commands: Vec<Command>,
@@ -80,19 +75,19 @@ impl Reply {
     }
 }
 
-/// A room by its `/rooms` index or ID; any `!room:server` ID is taken as
-/// given, so a room can be called before it shows up in the list.
+/// By `/rooms` index or ID. Any `!room:server` ID is taken as given, so a room
+/// can be called before it shows up in the list.
 fn pick_room(rooms: &[RoomSummary], arg: &str) -> Option<RoomId> {
     resolve_room(rooms, arg).or_else(|| arg.starts_with('!').then(|| RoomId::from(arg)))
 }
 
 impl Calls {
-    /// The number of devices in `room`'s call, as last reported.
+    /// Devices in `room`'s call, as last reported.
     pub(crate) fn count(&self, room: &RoomId) -> u32 {
         self.counts.get(room.as_str()).copied().unwrap_or(0)
     }
 
-    /// Handles one command. `selected` is the open room.
+    /// `selected` is the open room.
     pub(crate) fn command(
         &mut self,
         cmd: CallCmd,
@@ -231,7 +226,7 @@ impl Calls {
                     }
                     (GateArg::Auto, InputMode::PushToTalk { .. }) => InputMode::VoiceActivity {
                         automatic: true,
-                        threshold_db: -50.0,
+                        threshold_db: defaults::VAD_THRESHOLD_DB,
                     },
                     (GateArg::Threshold(threshold_db), _) => InputMode::VoiceActivity {
                         automatic: false,
@@ -242,7 +237,7 @@ impl Calls {
                             InputMode::PushToTalk {
                                 release_delay_ms, ..
                             } => release_delay_ms,
-                            InputMode::VoiceActivity { .. } => DEFAULT_RELEASE_MS,
+                            InputMode::VoiceActivity { .. } => defaults::PTT_RELEASE_DELAY_MS,
                         }),
                         toggle,
                     },
@@ -342,8 +337,8 @@ impl Calls {
         }
     }
 
-    /// Changes the settings and sends them whole; the core echoes the
-    /// effective value, which is printed.
+    /// Sends the settings whole; the core echoes the effective value, which is
+    /// printed.
     fn edit(&mut self, change: impl FnOnce(&mut AudioSettings)) -> Reply {
         let Some(settings) = &self.settings else {
             self.show_settings = true;
@@ -380,8 +375,7 @@ impl Calls {
         })
     }
 
-    /// Handles a call or audio event; returns the lines to print. Other
-    /// events are ignored.
+    /// Returns the lines to print.
     pub(crate) fn event(&mut self, event: CoreEvent, rooms: &[RoomSummary]) -> Vec<String> {
         match event {
             CoreEvent::CallState(state) => self.call_state(state, rooms),
@@ -614,7 +608,7 @@ mod tests {
         assert_eq!(
             update(&reply).input_mode,
             InputMode::PushToTalk {
-                release_delay_ms: DEFAULT_RELEASE_MS,
+                release_delay_ms: defaults::PTT_RELEASE_DELAY_MS,
                 toggle: false,
             }
         );

@@ -1,14 +1,7 @@
-//! cpal's streams (Windows, macOS, and Linux without a PipeWire daemon),
-//! opened on the processing thread: cpal streams are not `Send` on every
-//! platform, so they live and die there. The callbacks only convert samples
-//! and move them through lock-free rings.
-//!
-//! A stream whose device goes away, or that follows the default when the
-//! default changes, is reopened there between frames ([`Devices`],
-//! `super::reroute`): WASAPI never moves a stream itself. On Windows the
-//! default devices are the *communications* ones (`crate::wasapi`), and the
-//! echo reference ([`IoConfig::echo_reference`]) is WASAPI's loopback of the
-//! output device: everything it plays, mixed by the system.
+//! cpal's streams, opened on the processing thread because they are not `Send`
+//! on every platform; on Windows our own WASAPI client is tried first. A stream
+//! whose device goes away, or that follows a default that changes, is reopened
+//! there between frames (`super::reroute`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,7 +23,6 @@ use crate::pipeline::{
     playback_ring_len,
 };
 
-/// Calls `$build::<T>(...)` for the sample type of `$format`.
 macro_rules! by_format {
     ($format:expr, $build:ident($($arg:expr),*)) => {
         match $format {
@@ -45,8 +37,7 @@ macro_rules! by_format {
     };
 }
 
-/// The processing thread's body: opens the streams, reports what opened on
-/// `ready`, then processes until `stop`, reopening streams as needed.
+/// The processing thread's body; reports what opened on `ready`.
 pub(super) fn run(
     config: IoConfig,
     processor: impl FrameProcessor,
@@ -55,8 +46,6 @@ pub(super) fn run(
     events: mpsc::Sender<IoEvent>,
     ready: mpsc::SyncSender<Result<IoInfo, AudioError>>,
 ) {
-    // Everything that runs on this thread (the processor included) treats
-    // denormals as zero; see `denormals`.
     crate::denormals::flush_denormals_on_this_thread();
     counters.set_processing_thread();
     let mut devices = Devices::new(config, counters.clone(), events.clone());
@@ -103,8 +92,7 @@ pub(super) fn run(
     let _ = ready.send(Ok(info));
     let mut pipeline = Pipeline::new(capture, playback, processor, counters);
     pipeline.set_echo_reference(reference);
-    // Registered on this thread, which owns its COM objects; the callback
-    // only sets flags and wakes the thread.
+    // Registered on this thread, which owns its COM objects.
     #[cfg(target_os = "windows")]
     let _watch = {
         let reroute = devices.reroute.clone();
@@ -122,35 +110,28 @@ pub(super) fn run(
     if let Some(handle) = raised {
         let _ = audio_thread_priority::demote_current_thread_from_real_time(handle);
     }
-    // The streams stop when dropped, on the thread that created them.
+    // On the thread that created them.
     drop(devices);
 }
 
-/// The least time between two reopenings of one direction, so a device
-/// that fails as soon as it opens is not reopened in a loop.
+/// So a device that fails as soon as it opens is not reopened in a loop.
 const REOPEN_INTERVAL: Duration = Duration::from_millis(500);
 
-/// How often a displaced stream (on the default instead of the chosen
-/// device, or on none) looks for a way back without being told devices
-/// changed: macOS and Linux without PipeWire have no device notifications
-/// here, and on Windows a stream can fail where none follows (a device held
-/// in exclusive mode, the microphone denied). Each look lists devices on
-/// the processing thread, so not often.
+/// How often a displaced stream looks for a way back unprompted: macOS and
+/// Linux have no device notifications here, and on Windows a stream can fail
+/// where none follows (exclusive mode, the microphone denied). Each look lists
+/// devices on the processing thread, so not often.
 const DISPLACED_RECHECK: Duration = Duration::from_secs(5);
 
-/// A playback stream as opened: its side, what it is, and the echo
-/// reference on the same device (Windows) if asked for.
+/// With the echo reference on the same device, if asked for (Windows).
 type OpenedPlayback = (PlaybackSide, StreamInfo, Option<(CaptureSide, StreamInfo)>);
 
-/// A running stream, kept until it is dropped: cpal's, or on Windows our
-/// own WASAPI client's.
 enum Held {
     Cpal(#[allow(dead_code, reason = "held to keep the stream running")] cpal::Stream),
     #[cfg(target_os = "windows")]
     Own(#[allow(dead_code, reason = "held to keep the stream running")] crate::wasapi::Stream),
 }
 
-/// Which kind of stream our WASAPI client opens.
 #[cfg(target_os = "windows")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Own {
@@ -159,8 +140,7 @@ enum Own {
     Loopback,
 }
 
-/// The pipeline's end of a stream our WASAPI client opened (48 kHz: Windows
-/// converts to and from the device's format).
+/// The pipeline's end of a stream our WASAPI client opened, always at 48 kHz.
 #[cfg(target_os = "windows")]
 enum OwnSide {
     Capture(rtrb::Consumer<f32>),
@@ -184,8 +164,8 @@ impl OwnSide {
     }
 }
 
-/// The open streams and what is needed to reopen them. Lives on the
-/// processing thread.
+/// The open streams and what is needed to reopen them. Pairs are (playback,
+/// capture).
 struct Devices {
     host: cpal::Host,
     config: IoConfig,
@@ -194,15 +174,14 @@ struct Devices {
     reroute: Arc<Reroute>,
     capture: Option<Held>,
     playback: Option<Held>,
-    /// Windows' loopback of the playback device (the echo reference).
+    /// The echo reference: Windows' loopback of the playback device.
     loopback: Option<Held>,
-    /// The device each direction's stream is on (playback, capture).
+    /// The device each stream is on.
     open_on: [Option<String>; 2],
-    /// When each direction (playback, capture) was last reopened.
     last_reopen: [Option<Instant>; 2],
-    /// When each direction was last checked for a way back while displaced.
+    /// While displaced, for a way back.
     last_check: [Option<Instant>; 2],
-    /// Whether the last reopening of each direction failed (reported once).
+    /// Whether the last reopening failed (reported once).
     failed: [bool; 2],
 }
 
@@ -224,7 +203,6 @@ impl Devices {
         }
     }
 
-    /// Opens and starts the capture stream.
     fn open_capture(&mut self) -> Result<(CaptureSide, StreamInfo), AudioError> {
         let (device, placement) = self.pick(true)?;
         #[cfg(target_os = "windows")]
@@ -255,8 +233,6 @@ impl Devices {
         Ok((side, info))
     }
 
-    /// Opens and starts the playback stream, with the echo reference on the
-    /// same device when asked for (Windows).
     fn open_playback(&mut self) -> Result<OpenedPlayback, AudioError> {
         let (device, placement) = self.pick(false)?;
         #[cfg(target_os = "windows")]
@@ -292,9 +268,8 @@ impl Devices {
         Ok((side, info, reference))
     }
 
-    /// The configured device for `input`, else the default, and where that
-    /// puts the stream. Falling back is reported when it happens, not again
-    /// on each reopening while the stream stays there.
+    /// The configured device, else the default. Falling back is reported when
+    /// it happens, not again on each reopening while the stream stays there.
     fn pick(&self, input: bool) -> Result<(cpal::Device, Placement), AudioError> {
         let id = if input {
             self.config.input_device.as_deref()
@@ -309,15 +284,13 @@ impl Devices {
         Ok((device, placement))
     }
 
-    /// Records where a direction's stream now runs.
     fn placed(&mut self, input: bool, placement: Placement, info: &StreamInfo) {
         self.reroute.placed(input, placement);
         self.open_on[usize::from(input)] = Some(info.device_id.clone());
     }
 
-    /// Windows: the echo reference when asked for, the loopback of the
-    /// playback `device`: through our client, else cpal's. Best effort: a
-    /// device that cannot be looped back still plays, without a reference.
+    /// Best effort: a device that cannot be looped back still plays, without a
+    /// reference.
     #[cfg(target_os = "windows")]
     fn open_reference(&mut self, device: &cpal::Device) -> Option<(CaptureSide, StreamInfo)> {
         if !self.config.echo_reference {
@@ -350,9 +323,8 @@ impl Devices {
         Ok((reference, reference_info))
     }
 
-    /// Windows: opens `device` through our own WASAPI client (streams marked
-    /// as calls; `crate::wasapi`), unless `TWICECAT_AUDIO_BACKEND=cpal`.
-    /// `None` when it cannot, and cpal then opens the device instead.
+    /// Through our own WASAPI client, unless `TWICECAT_AUDIO_BACKEND=cpal`.
+    /// `None` when it cannot, and cpal opens the device instead.
     #[cfg(target_os = "windows")]
     fn open_own(
         &self,
@@ -408,9 +380,8 @@ impl Devices {
         }
     }
 
-    /// Between frames: reopens what was asked for (at most every
-    /// [`REOPEN_INTERVAL`] per direction), after checking whether a
-    /// displaced stream can go back.
+    /// Between frames: reopens what was asked for, at most every
+    /// [`REOPEN_INTERVAL`] per direction.
     fn maintain<P: FrameProcessor>(&mut self, pipeline: &mut Pipeline<P>) {
         for input in [false, true] {
             let wanted = if input {
@@ -453,7 +424,6 @@ impl Devices {
         }
     }
 
-    /// Whether the stream for `input` is on the current default device.
     fn on_default(&self, input: bool) -> bool {
         let default = default_device(&self.host, input)
             .and_then(|d| d.id().ok())
@@ -461,8 +431,8 @@ impl Devices {
         default.is_some() && default == self.open_on[usize::from(input)]
     }
 
-    /// Whether a displaced stream has somewhere better to be: the chosen
-    /// device is back, or a device exists where there was none.
+    /// Whether the chosen device is back, or a device exists where there was
+    /// none.
     fn can_go_back(&self, input: bool) -> bool {
         match self.reroute.placement(input) {
             Placement::FellBack => {
@@ -522,9 +492,8 @@ impl Devices {
         let _ = self.events.send(IoEvent::Switched { input, device });
     }
 
-    /// The stream could not be reopened: reported once; a device that comes
-    /// later, or a later try that works, brings it back
-    /// (`Placement::Missing`).
+    /// Reported once; a device that comes later, or a later try that works,
+    /// brings the stream back.
     fn lost_for_good(&mut self, input: bool, error: &AudioError) {
         self.reroute.placed(input, Placement::Missing);
         let i = usize::from(input);
@@ -543,10 +512,8 @@ impl Devices {
     }
 }
 
-/// What a stream error means: reopen (the device is gone or the stream is
-/// unusable); count it (an underrun or overrun, a glitch: WASAPI reports
-/// them as errors); nothing (the backend moved the stream itself, or its
-/// own thread got no real-time priority); or report it.
+/// WASAPI reports underruns and overruns as errors: they are only counted. On
+/// `DeviceChanged` the backend moved the stream itself.
 fn on_stream_error(
     e: &cpal::Error,
     input: bool,
@@ -578,10 +545,8 @@ fn on_stream_error(
     }
 }
 
-/// Windows and macOS: raises the calling thread through the system's audio
-/// scheduling, as Firefox does: MMCSS's "Audio" task on Windows; on macOS the
-/// time-constraint policy for one frame per period (10 ms). The handle undoes
-/// it. (Linux: PipeWire's real-time module, `crate::pw`.)
+/// As Firefox does: MMCSS's "Audio" task on Windows; on macOS the
+/// time-constraint policy for one 10 ms frame per period. The handle undoes it.
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn make_current_realtime() -> (Realtime, Option<audio_thread_priority::RtPriorityHandle>) {
     const CLASS: &str = if cfg!(target_os = "windows") {
@@ -608,7 +573,6 @@ fn map_error(e: &cpal::Error) -> AudioError {
     }
 }
 
-/// The device with cpal ID `id`, if present for that direction.
 fn find(host: &cpal::Host, id: &str, input: bool) -> Option<cpal::Device> {
     id.parse::<cpal::DeviceId>()
         .ok()
@@ -622,8 +586,7 @@ fn find(host: &cpal::Host, id: &str, input: bool) -> Option<cpal::Device> {
         })
 }
 
-/// The default device: on Windows the communications one when there is
-/// one, else the host's.
+/// On Windows the communications one when there is one, else the host's.
 fn default_device(host: &cpal::Host, input: bool) -> Option<cpal::Device> {
     #[cfg(target_os = "windows")]
     if let Some(device) =
@@ -638,8 +601,6 @@ fn default_device(host: &cpal::Host, input: bool) -> Option<cpal::Device> {
     }
 }
 
-/// The configured device, else the default, and where that puts the
-/// stream.
 fn pick(
     host: &cpal::Host,
     id: Option<&str>,
@@ -656,9 +617,8 @@ fn pick(
     Ok((device, placement))
 }
 
-/// 10 ms device buffers (one frame) when the device reports its range;
-/// PipeWire turns this into the stream's `node.latency`. The host's default
-/// otherwise, which can be far larger.
+/// One frame, when the device reports its range; the host's default otherwise,
+/// which can be far larger.
 fn ten_ms_buffer(range: &cpal::SupportedBufferSize, rate: u32) -> cpal::BufferSize {
     match *range {
         cpal::SupportedBufferSize::Range { min, max } if min <= max => {
@@ -668,8 +628,8 @@ fn ten_ms_buffer(range: &cpal::SupportedBufferSize, rate: u32) -> cpal::BufferSi
     }
 }
 
-/// The device's default format, moved to 48 kHz when the device supports
-/// that rate with the same format and channels (no resampling then).
+/// Moves the device's default format to 48 kHz when it supports that rate with
+/// the same format and channels (no resampling then).
 fn prefer_48k(
     default: SupportedStreamConfig,
     supported: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
@@ -700,8 +660,6 @@ fn stream_info(device: &cpal::Device, config: &StreamConfig) -> StreamInfo {
     }
 }
 
-/// The format for one direction of `device` (its default, at 48 kHz when
-/// it can) and 10 ms buffers.
 fn configure(
     device: &cpal::Device,
     input: bool,
@@ -722,11 +680,10 @@ fn configure(
     Ok((chosen.sample_format(), config))
 }
 
-/// Windows: WASAPI's loopback of `device` (an input stream on an output
-/// device is one), in the device's mix format, which shared-mode loopback
-/// requires. Nothing arrives while the device plays nothing; the pipeline
-/// then hands the processor silence. Its overruns are not counted: the
-/// counters describe the microphone and the speakers.
+/// WASAPI's loopback of `device` (an input stream on an output device), in the
+/// mix format shared-mode loopback requires. Nothing arrives while the device
+/// plays nothing. Its overruns are not counted: the counters describe the
+/// microphone and the speakers.
 #[cfg(target_os = "windows")]
 fn open_loopback(
     device: &cpal::Device,
@@ -762,15 +719,14 @@ where
     device
         .build_input_stream::<T, _, _>(
             config,
-            // Real-time: no allocation, no locks. A full ring drops the
-            // newest samples; the pipeline trims a backlog on its side.
+            // Real-time: no allocation, no locks. A full ring drops the newest
+            // samples; the pipeline trims a backlog on its side.
             move |data: &[T], _| {
                 downmix(data, channels, |s| {
                     let _ = ring.push(s);
                 });
             },
-            // It goes with the playback stream: reopened with it. Its
-            // glitches are not the speakers', so not counted.
+            // Reopened with the playback stream.
             move |e| on_stream_error(&e, false, &reroute, None, &events),
             None,
         )

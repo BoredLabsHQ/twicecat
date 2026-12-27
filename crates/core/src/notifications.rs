@@ -1,10 +1,9 @@
 //! Notifications, notification settings and unread totals.
 //!
-//! The SDK evaluates the push rules on every synced event and calls one
-//! handler per client. [`classify`] decides which of those become a
-//! [`CoreEvent::Notification`]; the front end decides whether to show it.
-//! Message text, names and keywords are user content: nothing here logs them,
-//! and no error text quotes server data.
+//! The SDK evaluates the push rules on every synced event; [`classify`] decides
+//! which of those become a [`CoreEvent::Notification`], and the front end
+//! whether to show it. Message text, names and keywords are user content:
+//! nothing here logs them, and no error text quotes server data.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -23,49 +22,45 @@ use serde_json::Value;
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 use tokio::task::JoinSet;
 
+use crate::api::input::{MAX_KEYWORD_CHARS, MAX_KEYWORDS, is_bidi_control};
 use crate::api::{
     ActionKind, Block, CoreError, CoreEvent, EventId, Inline, MessageText, NotificationKind,
     NotificationSettingsView, NotificationView, RoomId, RoomNotificationModeView, SpaceUnreadView,
     UnreadCountsView, UserId,
 };
 use crate::rich_text;
-use crate::room_list::{highlights_of, is_bidi_control, name_or_id};
+use crate::room_list::{highlights_of, name_or_id};
 use crate::spaces::SpaceChildren;
 
-/// Longest notification preview, in characters.
 pub(crate) const PREVIEW_MAX_CHARS: usize = 120;
-/// Events older than the session start by more than this are dropped
-/// (initial sync and limited backfills).
+/// Events older than the session start by more than this are dropped (initial
+/// sync and limited backfills).
 pub(crate) const MAX_EVENT_AGE_MS: u64 = 60_000;
-/// Event IDs remembered to drop duplicates.
 pub(crate) const SEEN_CAPACITY: usize = 512;
-/// The preview of an event that was still encrypted when the rules ran.
+/// For an event that was still encrypted when the push rules ran.
 pub(crate) const ENCRYPTED_PREVIEW: &str = "Encrypted message";
-/// What a spoiler is replaced by in a preview.
 pub(crate) const SPOILER_PREVIEW: &str = "(spoiler)";
 
-/// What an event is, as far as notifications care.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Content {
-    /// A text message; the preview is already flattened.
+    /// Already flattened to a preview.
     Text(String),
     /// A message without text (image, file, ...).
     Media,
     /// An event the SDK could not decrypt.
     Encrypted,
-    /// An invitation for the user.
     Invite,
 }
 
 /// An event reduced to what [`classify`] needs. Its `Debug` hides everything
-/// but the kind of content.
+/// but the highlight.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Incoming {
     pub(crate) event_id: String,
     pub(crate) sender: String,
     pub(crate) ts_ms: Option<u64>,
     pub(crate) content: Content,
-    /// The push actions carry a highlight tweak.
+    /// The push actions carry a highlight tweak, or a keyword matched.
     pub(crate) highlight: bool,
 }
 
@@ -77,14 +72,13 @@ impl std::fmt::Debug for Incoming {
     }
 }
 
-/// The outcome of [`classify`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Classified {
     pub(crate) kind: NotificationKind,
     pub(crate) preview: Option<String>,
 }
 
-/// Event IDs seen so far: a ring of [`SEEN_CAPACITY`].
+/// A ring of [`SEEN_CAPACITY`] event IDs, to drop duplicates.
 #[derive(Default)]
 pub(crate) struct Seen {
     order: VecDeque<String>,
@@ -92,7 +86,7 @@ pub(crate) struct Seen {
 }
 
 impl Seen {
-    /// Remembers `id`; false when it was already known.
+    /// False when `id` was already known.
     pub(crate) fn insert(&mut self, id: &str) -> bool {
         if self.set.contains(id) {
             return false;
@@ -108,7 +102,6 @@ impl Seen {
     }
 }
 
-/// Decides whether `event` becomes a notification.
 pub(crate) fn classify(
     event: &Incoming,
     own_user: &str,
@@ -152,8 +145,6 @@ fn message_kind(highlight: bool) -> NotificationKind {
     }
 }
 
-/// One line of at most [`PREVIEW_MAX_CHARS`] characters: whitespace runs
-/// become one space, other control and bidirectional characters are removed.
 fn clean_preview(text: &str) -> String {
     clean_line(text, PREVIEW_MAX_CHARS)
 }
@@ -186,15 +177,13 @@ pub(crate) fn clean_line(text: &str, max_chars: usize) -> String {
     out
 }
 
-/// A name from the server (room, sender) on one clean line of at most
-/// [`PREVIEW_MAX_CHARS`] characters: whitespace runs become one space, control
-/// and bidirectional characters are removed.
+/// For a name from the server (room, sender).
 pub(crate) fn clean_name(name: &str) -> String {
     clean_preview(name)
 }
 
-/// The text of rich text blocks, spoilers replaced and formatting dropped.
-/// Stops once `limit` characters are collected.
+/// The text without formatting, spoilers replaced. Stops once about `limit`
+/// characters are collected.
 fn flatten_blocks(blocks: &[Block], out: &mut String, limit: usize) {
     for block in blocks {
         if out.chars().count() >= limit {
@@ -231,8 +220,8 @@ fn flatten_inlines(inlines: &[Inline], out: &mut String) {
     }
 }
 
-/// A plain body without the reply fallback some clients still put in front
-/// (`> <@user> quoted` lines, then an empty line).
+/// Drops the reply fallback some clients still put in front (`> <@user> quoted`
+/// lines, then an empty line).
 fn strip_reply_fallback(body: &str) -> &str {
     if !body.starts_with("> ") {
         return body;
@@ -247,16 +236,12 @@ fn strip_reply_fallback(body: &str) -> &str {
     rest.strip_prefix('\n').unwrap_or(rest)
 }
 
-/// Reduces a raw event to an [`Incoming`] (without the push actions'
-/// highlight). Anything that is not a message, an undecryptable event or an
-/// invitation for `own_user` gives `None`.
+/// Reduces a raw event to an [`Incoming`]; `None` for anything but a message,
+/// an undecryptable event or an invitation for `own_user`. A stripped
+/// invitation has no event ID; the caller supplies one.
 ///
-/// A stripped invitation has no event ID; the caller supplies one.
-///
-/// The SDK's keyword push rules notify but carry no highlight tweak
-/// (matrix-sdk `notification_settings/command.rs`, `SetKeywordPushRule`), so
-/// a text message whose body contains one of `keywords` as a word is flagged
-/// as a highlight here.
+/// The SDK's keyword push rules notify but carry no highlight tweak, so a text
+/// message containing one of `keywords` is flagged as a highlight here.
 pub(crate) fn parse_event(
     json: &str,
     stripped: bool,
@@ -279,7 +264,6 @@ pub(crate) fn parse_event(
             highlight: false,
         });
     }
-    // Messages are never state events.
     if event.get("state_key").is_some() {
         return None;
     }
@@ -297,9 +281,8 @@ pub(crate) fn parse_event(
     })
 }
 
-/// Whether `body` contains one of `keywords` as a whole word, ignoring case
-/// (the push rule's content-pattern rule). A word ends at any character that
-/// is not alphanumeric or `_`.
+/// Whole words, ignoring case, as the push rule's content pattern matches. A
+/// word ends at any character that is not alphanumeric or `_`.
 pub(crate) fn contains_keyword(body: &str, keywords: &[String]) -> bool {
     let body = body.to_lowercase();
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
@@ -314,7 +297,7 @@ pub(crate) fn contains_keyword(body: &str, keywords: &[String]) -> bool {
     })
 }
 
-/// The content of a message, and whether it matches a keyword.
+/// The bool is whether the message matches a keyword.
 fn message_content(json: &str, content: &Value, keywords: &[String]) -> Option<(Content, bool)> {
     let relation = content
         .get("m.relates_to")
@@ -339,24 +322,16 @@ fn message_content(json: &str, content: &Value, keywords: &[String]) -> Option<(
     }
 }
 
-/// Longest keyword, in characters.
-pub(crate) const KEYWORD_MAX_CHARS: usize = 64;
-/// Most keywords an account may have.
-pub(crate) const MAX_KEYWORDS: usize = 50;
-
-/// Why a keyword is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum KeywordError {
-    /// Empty after trimming, or longer than [`KEYWORD_MAX_CHARS`].
+    /// After trimming.
     Length,
-    /// Contains a control character.
     Control,
-    /// The account already has [`MAX_KEYWORDS`].
     TooMany,
 }
 
 impl KeywordError {
-    /// Fixed text for the front end; it never quotes the keyword.
+    /// Never quotes the keyword.
     pub(crate) fn message(self) -> &'static str {
         match self {
             Self::Length => "a keyword must have 1 to 64 characters",
@@ -366,9 +341,8 @@ impl KeywordError {
     }
 }
 
-/// Trims `raw` and checks it. `existing` is the number of keywords the
-/// account has and `already_there` whether this one is among them (adding it
-/// again changes nothing, so it is allowed at the limit).
+/// Trims and checks `raw`. `already_there`: adding a known keyword changes
+/// nothing, so it is allowed at the limit.
 pub(crate) fn validate_keyword(
     raw: &str,
     existing: usize,
@@ -376,7 +350,7 @@ pub(crate) fn validate_keyword(
 ) -> Result<String, KeywordError> {
     let keyword = raw.trim();
     let chars = keyword.chars().count();
-    if chars == 0 || chars > KEYWORD_MAX_CHARS {
+    if chars == 0 || chars > MAX_KEYWORD_CHARS {
         return Err(KeywordError::Length);
     }
     if keyword.chars().any(char::is_control) {
@@ -388,7 +362,7 @@ pub(crate) fn validate_keyword(
     Ok(keyword.to_owned())
 }
 
-/// The unread counts of one joined room.
+/// The counts of one joined room.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RoomCounts {
     pub(crate) id: OwnedRoomId,
@@ -396,14 +370,14 @@ pub(crate) struct RoomCounts {
     pub(crate) highlights: u64,
     /// The room is marked unread, or has unread messages.
     pub(crate) unread: bool,
-    /// The room's effective notification mode is "mute".
+    /// By the room's effective notification mode.
     pub(crate) muted: bool,
 }
 
-/// Unread totals over all rooms: `(notifications, highlights)`.
+/// `(notifications, highlights)` over all rooms.
 pub(crate) type Totals = (u64, u64);
 
-/// Sums the counts of the rooms that are not muted (saturating).
+/// Leaves out muted rooms.
 pub(crate) fn totals<'a>(rooms: impl IntoIterator<Item = &'a RoomCounts>) -> Totals {
     rooms
         .into_iter()
@@ -416,7 +390,7 @@ pub(crate) fn totals<'a>(rooms: impl IntoIterator<Item = &'a RoomCounts>) -> Tot
         })
 }
 
-/// Adds the rooms that are not muted into one [`UnreadCountsView`].
+/// Leaves out muted rooms.
 fn sum_counts<'a>(rooms: impl IntoIterator<Item = &'a RoomCounts>) -> UnreadCountsView {
     rooms
         .into_iter()
@@ -430,11 +404,10 @@ fn sum_counts<'a>(rooms: impl IntoIterator<Item = &'a RoomCounts>) -> UnreadCoun
 
 /// Unread counts for each space (by ID order) and for the rooms in no space.
 ///
-/// `children` holds each known space's SDK descendants. A space ID is never
-/// a room: it is left out of every sum and of `outside`. A space that no
-/// other space lists is top-level; its direct children that are spaces
-/// themselves stand for their own descendants, and a room that is reached
-/// twice counts once. A room in two top-level spaces counts in both.
+/// A space ID is never a room: it is left out of every sum. A space that no
+/// other space lists is top-level and also takes everything its direct
+/// sub-spaces hold; a room reached twice counts once, but a room in two
+/// top-level spaces counts in both.
 pub(crate) fn space_totals(
     rooms: &[RoomCounts],
     children: &SpaceChildren,
@@ -449,8 +422,6 @@ pub(crate) fn space_totals(
             let mut members: HashSet<&OwnedRoomId> = HashSet::new();
             for child in &children[space] {
                 match children.get(child) {
-                    // A space is never a room; a top-level space also takes
-                    // everything its sub-space holds.
                     Some(inner) if top_level => {
                         members.extend(inner.iter().filter(|id| !children.contains_key(*id)));
                     }
@@ -474,8 +445,6 @@ pub(crate) fn space_totals(
     (spaces, outside)
 }
 
-/// Everything one computation yields: the tray totals, and the per-space
-/// counts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Rollup {
     pub(crate) totals: Totals,
@@ -484,7 +453,6 @@ pub(crate) struct Rollup {
 }
 
 impl Rollup {
-    /// The rollup of `rooms` given the spaces' descendants.
     pub(crate) fn of(rooms: &[RoomCounts], children: &SpaceChildren) -> Self {
         let (spaces, outside) = space_totals(rooms, children);
         Self {
@@ -495,20 +463,17 @@ impl Rollup {
     }
 }
 
-/// Where the totals come from, and when they may have changed.
 pub(crate) trait TotalsSource: Send {
-    /// The current totals and per-space counts.
     fn compute(&mut self) -> impl Future<Output = Rollup> + Send;
     /// Waits for a possible change; false when no change can come any more.
     fn changed(&mut self) -> impl Future<Output = bool> + Send;
 }
 
-/// Shortest time between two totals computations.
 pub(crate) const TOTALS_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Sends [`CoreEvent::UnreadTotals`] and [`CoreEvent::SpaceUnread`], each when
-/// its value changes: once at the start, then at most once per `interval`. A
-/// change that arrives within the interval is picked up when it ends.
+/// its value changes, at most once per `interval`. A change within the interval
+/// is picked up when it ends.
 pub(crate) async fn run_totals<S: TotalsSource>(
     mut source: S,
     events: mpsc::Sender<CoreEvent>,
@@ -566,12 +531,9 @@ fn sdk_mode(mode: RoomNotificationModeView) -> RoomNotificationMode {
     }
 }
 
-/// Sets the default mode of one kind of room, as matrix-sdk's
-/// `set_default_room_notification_mode` does, but with the poll-start rule
-/// best effort. The SDK also updates the unstable MSC3930 poll-start rule and
-/// fails when the server has none: Synapse no longer has it (1.164.2 answers
-/// `PUT .../underride/.org.matrix.msc3930.rule.poll_start/actions` with
-/// `404 Unknown rule`), so changing the default mode failed there.
+/// Matrix-sdk's `set_default_room_notification_mode`, but with the unstable
+/// MSC3930 poll-start rule best effort: the SDK fails when the server lacks it,
+/// and Synapse no longer has it.
 async fn set_default_mode(
     settings: &NotificationSettings,
     encrypted: IsEncrypted,
@@ -595,8 +557,8 @@ async fn set_default_mode(
     Ok(())
 }
 
-/// The actions of a default-mode rule: a sound for all messages, nothing
-/// otherwise (mentions and keywords notify through their own rules).
+/// Without a sound rule, mentions and keywords still notify through their own
+/// rules.
 fn default_mode_actions(mode: RoomNotificationMode) -> Vec<Action> {
     match mode {
         RoomNotificationMode::AllMessages => vec![
@@ -607,7 +569,6 @@ fn default_mode_actions(mode: RoomNotificationMode) -> Vec<Action> {
     }
 }
 
-/// The predefined underride rule for messages in one kind of room.
 fn room_rule(encrypted: IsEncrypted, one_to_one: IsOneToOne) -> PredefinedUnderrideRuleId {
     match (encrypted, one_to_one) {
         (IsEncrypted::Yes, IsOneToOne::Yes) => PredefinedUnderrideRuleId::EncryptedRoomOneToOne,
@@ -617,7 +578,6 @@ fn room_rule(encrypted: IsEncrypted, one_to_one: IsOneToOne) -> PredefinedUnderr
     }
 }
 
-/// The predefined underride rule for poll starts in one kind of room.
 fn poll_start_rule(one_to_one: IsOneToOne) -> PredefinedUnderrideRuleId {
     match one_to_one {
         IsOneToOne::Yes => PredefinedUnderrideRuleId::PollStartOneToOne,
@@ -642,7 +602,6 @@ impl Keywords {
     }
 }
 
-/// Reads the settings and publishes the keywords to the handler.
 async fn publish_settings(
     settings: &NotificationSettings,
     keywords: &Keywords,
@@ -652,8 +611,8 @@ async fn publish_settings(
     view
 }
 
-/// The account's defaults and keywords. Defaults are read for unencrypted
-/// rooms; they are always written for encrypted and unencrypted alike.
+/// Defaults are read for unencrypted rooms only; they are always written for
+/// encrypted and unencrypted alike.
 async fn read_settings(settings: &NotificationSettings) -> NotificationSettingsView {
     let group = settings
         .get_default_room_notification_mode(IsEncrypted::No, IsOneToOne::No)
@@ -668,8 +627,7 @@ async fn read_settings(settings: &NotificationSettings) -> NotificationSettingsV
     }
 }
 
-/// Whether the room's effective mode (its own, else the account default for
-/// its kind) is "mute".
+/// By the room's own mode, else the account default for its kind.
 async fn is_muted(settings: &NotificationSettings, room: &Room) -> bool {
     let mode = match settings
         .get_user_defined_room_notification_mode(room.room_id())
@@ -688,15 +646,11 @@ async fn is_muted(settings: &NotificationSettings, room: &Room) -> bool {
     mode == RoomNotificationMode::Mute
 }
 
-// ---- The SDK side --------------------------------------------------------
-
-/// Unread totals of a client's joined rooms.
 struct SdkTotals {
     client: Client,
     settings: NotificationSettings,
     /// Pinged by the forwarders when a room or the settings changed.
     changed: Arc<Notify>,
-    /// The descendants of each space; a change recomputes the roll-up.
     spaces: watch::Receiver<SpaceChildren>,
 }
 
@@ -722,21 +676,19 @@ impl TotalsSource for SdkTotals {
     async fn changed(&mut self) -> bool {
         tokio::select! {
             () = self.changed.notified() => {}
-            // A closed watch only means no more space changes can come.
             Ok(()) = self.spaces.changed() => {}
         }
         true
     }
 }
 
-/// How long the handler waits for the front end to take an event before it
-/// gives up on it; the SDK awaits handlers while it processes a sync.
+/// How long the handler waits for the front end to take an event; the SDK
+/// awaits handlers while it processes a sync.
 const SEND_DEADLINE: Duration = Duration::from_secs(5);
 
-/// State of the notification handler, shared with the SDK for the life of
-/// the client. It holds no client, so it forms no cycle, and only a weak
-/// sender: the client may outlive the session's tasks for a while, and the
-/// event channel must close when the core is done.
+/// Shared with the SDK for the life of the client. It holds no client, so it
+/// forms no cycle, and only a weak sender: the client may outlive the session's
+/// tasks, and the event channel must close when the core is done.
 struct Handler {
     events: mpsc::WeakSender<CoreEvent>,
     keywords: Keywords,
@@ -756,7 +708,6 @@ impl Handler {
             return;
         };
         if stripped {
-            // Invitations are stripped state: they have no event ID.
             event.event_id = format!("invite:{}", room.room_id());
         }
         event.highlight |= notification.actions.iter().any(Action::is_highlight);
@@ -795,25 +746,23 @@ impl Handler {
             kind: classified.kind,
             preview: classified.preview.map(MessageText::from),
         };
-        // No sender left means the core is shutting down.
         let Some(events) = self.events.upgrade() else {
             return;
         };
-        // A dropped receiver just means nobody listens any more.
         let _ =
             tokio::time::timeout(SEND_DEADLINE, events.send(CoreEvent::Notification(view))).await;
     }
 }
 
-/// A change to the notification settings, run in order by the worker.
+/// A settings change, run in order by the worker.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum Job {
-    /// Set a room's own mode, or (`None`) go back to the default.
+    /// `None` goes back to the default.
     RoomMode {
         room: OwnedRoomId,
         mode: Option<RoomNotificationModeView>,
     },
-    /// Set the default of group rooms or direct messages.
+    /// Of direct messages when `one_to_one`, else of group rooms.
     DefaultMode {
         one_to_one: bool,
         mode: RoomNotificationModeView,
@@ -822,11 +771,10 @@ pub(crate) enum Job {
     RemoveKeyword(String),
 }
 
-/// Jobs that may wait for the worker; more are answered `Busy`.
+/// More are answered `Busy`.
 const MAX_QUEUED_JOBS: usize = 32;
 
-/// A failed settings change as a fixed message: nothing from the server or
-/// the keyword is quoted.
+/// Fixed messages: nothing from the server or the keyword is quoted.
 fn settings_error(e: &NotificationSettingsError) -> CoreError {
     match e {
         NotificationSettingsError::UnableToSavePushRules => {
@@ -878,7 +826,7 @@ async fn run_job(settings: &NotificationSettings, job: Job) -> Result<(), CoreEr
     }
 }
 
-/// The room a failed job belongs to; empty for account-wide settings.
+/// Empty for account-wide settings.
 fn job_room(job: &Job) -> RoomId {
     match job {
         Job::RoomMode { room, .. } => RoomId::from(room.as_str()),
@@ -932,8 +880,8 @@ async fn forward_settings(
     }
 }
 
-/// Pings `changed` whenever any room's info changes (unread counts, the
-/// cached notification mode, membership, ...).
+/// Pings `changed` whenever any room's info changes (unread counts, cached
+/// notification mode, membership, ...).
 async fn forward_room_changes(client: Client, changed: Arc<Notify>) {
     let mut updates = client.room_info_notable_update_receiver();
     loop {
@@ -945,10 +893,9 @@ async fn forward_room_changes(client: Client, changed: Arc<Notify>) {
 }
 
 /// Keeps each joined room's cached notification mode in step with the push
-/// rules, and tells the room list about every room whose mode changed. The
-/// SDK refreshes that cache after a sync but raises no room info update for
-/// it, so the room list showed a new mode (set here or on another device)
-/// only once something else happened in the room.
+/// rules. The SDK refreshes that cache after a sync but raises no room info
+/// update for it, so the room list would not show a new mode until something
+/// else happened in the room.
 async fn refresh_room_modes(client: Client, settings: NotificationSettings) {
     let mut changes = settings.subscribe_to_changes();
     let mut shown: HashMap<OwnedRoomId, Option<RoomNotificationMode>> = client
@@ -975,8 +922,8 @@ async fn refresh_room_modes(client: Client, settings: NotificationSettings) {
                 Some(mode) => room.update_cached_user_defined_notification_mode(mode),
                 None => room.clear_user_defined_notification_mode(),
             }
-            // No reason given: the SDK sends its catch-all one, which the room
-            // list answers with the room's entry.
+            // The default reason is the SDK's catch-all, which the room list
+            // answers with the room's entry.
             room.update_room_info(|info| (info, Default::default()))
                 .await;
         }
@@ -991,17 +938,15 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// The notification work of one session: the push-rule handler's state, the
-/// settings worker and forwarder, and the unread totals.
+/// The notification work of one session.
 pub(crate) struct NotificationTasks {
     jobs: mpsc::Sender<Job>,
     tasks: JoinSet<()>,
 }
 
 impl NotificationTasks {
-    /// Registers the notification handler (once: this runs once per client)
-    /// and starts the tasks. Call it before the sync starts, so that no
-    /// event is missed.
+    /// Call it once per client (it registers the SDK's notification handler)
+    /// and before the sync starts, so that no event is missed.
     pub(crate) async fn start(
         client: &Client,
         events: &mpsc::Sender<CoreEvent>,
@@ -1051,7 +996,6 @@ impl NotificationTasks {
         Self { jobs, tasks }
     }
 
-    /// Queues a settings change.
     pub(crate) fn submit(&self, job: Job) -> Result<(), CoreError> {
         self.jobs.try_send(job).map_err(|e| match e {
             mpsc::error::TrySendError::Full(_) => CoreError::Busy,
@@ -1390,15 +1334,15 @@ mod tests {
         );
         assert_eq!(validate_keyword("   ", 0, false), Err(KeywordError::Length));
         assert_eq!(validate_keyword("", 0, false), Err(KeywordError::Length));
-        let max = "k".repeat(KEYWORD_MAX_CHARS);
+        let max = "k".repeat(MAX_KEYWORD_CHARS);
         assert_eq!(
             validate_keyword(&max, 0, false).as_deref(),
             Ok(max.as_str())
         );
-        let over = "k".repeat(KEYWORD_MAX_CHARS + 1);
+        let over = "k".repeat(MAX_KEYWORD_CHARS + 1);
         assert_eq!(validate_keyword(&over, 0, false), Err(KeywordError::Length));
         // Characters, not bytes.
-        let wide = "é".repeat(KEYWORD_MAX_CHARS);
+        let wide = "é".repeat(MAX_KEYWORD_CHARS);
         assert!(validate_keyword(&wide, 0, false).is_ok());
     }
 

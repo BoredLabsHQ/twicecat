@@ -1,10 +1,5 @@
-//! The keyboard shortcuts (plan Q18, Task 16): one table drives the key
-//! handling and the list in Settings, so they cannot drift apart.
-//!
-//! [`shortcut_for`] is pure: a key, the modifiers and the platform give a
-//! [`Shortcut`] or nothing. [`accepts`] then decides, from where the key was
-//! pressed, whether the app acts on it: the composer keeps Enter, the arrows
-//! and Tab in its suggestion list for itself.
+//! The keyboard shortcuts: one table drives the key handling and the list in
+//! Settings, so they cannot drift apart.
 
 use iced::keyboard::key::Named;
 use iced::keyboard::{Key, Modifiers};
@@ -31,7 +26,6 @@ pub enum Platform {
 }
 
 impl Platform {
-    /// The platform this build runs on.
     pub const fn current() -> Self {
         if cfg!(target_os = "macos") {
             Self::Mac
@@ -41,67 +35,43 @@ impl Platform {
     }
 }
 
-/// What a shortcut asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Shortcut {
-    /// Open Settings.
     Settings,
-    /// Attach a file to the open room.
     Attach,
-    /// Open the room switcher.
     Switcher,
-    /// Collapse the room list to a rail, or expand it again.
     ToggleRoomList,
-    /// Open the room below the selected one.
     NextRoom,
-    /// Open the room above the selected one.
     PreviousRoom,
-    /// Open the next room with unread messages.
     NextUnread,
-    /// Open the previous room with unread messages.
     PreviousUnread,
-    /// Move the keyboard focus to the next field.
     FocusNext,
-    /// Move the keyboard focus to the previous field.
     FocusPrevious,
     /// Close the topmost overlay or panel.
     Escape,
-    /// Highlight the next room in the switcher.
     SwitcherNext,
-    /// Highlight the previous room in the switcher.
     SwitcherPrevious,
-    /// Mute or unmute the microphone in a call.
     ToggleMute,
-    /// Deafen or undeafen in a call.
     ToggleDeafen,
-    /// Turn the camera on or off in a call.
     ToggleCamera,
-    /// Share your screen in a call, or stop sharing.
     ToggleShare,
-    /// Accept the call whose card is on screen: iced 0.14 buttons take no
-    /// keys, so the card's **Accept** needs a chord.
+    /// Accept the call whose card is on screen: iced 0.14 buttons take no keys, so the
+    /// card's **Accept** needs a chord.
     AcceptRing,
-    /// Decline the call whose card is on screen.
     DeclineRing,
-    /// Make the text one step larger.
     ZoomIn,
-    /// Make the text one step smaller.
     ZoomOut,
-    /// Back to the normal text size.
     ZoomReset,
 }
 
-/// The key of a trigger or a chord.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeySpec {
-    /// A character key, lowercase.
+    /// Lowercase.
     Char(char),
-    /// A named key (an arrow, Tab, F5, ...).
     Named(Named),
 }
 
-/// The default keys of a shortcut. `command` is Ctrl (Cmd on macOS); see
-/// `keymap::Chord::from_trigger`.
+/// `command` is Ctrl (Cmd on macOS); see `keymap::Chord::from_trigger`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Trigger {
     pub(crate) key: KeySpec,
@@ -110,13 +80,11 @@ pub(crate) struct Trigger {
     pub(crate) alt: bool,
 }
 
-/// A row of the table: how it reads in Settings and, when the app (and not a
-/// widget) owns the keys, what they do.
+/// A row of the table. `bound` is `None` when a widget owns the keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Binding {
-    /// The keys, as shown (Ctrl reads Cmd on macOS).
+    /// The default keys as shown (Ctrl reads Cmd on macOS).
     pub keys: &'static str,
-    /// What they do.
     pub action: &'static str,
     pub(crate) bound: Option<(Trigger, Shortcut)>,
 }
@@ -145,8 +113,7 @@ const fn bound(
     }
 }
 
-/// A row for keys a widget owns (the composer's Enter, say): shown, never
-/// matched.
+/// Keys a widget owns (the composer's Enter, say): shown, never matched.
 const fn widget(keys: &'static str, action: &'static str) -> Binding {
     Binding {
         keys,
@@ -155,9 +122,8 @@ const fn widget(keys: &'static str, action: &'static str) -> Binding {
     }
 }
 
-/// Every keyboard shortcut, with its default keys. The Settings list shows
-/// these rows, and [`crate::keymap::Keymap`] matches the same rows (with the
-/// user's changes on top).
+/// Every keyboard shortcut with its default keys, for the Settings list and
+/// [`crate::keymap::Keymap`].
 pub const SHORTCUTS: &[Binding] = &[
     bound(
         "Ctrl+K",
@@ -361,9 +327,7 @@ pub const SHORTCUTS: &[Binding] = &[
     widget("Shift+Enter", "New line in the message"),
 ];
 
-/// The shortcut the key press stands for, if any. `key` is the key with the
-/// modifiers applied (Shift does not turn `,` into another shortcut).
-/// With the default keys of `platform`.
+/// With the default keys of `platform`. `key` has the modifiers applied.
 pub fn shortcut_for(key: &Key, modifiers: Modifiers, platform: Platform) -> Option<Shortcut> {
     crate::keymap::Keymap::new(platform).shortcut_for(key, modifiers)
 }
@@ -371,22 +335,17 @@ pub fn shortcut_for(key: &Key, modifiers: Modifiers, platform: Platform) -> Opti
 /// Where a key was pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Context {
-    /// A widget used the key already (the composer's own bindings, a text
-    /// field's cursor keys).
+    /// A widget used the key already (the composer's bindings, a field's cursor
+    /// keys).
     pub captured: bool,
-    /// The room switcher is open.
     pub switcher_open: bool,
     /// The composer's suggestion list is open (Tab picks there).
     pub suggestions_open: bool,
 }
 
-/// Whether the app acts on `shortcut` in `context`.
-///
-/// Esc always does: text fields take it to drop their focus, which must not
-/// keep an overlay open. The switcher's arrows count only while it is open,
-/// so the composer keeps Up and Down. Tab moves the focus only when no
-/// widget used it. The chords (Ctrl+K, Alt+Up, ...) are taken once: by the
-/// composer through its key binding, else here.
+/// Esc always counts: text fields take it to drop their focus, which must not keep
+/// an overlay open. The switcher's arrows count only while it is open, so the
+/// composer keeps Up and Down. A chord the composer took is not taken again here.
 pub fn accepts(shortcut: Shortcut, context: Context) -> bool {
     match shortcut {
         Shortcut::Escape => true,
@@ -398,8 +357,8 @@ pub fn accepts(shortcut: Shortcut, context: Context) -> bool {
     }
 }
 
-/// Whether the composer takes `shortcut` through its key binding, so the
-/// editor neither inserts a character nor moves its cursor for it.
+/// Whether the composer takes `shortcut` through its key binding, so the editor
+/// neither inserts a character nor moves its cursor for it.
 pub const fn composer_takes(shortcut: Shortcut) -> bool {
     matches!(
         shortcut,
@@ -428,8 +387,9 @@ pub fn event_message(event: &iced::Event, captured: bool) -> Option<Message> {
     event_message_in(&crate::keymap::Keymap::default(), event, captured)
 }
 
-/// The message for a window event, if it is a shortcut of `keymap`.
-/// `captured` says a widget used the key already.
+/// The message for a window event, if it is a shortcut of `keymap`. A held chord
+/// must not answer the next ring that takes the card. A held Esc must not peel off
+/// one layer after another, nor cancel a verification request never seen.
 pub fn event_message_in(
     keymap: &crate::keymap::Keymap,
     event: &iced::Event,
@@ -444,14 +404,9 @@ pub fn event_message_in(
             ..
         }) => {
             let shortcut = keymap.shortcut_for(modified_key, *modifiers)?;
-            // Answering a call is never repeated: a held chord must not
-            // answer the next ring that takes the card.
             if *repeat && matches!(shortcut, Shortcut::AcceptRing | Shortcut::DeclineRing) {
                 return None;
             }
-            // Esc acts once per press: a held key must not peel off one
-            // layer after another, nor cancel a verification request that
-            // arrived under the held key and was never seen.
             if *repeat && shortcut == Shortcut::Escape {
                 return None;
             }
@@ -459,7 +414,6 @@ pub fn event_message_in(
         }
         iced::Event::Keyboard(Event::KeyReleased { key, .. }) => {
             use iced::keyboard::key::Named;
-            // The keys of the accept and decline chords as they are now.
             let rings: Vec<_> = [Shortcut::AcceptRing, Shortcut::DeclineRing]
                 .into_iter()
                 .filter_map(|shortcut| keymap.effective(shortcut))
@@ -477,7 +431,7 @@ pub fn event_message_in(
     }
 }
 
-/// Whether a room has anything unread, for the next-unread shortcut.
+/// For the next-unread shortcut.
 fn is_unread(room: &RoomSummary) -> bool {
     room.unread_messages > 0
         || room.unread_notifications > 0
@@ -486,12 +440,10 @@ fn is_unread(room: &RoomSummary) -> bool {
         || room.marked_unread
 }
 
-/// The room `step` places after (or before, when negative) the selected one
-/// in `rooms`, wrapping at the ends; `only_unread` skips rooms with nothing
-/// unread. Spaces and invitations have no timeline to open and are skipped.
-/// With nothing selected, forward starts at the first room and backward at
-/// the last. The selected room itself is never the answer, except when it is
-/// the only candidate.
+/// The next (or previous) room in `rooms`, wrapping at the ends. Spaces and
+/// invitations have no timeline and are skipped. With nothing selected, forward
+/// starts at the first room and backward at the last. The selected room is the
+/// answer only when it is the sole candidate.
 pub fn room_after(
     rooms: &[RoomSummary],
     selected: Option<&RoomId>,
@@ -517,9 +469,8 @@ pub fn room_after(
 }
 
 impl App {
-    /// Whether a dialog, card, panel or screen covers the main view, so the
-    /// room shortcuts wait and the composer takes no key: Enter must not send
-    /// the draft behind a dialog.
+    /// Whether something covers the main view, so the room shortcuts wait and the
+    /// composer takes no key: Enter must not send the draft behind a dialog.
     pub fn any_overlay_open(&self) -> bool {
         self.switcher.open
             || self.calls.card().is_some()
@@ -533,7 +484,8 @@ impl App {
             || self.security.visible() != crate::security::Visible::Nothing
     }
 
-    /// Acts on a shortcut, unless where it was pressed says otherwise.
+    /// Does nothing while a Settings page waits for a key, or for an Esc that the
+    /// composer or a message text selection used already.
     pub(crate) fn on_shortcut(&mut self, shortcut: Shortcut, captured: bool) -> Task<Message> {
         let context = Context {
             captured,
@@ -541,8 +493,6 @@ impl App {
             suggestions_open: self.composer.suggestions.is_open(),
         };
         let spent = std::mem::take(&mut self.escape_spent);
-        // The Voice & audio page is waiting for the push-to-talk key, or the
-        // Keyboard page for a shortcut's new keys.
         if self.audio_ui.capturing || self.shortcuts_ui.capturing.is_some() {
             return Task::none();
         }
@@ -550,8 +500,6 @@ impl App {
             return Task::none();
         }
         if spent && shortcut == Shortcut::Escape && captured {
-            // The composer's binding or a message text selection used this Esc
-            // already.
             return Task::none();
         }
         match shortcut {
@@ -575,8 +523,8 @@ impl App {
             Shortcut::Escape => self.on_escape(captured),
             Shortcut::SwitcherNext => self.on_switcher(SwitcherMessage::Next),
             Shortcut::SwitcherPrevious => self.on_switcher(SwitcherMessage::Previous),
-            // Only in a call; they work over dialogs too, as a call goes on
-            // behind them.
+            // Only in a call; they work over dialogs too, as a call goes on behind
+            // them.
             Shortcut::ToggleMute
             | Shortcut::ToggleDeafen
             | Shortcut::ToggleCamera
@@ -585,12 +533,11 @@ impl App {
             {
                 Task::none()
             }
-            // Only while the incoming-call card shows and has armed: the same
-            // messages as its buttons (which ignore a second press).
+            // Only while the incoming-call card shows and has armed.
             Shortcut::AcceptRing | Shortcut::DeclineRing => {
-                // The chord goes down once: its repeats (the composer
-                // forwards them as presses) never answer, not even the
-                // next ring that takes the card.
+                // The chord goes down once: its repeats (the composer forwards them
+                // as presses) never answer, not even the next ring that takes the
+                // card.
                 if std::mem::replace(&mut self.calls.chord_held, true) {
                     return Task::none();
                 }
@@ -635,26 +582,15 @@ impl App {
         }
     }
 
-    /// Esc closes the topmost thing, one per press: the incoming-call card
-    /// (hidden, still ringing), the switcher, the upload
-    /// confirmation, the viewer, Settings (with its audio pages), a room
-    /// dialog or card, a question in the room panel's Info tab (turn
-    /// encryption on, leave), the
-    /// composer's suggestions, reply or edit, then the thread panel, then the
-    /// participants panel (the one on screen first when the window is too
-    /// narrow for both).
+    /// Closes the topmost thing, one per press, in the drawing order of `App::view`.
+    /// Esc only ever cancels or closes: it never confirms, accepts or shares.
     ///
-    /// `from_field` is set when a text field used the key (it dropped its own
-    /// focus): the composer, which leaves Esc alone, was not the target then,
-    /// so its reply and edit stay.
+    /// `from_field` is set when a text field used the key to drop its focus: the
+    /// composer was not the target then, so its reply and edit stay.
     pub(crate) fn on_escape(&mut self, from_field: bool) -> Task<Message> {
-        // The incoming-call card is the topmost layer.
         if self.screen == Screen::Main && self.calls.card().is_some() {
             return self.update(Message::Call(CallMessage::HideRing));
         }
-        // The verification card is drawn over everything but the ring card
-        // (also while the main window is still loading). Esc only ever
-        // cancels it: never "They match", never "Accept".
         if let Some(model) = &self.verification {
             let message = if model.is_over() {
                 VerificationMessage::Close
@@ -672,35 +608,26 @@ impl App {
         if self.media.viewer.is_some() {
             return self.update(Message::ViewerClosed);
         }
-        // The audio pages are part of Settings: Esc closes it.
         if self.settings_ui.open {
             return self.update(Message::Settings(SettingsMessage::Close));
         }
-        // The room dialogs, cards and the member panel are drawn over the
-        // main view's own layers (`App::view`), so they take the key before
-        // the Sessions card under them.
         if self.rooms_ui.overlay_open() {
             return self.update(Message::Rooms(crate::rooms::RoomsMessage::Escape));
         }
-        // A question in the Info tab (turn encryption on, leave) is cancelled
-        // before the panel closes.
+        // A question in the Info tab is cancelled before the panel closes.
         if self.rooms_ui.question_open() {
             return self.update(Message::Rooms(crate::rooms::RoomsMessage::Escape));
         }
-        // The share picker and the full-screen view are drawn over the main
-        // view (and its security screens and Sessions card), under the room
-        // dialogs. Esc only ever closes or cancels them: never starts a share.
+        // The share picker and the full-screen view are drawn over the main view and
+        // its security screens, under the room dialogs.
         if self.calls.video.picker.is_some() {
             return self.update(Message::Video(VideoMessage::CancelShare));
         }
         if self.calls.video.fullscreen.is_some() {
             return self.update(Message::Video(VideoMessage::ExitFullscreen));
         }
-        // Esc only ever cancels or closes here, never confirms, and the key
-        // stops here: nothing behind the card sees it. The warning and the
-        // prompt are drawn over the card, the question inside it.
-        // A security screen is drawn over the Sessions card (and hides it),
-        // so it takes the key first.
+        // A security screen is drawn over the Sessions card (and hides it), so it
+        // takes the key first.
         if let Some(task) = self.security_escape() {
             return task;
         }
@@ -710,8 +637,8 @@ impl App {
         if !from_field && self.composer_has_escape_work() {
             return self.update(Message::ComposerKey(crate::composer::ComposerKey::Escape));
         }
-        // The panel on screen first. In a window too narrow for both, the
-        // one that waits is not on screen and keeps its turn.
+        // In a window too narrow for both panels, the one that waits is not on screen
+        // and keeps its turn.
         let layout = self.pane_layout();
         if layout.room_panel {
             return self.update(Message::RoomPanel(RoomPanelMessage::Close));
@@ -722,10 +649,8 @@ impl App {
         Task::none()
     }
 
-    /// Esc over the logout warning or the Sessions card: the topmost of the
-    /// warning, the password prompt, the sign-out question and the card goes.
-    /// `None` when none of them is open. While the password is on its way
-    /// the prompt cannot be cancelled, and the key is swallowed.
+    /// `None` when neither the logout warning nor the Sessions card is open. While the
+    /// password is on its way the prompt cannot be cancelled, and the key is swallowed.
     fn sessions_escape(&mut self) -> Option<Task<Message>> {
         let message = if self.sessions.logout_warning {
             SessionsMessage::LogoutCancelled
@@ -739,8 +664,6 @@ impl App {
         } else if self.sessions.confirm.is_some() {
             SessionsMessage::SignOutCancelled
         } else if self.sessions.rename.is_some() {
-            // The rename field (it also drops its focus on Esc): cancel the
-            // edit, keep the card.
             SessionsMessage::RenameCancelled
         } else {
             SessionsMessage::Close
@@ -748,8 +671,6 @@ impl App {
         Some(self.update(Message::Sessions(message)))
     }
 
-    /// Whether Esc would close the composer's suggestions or leave reply or
-    /// edit mode.
     pub(crate) fn composer_has_escape_work(&self) -> bool {
         self.composer.suggestions.is_open()
             || !matches!(self.composer.mode, crate::composer::Mode::Normal)

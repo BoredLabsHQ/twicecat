@@ -1,19 +1,16 @@
 //! DeepFilterNet3's signal processing around the network, written after
-//! studying upstream libDF (Rikorose/DeepFilterNet v0.5.6, MIT OR
-//! Apache-2.0): a Vorbis-windowed STFT (960-point FFT, 480 hop at 48 kHz),
-//! the ERB band features with exponential mean normalisation, the
-//! unit-normalised complex features of the lowest bins, the ERB gains, and
-//! the deep filter.
+//! studying upstream libDF (Rikorose/DeepFilterNet v0.5.6, MIT OR Apache-2.0):
+//! a Vorbis-windowed STFT, the normalised ERB and complex features, the ERB
+//! gains, and the deep filter.
 
 use std::sync::Arc;
 
 use realfft::num_complex::Complex32;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 
-/// Initial value of the ERB mean normalisation, from the lowest band to the
-/// highest (dB).
+/// Where the ERB mean normalisation starts, lowest and highest band (dB).
 const MEAN_NORM_INIT: (f32, f32) = (-60.0, -90.0);
-/// Initial value of the complex unit normalisation, from the lowest bin.
+/// Where the complex unit normalisation starts, lowest and highest bin.
 const UNIT_NORM_INIT: (f32, f32) = (0.001, 0.0001);
 
 fn freq_to_erb(hz: f32) -> f32 {
@@ -24,8 +21,7 @@ fn erb_to_freq(erb: f32) -> f32 {
     24.7 * 9.265 * ((erb / 9.265).exp() - 1.0)
 }
 
-/// How many FFT bins each ERB band covers (lowest band first); the widths
-/// add up to `fft_size / 2 + 1`.
+/// FFT bins in each ERB band, lowest first; they add up to `fft_size / 2 + 1`.
 pub(crate) fn erb_widths(
     rate: usize,
     fft_size: usize,
@@ -60,8 +56,8 @@ pub(crate) fn erb_widths(
     widths
 }
 
-/// The normalisation smoothing factor for a time constant `tau` (s), rounded
-/// as upstream rounds it (0.99 for 10 ms hops and 1 s).
+/// The smoothing factor for a time constant `tau` (s), rounded as upstream
+/// rounds it (0.99 for 10 ms hops and 1 s).
 pub(crate) fn norm_alpha(rate: usize, hop: usize, tau: f32) -> f32 {
     let alpha = (-(hop as f32 / rate as f32) / tau).exp();
     let mut precision = 3;
@@ -75,9 +71,8 @@ pub(crate) fn norm_alpha(rate: usize, hop: usize, tau: f32) -> f32 {
     }
 }
 
-/// Short-time Fourier transform with a Vorbis window and 50 % overlap:
-/// analysis then synthesis reconstructs the input, `fft_size - hop` samples
-/// late.
+/// An STFT with 50 % overlap: analysis then synthesis reconstructs the input,
+/// `fft_size - hop` samples late.
 pub(crate) struct Stft {
     hop: usize,
     window: Vec<f32>,
@@ -121,19 +116,16 @@ impl Stft {
         }
     }
 
-    /// Back to silence before the first frame.
     #[cfg(feature = "onnxruntime")]
     pub(crate) fn reset(&mut self) {
         self.analysis_mem.fill(0.0);
         self.synthesis_mem.fill(0.0);
     }
 
-    /// Number of frequency bins (`fft_size / 2 + 1`).
     pub(crate) fn bins(&self) -> usize {
         self.spec.len()
     }
 
-    /// One hop of input into its spectrum.
     pub(crate) fn analysis(&mut self, input: &[f32], out: &mut [Complex32]) {
         debug_assert_eq!(input.len(), self.hop);
         let (old, new) = self.time.split_at_mut(self.window.len() - self.hop);
@@ -154,7 +146,7 @@ impl Stft {
         }
     }
 
-    /// One spectrum back into a hop of output (overlap-add).
+    /// Overlap-add.
     pub(crate) fn synthesis(&mut self, spec: &[Complex32], out: &mut [f32]) {
         debug_assert_eq!(out.len(), self.hop);
         self.spec.copy_from_slice(spec);
@@ -181,7 +173,6 @@ impl Stft {
     }
 }
 
-/// The network's input features, with their running normalisation.
 pub(crate) struct Features {
     widths: Vec<usize>,
     alpha: f32,
@@ -213,7 +204,7 @@ impl Features {
         }
     }
 
-    /// Back to the initial normalisation, without allocating.
+    /// Without allocating.
     #[cfg(feature = "onnxruntime")]
     pub(crate) fn reset(&mut self) {
         ramp_into(MEAN_NORM_INIT, &mut self.mean_norm);
@@ -237,8 +228,8 @@ impl Features {
         }
     }
 
-    /// The lowest bins divided by the square root of their smoothed
-    /// magnitude. `out` holds `df_bins` values.
+    /// The lowest `out.len()` bins, each divided by the square root of its
+    /// smoothed magnitude.
     pub(crate) fn complex(&mut self, spec: &[Complex32], out: &mut [Complex32]) {
         for ((o, x), state) in out.iter_mut().zip(spec).zip(&mut self.unit_norm) {
             *state = x.norm() * (1.0 - self.alpha) + *state * self.alpha;
@@ -247,7 +238,6 @@ impl Features {
     }
 }
 
-/// Multiplies every bin of each ERB band by the band's gain.
 pub(crate) fn apply_gains(spec: &mut [Complex32], gains: &[f32], widths: &[usize]) {
     let mut start = 0;
     for (gain, width) in gains.iter().zip(widths) {
@@ -258,10 +248,9 @@ pub(crate) fn apply_gains(spec: &mut [Complex32], gains: &[f32], widths: &[usize
     }
 }
 
-/// The deep filter: each of the lowest `coefs.len() / (2 * order)` bins of
-/// `out` becomes the sum over the frames of `history` (oldest first, `order`
-/// of them) of that bin times its complex coefficient. `coefs` is
-/// `[bin][frame]`, each an interleaved real and imaginary part.
+/// Each of the lowest bins of `out` becomes the sum over `history` (`order`
+/// frames, oldest first) of that bin times its complex coefficient. `coefs` is
+/// `[bin][frame]`, interleaved real and imaginary parts.
 pub(crate) fn deep_filter<'a>(
     history: impl Iterator<Item = &'a [Complex32]> + Clone,
     coefs: &[f32],

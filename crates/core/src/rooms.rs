@@ -1,9 +1,8 @@
-//! Rooms, members and the user's own profile: the pure rules (validation,
-//! target parsing, roles and permissions) and the background work that runs
-//! the SDK calls.
+//! Rooms, members and the user's own profile: validation, target parsing, roles
+//! and permissions, and the background work that runs the SDK calls.
 //!
-//! Names, topics, aliases, member names and image bytes are user content:
-//! nothing here logs them, and failures carry fixed messages only.
+//! Names, topics, aliases and image bytes are user content: nothing here logs
+//! them, and failures carry fixed messages only.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -26,6 +25,10 @@ use matrix_sdk::{Client, Room, RoomMemberships, RoomState};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 
+use crate::api::input::{
+    MAX_INVITEES, MAX_NAME_CHARS, MAX_ROOM_TARGET_BYTES, MAX_TOPIC_CHARS, MAX_VIA, has_unsafe_char,
+    is_bidi_control, is_valid_alias_local_part, sniff_image,
+};
 use crate::api::{
     ActionKind, CoreError, CoreEvent, CreateRoomRequest, MembershipView, OwnProfileView,
     PowerLevelView, Role, RoomDetailsView, RoomId, RoomMemberView, RoomPermissions, RoomTagView,
@@ -33,32 +36,15 @@ use crate::api::{
 };
 use crate::avatars::MAX_AVATAR_BYTES;
 use crate::notifications::clean_line;
-use crate::room_list::{is_bidi_control, pick_avatar};
+use crate::room_list::pick_avatar;
 use crate::spaces::{self, SpaceChildren};
 use crate::upload::parse_mime;
 
-/// Longest room name and display name, in characters.
-pub(crate) const MAX_NAME_CHARS: usize = 255;
-/// Longest topic, in characters.
-pub(crate) const MAX_TOPIC_CHARS: usize = 1000;
-/// Longest alias local part, in characters.
-const MAX_ALIAS_CHARS: usize = 64;
-/// Most users a new room can invite.
-const MAX_INVITEES: usize = 100;
-/// Longest room target text, in bytes.
-const MAX_TARGET_BYTES: usize = 512;
-/// Most `via` servers kept for a join.
-const MAX_VIA: usize = 8;
-/// Most members listed; the rest is reported as truncated.
+/// The rest is reported as truncated.
 pub(crate) const MAX_MEMBERS: usize = 5000;
 
-fn has_unsafe_char(text: &str, allow_newline: bool) -> bool {
-    text.chars()
-        .any(|c| (c.is_control() && !(allow_newline && c == '\n')) || is_bidi_control(c))
-}
-
-/// A room or display name: trimmed, 1-255 characters, no control or
-/// bidirectional characters.
+/// Trims a room or display name; refuses an empty or too long one, and control
+/// or bidirectional characters.
 pub(crate) fn clean_name(name: &str) -> Result<String, CoreError> {
     let name = name.trim();
     let count = name.chars().count();
@@ -68,8 +54,8 @@ pub(crate) fn clean_name(name: &str) -> Result<String, CoreError> {
     Ok(name.to_owned())
 }
 
-/// A topic: trimmed, at most 1,000 characters, line breaks allowed. A blank
-/// topic is `None` (it clears the topic).
+/// Trims a topic; line breaks are allowed. A blank one is `None`, which clears
+/// the topic.
 pub(crate) fn clean_topic(topic: &str) -> Result<Option<String>, CoreError> {
     let topic = topic.trim();
     if topic.chars().count() > MAX_TOPIC_CHARS || has_unsafe_char(topic, true) {
@@ -78,16 +64,7 @@ pub(crate) fn clean_topic(topic: &str) -> Result<Option<String>, CoreError> {
     Ok((!topic.is_empty()).then(|| topic.to_owned()))
 }
 
-fn valid_alias_local_part(alias: &str) -> bool {
-    !alias.is_empty()
-        && alias.len() <= MAX_ALIAS_CHARS
-        && alias
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._=-".contains(&b))
-}
-
-/// The server request for a new room. Encrypted rooms carry `m.room.encryption`
-/// (Megolm) in their initial state; public rooms need an alias local part.
+/// Public rooms need an alias local part.
 pub(crate) fn create_room_request(
     form: &CreateRoomRequest,
 ) -> Result<create_room::v3::Request, CoreError> {
@@ -102,7 +79,7 @@ pub(crate) fn create_room_request(
             request.preset = Some(create_room::v3::RoomPreset::PrivateChat);
         }
         RoomVisibility::Public { alias } => {
-            if !valid_alias_local_part(alias) {
+            if !is_valid_alias_local_part(alias) {
                 return Err(CoreError::NotAllowed);
             }
             request.preset = Some(create_room::v3::RoomPreset::PublicChat);
@@ -129,7 +106,7 @@ pub(crate) fn create_room_request(
     Ok(request)
 }
 
-/// A room to join: an ID or alias, and servers that can route the join.
+/// A room to join, and servers that can route the join.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RoomTarget {
     pub(crate) id: OwnedRoomOrAliasId,
@@ -137,11 +114,14 @@ pub(crate) struct RoomTarget {
 }
 
 /// Parses `#alias:server`, `!id:server` or a `https://matrix.to/#/...` link to
-/// a room or alias. Nothing is fetched. Anything else (users, events, other
-/// hosts, schemes or arguments) is refused.
+/// a room or alias; anything else (users, events, other hosts or schemes) is
+/// refused. Nothing is fetched.
 pub(crate) fn parse_room_target(text: &str) -> Option<RoomTarget> {
     let text = text.trim();
-    if text.is_empty() || text.len() > MAX_TARGET_BYTES || text.chars().any(char::is_whitespace) {
+    if text.is_empty()
+        || text.len() > MAX_ROOM_TARGET_BYTES
+        || text.chars().any(char::is_whitespace)
+    {
         return None;
     }
     if text.starts_with("https://") || text.starts_with("http://") || text.contains("//") {
@@ -155,7 +135,7 @@ pub(crate) fn parse_room_target(text: &str) -> Option<RoomTarget> {
         via.truncate(MAX_VIA);
         return Some(RoomTarget { id, via });
     }
-    // The parser accepts a bare sigil; a target needs something after it.
+    // The parser accepts a bare sigil.
     if !(text.starts_with('#') || text.starts_with('!')) || text.len() < 2 {
         return None;
     }
@@ -166,8 +146,8 @@ pub(crate) fn parse_room_target(text: &str) -> Option<RoomTarget> {
     })
 }
 
-/// The servers of a link followed by the ones the caller gave, without
-/// repeats and without malformed names, at most eight.
+/// The servers of a link come first. Drops repeats and malformed names, and
+/// keeps at most [`MAX_VIA`].
 pub(crate) fn merge_via(from_link: Vec<OwnedServerName>, given: &[String]) -> Vec<OwnedServerName> {
     let mut out = Vec::new();
     let given = given
@@ -181,8 +161,7 @@ pub(crate) fn merge_via(from_link: Vec<OwnedServerName>, given: &[String]) -> Ve
     out
 }
 
-/// The role of a power level: `Infinite` is the creator, 100 and more admin,
-/// 50 and more moderator.
+/// `Infinite` is a creator's level.
 pub(crate) fn role_of(level: UserPowerLevel) -> Role {
     match level {
         UserPowerLevel::Infinite => Role::Creator,
@@ -195,7 +174,6 @@ pub(crate) fn role_of(level: UserPowerLevel) -> Role {
     }
 }
 
-/// The API form of a power level.
 pub(crate) fn power_view(level: UserPowerLevel) -> PowerLevelView {
     match level {
         UserPowerLevel::Int(n) => PowerLevelView::Level(i64::from(n)),
@@ -203,7 +181,6 @@ pub(crate) fn power_view(level: UserPowerLevel) -> PowerLevelView {
     }
 }
 
-/// What `own` may change in a room with these power levels.
 pub(crate) fn permissions(levels: &RoomPowerLevels, own: &SdkUserId) -> RoomPermissions {
     let state = |kind: StateEventType| levels.user_can_send_state(own, kind);
     RoomPermissions {
@@ -215,10 +192,9 @@ pub(crate) fn permissions(levels: &RoomPowerLevels, own: &SdkUserId) -> RoomPerm
     }
 }
 
-/// Sorts by role (creator first), then by name (case-insensitive; members
-/// without a name come last, by user ID), then by user ID.
+/// By role (creator first), then by name ignoring case, then by user ID;
+/// members without a name come last in their role.
 pub(crate) fn sort_members(members: &mut [RoomMemberView]) {
-    // Named members first, then the nameless ones by user ID.
     fn key(m: &RoomMemberView) -> (bool, String) {
         match m.display_name.as_deref().filter(|n| !n.is_empty()) {
             Some(name) => (false, name.to_lowercase()),
@@ -233,23 +209,8 @@ pub(crate) fn sort_members(members: &mut [RoomMemberView]) {
     });
 }
 
-/// The image type that `bytes` start with, by signature.
-fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
-    }
-}
-
-/// Accepts an avatar image: not empty, at most 1 MiB, a PNG, JPEG, GIF or
-/// WebP by content, and declared as exactly that type. Returns the type.
+/// Accepts an avatar image: not empty, at most [`MAX_AVATAR_BYTES`], a PNG,
+/// JPEG, GIF or WebP by content, and declared as exactly that type.
 pub(crate) fn check_image(data: &[u8], declared: &str) -> Result<mime::Mime, CoreError> {
     if data.is_empty() || data.len() > MAX_AVATAR_BYTES {
         return Err(CoreError::NotAllowed);
@@ -261,9 +222,8 @@ pub(crate) fn check_image(data: &[u8], declared: &str) -> Result<mime::Mime, Cor
     }
 }
 
-/// Most room, member and profile requests running at once; more are `Busy`.
+/// More are answered `Busy`.
 const MAX_PENDING_JOBS: usize = 32;
-/// How long one request may take.
 const JOB_DEADLINE: Duration = Duration::from_secs(60);
 /// How long a member list waits for a just-joined room's state.
 const STATE_WAIT: Duration = Duration::from_secs(10);
@@ -289,15 +249,15 @@ pub(crate) enum Job {
     RemoveOwnAvatar,
 }
 
-/// DMs started in this session, by the other user. The SDK learns of a new
-/// DM from the next sync, so a second request right after the first would
+/// DMs started in this session, by the other user. The SDK learns of a new DM
+/// only from the next sync, so a second request right after the first would
 /// otherwise start another room.
 type StartedDms = Arc<tokio::sync::Mutex<HashMap<OwnedUserId, OwnedRoomId>>>;
 
 /// The room, member and profile work of one session.
 pub(crate) struct RoomTasks {
     tasks: JoinSet<()>,
-    /// The open room details watcher, replaced by the next `OpenRoomDetails`.
+    /// The open room details watcher.
     details: Option<(OwnedRoomId, AbortHandle)>,
     children: Arc<watch::Sender<SpaceChildren>>,
     dms: StartedDms,
@@ -322,7 +282,6 @@ impl RoomTasks {
         ));
         let (client, events) = (client.clone(), events.clone());
         self.tasks.spawn(async move {
-            // A failure leaves the profile unknown until the next change.
             if let Ok(Ok(profile)) = tokio::time::timeout(JOB_DEADLINE, own_profile(&client)).await
             {
                 let _ = events.send(CoreEvent::OwnProfile(profile)).await;
@@ -330,13 +289,11 @@ impl RoomTasks {
         });
     }
 
-    /// The descendants of every space, for the room list filter.
     pub(crate) fn subscribe_children(&self) -> watch::Receiver<SpaceChildren> {
         self.children.subscribe()
     }
 
-    /// Runs `job` in the background; its result is an event, or an
-    /// `ActionFailed` for `room_id` and `action`.
+    /// The result is an event, or an `ActionFailed` for `room_id` and `action`.
     pub(crate) fn submit(
         &mut self,
         client: &Client,
@@ -349,7 +306,6 @@ impl RoomTasks {
         if self.tasks.len() >= MAX_PENDING_JOBS {
             return Err(CoreError::Busy);
         }
-        // The details of a room being left are over.
         if let Job::Leave(room) = &job
             && self
                 .details
@@ -374,7 +330,6 @@ impl RoomTasks {
                     error,
                 }),
             };
-            // A dropped receiver just means nobody listens any more.
             if let Some(event) = event {
                 let _ = events.send(event).await;
             }
@@ -382,8 +337,8 @@ impl RoomTasks {
         Ok(())
     }
 
-    /// Reports the details of `room` now and on every change, in place of the
-    /// ones of an earlier room.
+    /// Reports the details of `room` now and on every change, in place of an
+    /// earlier room's.
     pub(crate) fn open_details(
         &mut self,
         room: Room,
@@ -420,14 +375,13 @@ fn sdk_failure(error: &matrix_sdk::Error, what: &'static str) -> CoreError {
 }
 
 /// Leaves `room` and nothing else. `Room::leave` also leaves every room the
-/// `m.room.create` event names as a predecessor, and whoever created or
-/// invited to the room writes that event, so it is never used. The SDK
-/// marks the room left at the next sync (`Room::leave` also set that state
-/// at once through a crate-private call). A declined invitation is also
-/// forgotten on the server, as `Room::leave` does; a failure to forget is
-/// not an error because the leave itself worked.
+/// `m.room.create` event names as a predecessor, and whoever created the room
+/// writes that event, so it is never used. The SDK marks the room left at the
+/// next sync.
+///
+/// A declined invitation is also forgotten on the server; failing that is no
+/// error, because the leave itself worked.
 async fn leave_only(client: &Client, room: &Room) -> Result<(), matrix_sdk::Error> {
-    // The engine checked the state when it queued the job.
     let state = room.state();
     let id = room.room_id().to_owned();
     client
@@ -460,8 +414,8 @@ async fn require(
     }
 }
 
-/// What a finished job reports: an event, or nothing (the room list and the
-/// room details show the change when it syncs).
+/// An event to report, or nothing when the room list and the room details show
+/// the change once it syncs.
 type Done = Result<Option<CoreEvent>, CoreError>;
 
 fn event(event: CoreEvent) -> Done {
@@ -480,7 +434,8 @@ async fn execute(client: &Client, dms: &StartedDms, job: Job) -> Done {
             })
         }
         Job::Dm(user) => {
-            // One at a time, so that a repeat finds the room the first made.
+            // Locked throughout, so that a repeat finds the room the first
+            // request made.
             let mut started = dms.lock().await;
             let existing = started
                 .get(&user)
@@ -620,7 +575,6 @@ async fn execute(client: &Client, dms: &StartedDms, job: Job) -> Done {
     }
 }
 
-/// The user's profile as the server has it.
 async fn own_profile(client: &Client) -> Result<OwnProfileView, CoreError> {
     let account = client.account();
     let read = |e: matrix_sdk::Error| sdk_failure(&e, "could not read the profile");
@@ -634,7 +588,7 @@ async fn own_profile(client: &Client) -> Result<OwnProfileView, CoreError> {
     })
 }
 
-/// The members as API views, sorted and cut at [`MAX_MEMBERS`].
+/// Sorted and cut at [`MAX_MEMBERS`]; true when cut.
 fn member_views(members: &[RoomMember]) -> (Vec<RoomMemberView>, bool) {
     let mut views: Vec<RoomMemberView> = members
         .iter()
@@ -665,10 +619,9 @@ fn member_views(members: &[RoomMember]) -> (Vec<RoomMemberView>, bool) {
 }
 
 /// Waits, at most [`STATE_WAIT`], until the sync has brought `room`'s create
-/// event. Right after creating or joining a room the members come from the
-/// server (`/members`) before the sync has brought the room's state; the
-/// roles would then all fall back to "user". Every room has a create event,
-/// and the power levels come in the same response.
+/// event. Right after a join the members come from the server before the room's
+/// state, and the roles would all fall back to "user". The power levels come in
+/// the same response as the create event.
 async fn wait_for_state(room: &Room) {
     let mut info = room.subscribe_info();
     let known = async {
@@ -681,7 +634,6 @@ async fn wait_for_state(room: &Room) {
     let _ = tokio::time::timeout(STATE_WAIT, known).await;
 }
 
-/// The settings of `room` for the panel.
 async fn details_of(room: &Room, own: &SdkUserId) -> RoomDetailsView {
     let mut permissions = match room.power_levels().await {
         Ok(levels) => permissions(&levels, own),
@@ -710,8 +662,8 @@ async fn details_of(room: &Room, own: &SdkUserId) -> RoomDetailsView {
     }
 }
 
-/// A topic from the server without control and bidirectional characters
-/// (line breaks stay), cut at [`MAX_TOPIC_CHARS`].
+/// Removes control and bidirectional characters from a server's topic (line
+/// breaks stay) and cuts it at [`MAX_TOPIC_CHARS`].
 fn scrub_topic(topic: &str) -> String {
     topic
         .chars()
@@ -722,7 +674,7 @@ fn scrub_topic(topic: &str) -> String {
         .to_owned()
 }
 
-/// Sends the details now, then again whenever they change.
+/// Sends the details now and whenever they change.
 async fn watch_details(room: Room, own: OwnedUserId, events: mpsc::Sender<CoreEvent>) {
     let mut info = room.subscribe_info();
     let mut last: Option<RoomDetailsView> = None;
@@ -737,7 +689,7 @@ async fn watch_details(room: Room, own: OwnedUserId, events: mpsc::Sender<CoreEv
         if info.next().await.is_none() {
             return;
         }
-        // Left, kicked or banned: nothing more to report.
+        // Left, kicked or banned.
         if room.state() != RoomState::Joined {
             return;
         }

@@ -1,18 +1,14 @@
-//! The NVIDIA side of the probe: CUDA's driver API (compute capability,
-//! contexts, external memory), NVENC (API version, codecs, limits) and
-//! NVDEC (decoder limits), each from the driver's own library, opened at
-//! run time. GPUs are matched to Vulkan's by device UUID.
+//! The NVIDIA side of the probe: CUDA, NVENC and NVDEC, each from the driver's own
+//! library, opened at run time. GPUs are matched to Vulkan's by device UUID.
 //!
-//! The declarations follow FFmpeg's nv-codec-headers n12.1.14.1 (NVENC API
-//! 12.1, the human's choice: drivers from Linux 530.41 and Windows 531.61):
-//! `dynlink_cuda.h`, `nvEncodeAPI.h`, `dynlink_cuviddec.h` and the library
-//! and symbol names of `dynlink_loader.h`. Line numbers are cited where a
+//! The declarations follow FFmpeg's nv-codec-headers n12.1.14.1 (NVENC API 12.1:
+//! drivers from Linux 530.41 and Windows 531.61). Line numbers are cited where a
 //! value is used.
 //!
-//! `unsafe`: FFI into those libraries. Every structure passed is
-//! `#[repr(C)]` with the header's layout (sizes checked in the tests), lives
-//! until the call returns, and is zeroed where the header asks for reserved
-//! fields to be 0. Contexts and sessions are released by guards.
+//! `unsafe`: FFI into those libraries. Every structure passed is `#[repr(C)]` with
+//! the header's layout (sizes checked in the tests), lives until the call returns,
+//! and is zeroed where the header asks for reserved fields to be 0. Contexts and
+//! sessions are released by guards.
 
 use std::ffi::{c_int, c_uint, c_void};
 
@@ -47,8 +43,7 @@ mod names {
     pub const NVCUVID: &str = "nvcuvid.dll";
 }
 
-/// Opens `name` and takes its symbols with `f`; `None` when the library or
-/// a symbol is missing.
+/// `None` when the library or a symbol is missing.
 fn open<T>(name: &str, f: impl FnOnce(&Library) -> Option<T>) -> Option<(Library, T)> {
     // SAFETY: the NVIDIA driver's libraries run no code on load that needs
     // anything from us.
@@ -65,8 +60,6 @@ unsafe fn symbol<T: Copy>(lib: &Library, name: &[u8]) -> Option<T> {
     // SAFETY: the caller promises the type.
     unsafe { lib.get::<T>(name) }.ok().map(|s| *s)
 }
-
-// --- CUDA driver API (dynlink_cuda.h:435-526) ---------------------------
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -109,6 +102,7 @@ struct ExternalMemoryBufferDesc {
 #[cfg(target_os = "linux")]
 const CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD: c_uint = 1; // dynlink_cuda.h:166
 
+/// dynlink_cuda.h:435-526.
 #[derive(Clone, Copy)]
 #[cfg_attr(
     not(target_os = "linux"),
@@ -204,7 +198,6 @@ impl Cuda {
     }
 }
 
-/// A CUDA context, destroyed on drop.
 struct Context<'a> {
     cuda: &'a Cuda,
     raw: CuContext,
@@ -217,8 +210,6 @@ impl Drop for Context<'_> {
         unsafe { (self.cuda.f.ctx_destroy)(self.raw) };
     }
 }
-
-// --- NVENC (nvEncodeAPI.h, API 12.1) --------------------------------------
 
 /// The API version we are written against (nvEncodeAPI.h:118-121).
 const NVENCAPI_VERSION: u32 = 12 | (1 << 24);
@@ -363,8 +354,7 @@ impl Nvenc {
         })
     }
 
-    /// The highest API version the driver offers, (major, minor):
-    /// "the 4 least significant bits … indicate the minor version"
+    /// (major, minor): the 4 least significant bits are the minor version
     /// (nvEncodeAPI.h:4263-4265).
     fn max_api(&self) -> (u32, u32) {
         (self.max_version >> 4, self.max_version & 0xF)
@@ -381,8 +371,8 @@ impl Nvenc {
         (!ptr.is_null()).then(|| unsafe { std::mem::transmute_copy::<*mut c_void, T>(&ptr) })
     }
 
-    /// Opens a session on `ctx` and reads the limits of H.264, H.265 and
-    /// AV1. `None` when the driver refuses API 12.1 or a session.
+    /// The limits of H.264, H.265 and AV1. `None` when the driver refuses API
+    /// 12.1 or a session.
     fn caps(&self, ctx: &Context<'_>) -> Option<[Option<NvencCodecCaps>; 3]> {
         // SAFETY: each slot's type is its header typedef (nvEncodeAPI.h:
         // 4322, 4323, 4328, 4349, 4351).
@@ -450,8 +440,8 @@ impl Nvenc {
         Some([codec(H264_GUID), codec(HEVC_GUID), codec(AV1_GUID)])
     }
 
-    /// How many sessions can be open at once on `ctx`, up to `limit`
-    /// (GeForce drivers cap it); a measurement for Task 3.
+    /// How many sessions can be open at once, up to `limit`: GeForce drivers
+    /// cap it.
     fn session_limit(&self, ctx: &Context<'_>, limit: usize) -> Option<usize> {
         // SAFETY: as in `caps`.
         let (open, destroy) = unsafe {
@@ -482,7 +472,6 @@ impl Nvenc {
     }
 }
 
-/// An open NVENC session, destroyed on drop.
 struct Session {
     encoder: *mut c_void,
     destroy: DestroyEncoder,
@@ -494,8 +483,6 @@ impl Drop for Session {
         unsafe { (self.destroy)(self.encoder) };
     }
 }
-
-// --- NVDEC (dynlink_cuviddec.h) -------------------------------------------
 
 const CUDA_VIDEO_CODEC_H264: c_uint = 4; // dynlink_cuviddec.h, cudaVideoCodec_H264
 const CUDA_VIDEO_CODEC_AV1: c_uint = 11; // cudaVideoCodec_AV1
@@ -542,7 +529,7 @@ impl Nvdec {
         })
     }
 
-    /// 8-bit 4:2:0 decode limits for `codec`, with a context current.
+    /// For 8-bit 4:2:0. The call needs a current context, hence `_current`.
     fn caps(&self, _current: &Context<'_>, codec: c_uint) -> Option<NvdecCodecCaps> {
         let mut caps = DecodeCaps {
             codec,
@@ -560,9 +547,6 @@ impl Nvdec {
     }
 }
 
-// --- Probing ----------------------------------------------------------------
-
-/// Fills `nvidia` for the NVIDIA GPUs among `gpus`.
 pub(super) fn probe(gpus: &mut [Gpu]) {
     if !gpus.iter().any(|g| g.vendor == Vendor::Nvidia) {
         return;
@@ -629,8 +613,7 @@ pub(super) fn probe(gpus: &mut [Gpu]) {
     }
 }
 
-/// How many NVENC sessions the first NVIDIA GPU with NVENC opens at once,
-/// trying up to `limit` (`None` without one).
+/// On the first NVIDIA GPU, trying up to `limit`; `None` without NVENC.
 pub fn nvenc_session_limit(limit: usize) -> Option<usize> {
     let cuda = Cuda::load()?;
     let nvenc = Nvenc::load()?;
@@ -649,9 +632,9 @@ pub fn nvenc_session_limit(limit: usize) -> Option<usize> {
     nvenc.session_limit(&ctx, limit)
 }
 
-/// Whether Vulkan memory exported as an opaque file descriptor imports
-/// into CUDA and holds the same bytes on both sides: the path frames take
-/// from our Vulkan compute shaders to NVENC (plan Q6).
+/// Whether Vulkan memory exported as an opaque file descriptor imports into CUDA
+/// and holds the same bytes on both sides: the path from our compute shaders to
+/// NVENC.
 #[cfg(target_os = "linux")]
 mod interop {
     use ash::vk;
@@ -667,8 +650,8 @@ mod interop {
         vulkan_side(uuid, |memory, size, fd| cuda_side(cuda, memory, size, fd)).unwrap_or(false)
     }
 
-    /// Writes a pattern through CUDA into the imported memory, then reads
-    /// it back on both sides.
+    /// Writes a pattern through CUDA into the imported memory, then reads it back on
+    /// both sides.
     fn cuda_side(cuda: &Cuda, mapped: *mut u8, size: u64, fd: i32) -> bool {
         let (Some(import), Some(destroy), Some(map)) = (
             cuda.f.import_external_memory,
@@ -733,9 +716,8 @@ mod interop {
         drop(unsafe { OwnedFd::from_raw_fd(fd) });
     }
 
-    /// Makes a Vulkan device on the GPU with `uuid`, a 1 MiB host-visible,
-    /// exportable buffer, and hands its host mapping, size and fd to
-    /// `test`. Everything is released before returning.
+    /// Hands `test` the host mapping, size and descriptor of a 1 MiB exportable
+    /// buffer on the GPU with `uuid`. Everything is released before returning.
     fn vulkan_side(uuid: [u8; 16], test: impl FnOnce(*mut u8, u64, i32) -> bool) -> Option<bool> {
         // SAFETY: as in `vulkan::probe`.
         let entry = unsafe { ash::Entry::load() }.ok()?;

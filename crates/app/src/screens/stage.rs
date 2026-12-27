@@ -1,12 +1,5 @@
-//! The call's video on screen (Phase 9 Tasks 10 and 11): the stage above the
-//! timeline of the call's room, the full-screen view, the share picker and
-//! the bar that says you are sharing.
-//!
-//! The stage is a slot of the room column: an empty space while there is no
-//! picture to show, so the timeline and the composer keep their place in the
-//! widget tree when a call gains or loses video. Pictures are drawn by
-//! [`Surface`], never rebuilt per frame; what a tile writes about its
-//! person, and the buttons on it, are plain widgets over it.
+//! The call's video: the stage above the timeline, the full-screen view, the
+//! share picker and the bar that says you are sharing.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
@@ -26,18 +19,14 @@ use crate::ui::tokens;
 use crate::ui::video_view::{Place, Surface};
 use crate::video::{self, QualityOption, SourceCard, Tile, VideoMessage};
 
-/// How the stage takes part in the room column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
-    /// Nothing to show.
     Nothing,
-    /// The stage is folded: one line with a button to open it.
+    /// One line with a button to open the stage.
     Folded,
-    /// The pictures.
     Open,
 }
 
-/// Which of the three the room column has now.
 pub fn slot_state(app: &App) -> Slot {
     let Some(call) = app.calls.call.as_ref() else {
         return Slot::Nothing;
@@ -55,13 +44,9 @@ pub fn slot_state(app: &App) -> Slot {
     }
 }
 
-/// Height share of the stage against the timeline when both show.
 pub const STAGE_PORTION: u16 = 5;
-/// Height share of the timeline while the stage is open.
 pub const TIMELINE_PORTION: u16 = 4;
-/// The least height of the stage's pictures.
 const STAGE_MIN_HEIGHT: f32 = 180.0;
-/// The frame of a picture in the share picker.
 const THUMB_WIDTH: f32 = crate::video::THUMBNAIL_FRAME.0;
 const THUMB_HEIGHT: f32 = crate::video::THUMBNAIL_FRAME.1;
 /// A tile narrower than this has no buttons on it.
@@ -75,7 +60,6 @@ fn words<'a>(label: impl text::IntoFragment<'a>) -> text::Text<'a> {
     text(label).wrapping(Wrapping::WordOrGlyph)
 }
 
-/// The slot of the room column: the stage, the folded line or nothing.
 pub fn slot(app: &App) -> Element<'_, Message> {
     match slot_state(app) {
         Slot::Nothing => space().height(0).into(),
@@ -84,7 +68,6 @@ pub fn slot(app: &App) -> Element<'_, Message> {
     }
 }
 
-/// The camera button: on or off, in words and by mark.
 pub fn camera_button(app: &App) -> Element<'_, Message> {
     let video = &app.calls.video;
     let on = video.camera_on();
@@ -97,7 +80,6 @@ pub fn camera_button(app: &App) -> Element<'_, Message> {
     toggle(Icon::Camera, on, words, press)
 }
 
-/// The share button: stops the share, or opens the picker.
 pub fn share_button(app: &App) -> Element<'_, Message> {
     let video = &app.calls.video;
     let on = video.sharing();
@@ -111,7 +93,7 @@ pub fn share_button(app: &App) -> Element<'_, Message> {
     toggle(Icon::ScreenShare, on, words, press)
 }
 
-/// A toggle that is off (takes no press) while `press` is `None`.
+/// Off (takes no press) while `press` is `None`.
 fn toggle<'a>(
     icon: Icon,
     on: bool,
@@ -121,7 +103,7 @@ fn toggle<'a>(
     match press {
         Some(press) => kit::toggle_icon_button_labelled(icon, on, words, press),
         None => {
-            // The same widget with no press: a pressed-and-waiting button.
+            // A pressed-and-waiting button.
             let mark = if on { Icon::Check.glyph() } else { "" };
             tip(
                 button(row![crate::ui::icons::icon(icon), text(mark)].spacing(tokens::XS))
@@ -150,7 +132,6 @@ fn folded_bar(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-/// The stage: a line of controls above the tiles.
 fn stage(app: &App) -> Element<'_, Message> {
     let mut header = Row::new().spacing(tokens::S).align_y(iced::Center);
     header = header
@@ -186,7 +167,6 @@ fn stage(app: &App) -> Element<'_, Message> {
         .into()
 }
 
-/// The title of the stage: who is in it, in words.
 pub fn stage_title(app: &App) -> String {
     let Some(call) = app.calls.call.as_ref() else {
         return String::new();
@@ -214,8 +194,8 @@ pub fn stage_title(app: &App) -> String {
     }
 }
 
-/// Frames reach the app but no wgpu renderer ever drew one: iced is on its
-/// software renderer, which cannot draw a shader widget.
+/// Frames reach the app but iced is on its software renderer, which cannot draw
+/// a shader widget.
 fn renderer_missing(app: &App) -> bool {
     let video = &app.calls.video;
     video.stats.is_some() && !video.gpu.get() && video.feeds.values().any(|f| f.latest().is_some())
@@ -230,7 +210,6 @@ fn lock_text(lock: DockLock) -> impl Fn(&Theme) -> text::Style {
     }
 }
 
-/// The tiles in an area of `size`.
 fn tiles_view(app: &App, size: Size) -> Element<'_, Message> {
     let Some(call) = app.calls.call.as_ref() else {
         return space().into();
@@ -277,7 +256,7 @@ fn tile_style(speaking: bool, video: bool) -> impl Fn(&Theme) -> container::Styl
     }
 }
 
-/// What is written on a tile: the name, the marks, and for a share its kind.
+/// The name, the marks, and for a share its kind.
 fn tile_label(tile: &Tile) -> String {
     let mut label = tile.name.clone();
     if tile.is_local {
@@ -289,7 +268,6 @@ fn tile_label(tile: &Tile) -> String {
     label
 }
 
-/// One tile: the picture (or the avatar), the name, and the buttons.
 fn tile_view<'a>(app: &'a App, tile: &Tile, rect: Rectangle, big: bool) -> Element<'a, Message> {
     let video = &app.calls.video;
     let has_video = tile.draws_video(video);
@@ -409,8 +387,7 @@ fn overlay_style(_: &Theme) -> container::Style {
     }
 }
 
-/// A small button over a picture: white on a dark pill, whatever the colours
-/// under it.
+/// White on a dark pill, so it reads whatever the picture under it.
 fn overlay_button<'a>(
     glyph: Icon,
     words: &'static str,
@@ -444,18 +421,16 @@ fn overlay_button<'a>(
     )
 }
 
-/// The base with the full-screen view, the share picker and the sharing bar
-/// on top when they are open: always a stack of three.
+/// Always a stack of three, so the widgets under a layer keep their state.
 pub fn layers<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
     let fullscreen = fullscreen(app).unwrap_or_else(|| space().into());
     let picker = picker(app).unwrap_or_else(|| space().into());
     stack([base, fullscreen, picker]).into()
 }
 
-/// The sharing bar again, over every dialog, card and the full-screen view,
-/// at the place it has in the top bar: always a stack of two, so the widgets
-/// under it keep their place. With nothing over the main view the top bar
-/// shows the bar itself, and this layer is empty.
+/// The sharing bar over every dialog, card and the full-screen view, which hide
+/// the one in the top bar. Always a stack of two, so the widgets under it keep
+/// their place.
 pub fn sharing_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
     let covered = app.any_overlay_open()
         || app.sidebar_menu_open()
@@ -474,8 +449,7 @@ pub fn sharing_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a
     stack([base, over]).into()
 }
 
-/// "Sharing your screen" with **Stop sharing**: in the middle of the top bar
-/// while a share goes out, so it is never forgotten.
+/// `None` without a share.
 pub fn sharing_bar(app: &App) -> Option<Element<'_, Message>> {
     let video = &app.calls.video;
     if !video.sharing() {
@@ -518,7 +492,6 @@ pub fn sharing_bar(app: &App) -> Option<Element<'_, Message>> {
     Some(pill.into())
 }
 
-/// The full-screen view of one track.
 fn fullscreen(app: &App) -> Option<Element<'_, Message>> {
     let video = &app.calls.video;
     let call = app.calls.call.as_ref()?;
@@ -577,7 +550,6 @@ fn fullscreen(app: &App) -> Option<Element<'_, Message>> {
     ))
 }
 
-/// The share picker: what to share, its quality and sound.
 fn picker(app: &App) -> Option<Element<'_, Message>> {
     let video = &app.calls.video;
     let picker = video.picker.as_ref()?;
@@ -647,7 +619,6 @@ fn picker(app: &App) -> Option<Element<'_, Message>> {
 
 fn source_card(card: &SourceCard, selected: bool) -> Element<'_, Message> {
     let picture: Element<'_, Message> = match &card.thumbnail {
-        // The picture at the size that keeps its shape inside the frame.
         Some((handle, size)) => container(
             image(handle.clone())
                 .width(Length::Fixed(size.width))

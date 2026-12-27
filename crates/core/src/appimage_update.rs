@@ -1,18 +1,10 @@
-//! The AppImage updates itself (Phase 7 plan Task 9b, Q7 b) through
-//! cargo-packager-updater =0.2.3. It reads the signed manifest of the latest
-//! published release (`latest.json`, written by the release workflow), then
-//! downloads the new AppImage, verifies its minisign signature against the
-//! public key built in, and swaps it in for the running one. It runs only:
-//! - in an AppImage (`APPIMAGE` is set),
-//! - in a build with the public key (`TWICECAT_UPDATER_PUBKEY` at build
-//!   time, which the release workflow sets only when it can sign),
-//! - after [`prepare_tls`] found this distribution's certificates.
+//! Self-update of the AppImage: reads the latest release's signed manifest,
+//! verifies the new AppImage against the built-in minisign key and swaps it in.
 //!
-//! cargo-packager-updater sets `SSL_CERT_FILE` and `SSL_CERT_DIR` itself on
-//! every check when they are unset (`src/lib.rs:510-519`): a data race in a
-//! process with threads, and on Fedora a file that does not exist. So the app
-//! sets both, to files that exist here, before any thread starts; without
-//! them the updater never runs.
+//! cargo-packager-updater sets `SSL_CERT_FILE` and `SSL_CERT_DIR` itself when
+//! they are unset: a data race in a threaded process, and on Fedora a file that
+//! does not exist. [`prepare_tls`] sets both first; without them the updater
+//! never runs.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -20,11 +12,11 @@ use std::time::Duration;
 use cargo_packager_updater::semver::Version;
 use cargo_packager_updater::{Config, Update, UpdaterBuilder};
 
-/// The minisign public key (base64, as `cargo packager signer generate`
-/// writes it), or `None` in a build that cannot update itself.
+/// The minisign public key (base64). The release workflow sets it only when it
+/// can sign; `None` means a build that cannot update itself.
 const PUBKEY: Option<&str> = option_env!("TWICECAT_UPDATER_PUBKEY");
 
-/// The latest published release's manifest. Drafts are not "latest".
+/// GitHub's "latest" never points at a draft.
 const MANIFEST: &str = concat!(
     env!("CARGO_PKG_REPOSITORY"),
     "/releases/latest/download/latest.json"
@@ -32,7 +24,7 @@ const MANIFEST: &str = concat!(
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Certificate bundles, in the order distributions put them.
+/// In the order distributions put them.
 const BUNDLES: [&str; 5] = [
     // Debian, Ubuntu, Arch, SteamOS, Gentoo.
     "/etc/ssl/certs/ca-certificates.crt",
@@ -45,12 +37,10 @@ const BUNDLES: [&str; 5] = [
     "/etc/ssl/cert.pem",
 ];
 
-/// Certificate directories, in the same spirit.
 const DIRS: [&str; 2] = ["/etc/ssl/certs", "/etc/pki/tls/certs"];
 
-/// The bundle and the directory to point the variables at: the first of each
-/// that exists (`is_file`, `is_dir`), the bundle's own folder when no known
-/// directory exists. `None` without a bundle.
+/// The first bundle and the first directory that exist, or the bundle's own
+/// folder when no known directory does. `None` without a bundle.
 pub(crate) fn tls_paths(
     is_file: impl Fn(&Path) -> bool,
     is_dir: impl Fn(&Path) -> bool,
@@ -64,9 +54,9 @@ pub(crate) fn tls_paths(
     Some((file.to_path_buf(), dir.to_path_buf()))
 }
 
-/// In an AppImage of a build that can update itself, sets `SSL_CERT_FILE`
-/// and `SSL_CERT_DIR` (each only when unset) to this distribution's
-/// certificates, so cargo-packager-updater never sets them itself.
+/// Points `SSL_CERT_FILE` and `SSL_CERT_DIR`, where unset, at this
+/// distribution's certificates (see the module docs). Does nothing outside an
+/// AppImage that can update itself.
 ///
 /// # Safety
 ///
@@ -87,7 +77,6 @@ pub unsafe fn prepare_tls() {
     }
 }
 
-/// Whether this process can update itself: see the module docs.
 pub(crate) fn available() -> bool {
     PUBKEY.is_some_and(|key| !key.is_empty())
         && std::env::var_os("APPIMAGE").is_some()
@@ -95,8 +84,8 @@ pub(crate) fn available() -> bool {
         && std::env::var_os("SSL_CERT_DIR").is_some()
 }
 
-/// Why the updater gave no answer (fixed texts only; the library's errors
-/// can carry URLs and paths).
+/// Why the updater gave no answer. Fixed texts only: the library's errors can
+/// carry URLs and paths.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Fail {
     Unavailable,
@@ -123,14 +112,12 @@ fn updater() -> Result<cargo_packager_updater::Updater, Fail> {
         .map_err(|_| Fail::Unavailable)
 }
 
-/// The newer release in the manifest, if any (blocking: run it on a
-/// blocking thread).
+/// The newer release in the manifest, if any.
 pub(crate) fn check_blocking() -> Result<Option<Update>, Fail> {
     updater()?.check().map_err(|_| Fail::Check)
 }
 
-/// Checks again, then downloads, verifies and swaps in the new AppImage;
-/// returns its version (blocking).
+/// Checks again, then installs the new AppImage; returns its version.
 pub(crate) fn install_blocking() -> Result<String, Fail> {
     let update = check_blocking()?.ok_or(Fail::Check)?;
     update.download_and_install().map_err(|_| Fail::Install)?;

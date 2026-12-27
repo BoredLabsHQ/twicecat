@@ -1,7 +1,6 @@
-//! Sending files as media messages: validation, the attachment description
-//! for the SDK, and an in-order upload queue.
-//!
-//! File names and bytes are untrusted user content: nothing here logs them.
+//! Sending files as media messages: validation, the attachment description for
+//! the SDK, and an in-order upload queue. File names and bytes are untrusted
+//! user content: nothing here logs them.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,22 +15,20 @@ use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
+use crate::api::input::DEFAULT_MAX_UPLOAD_BYTES;
 use crate::api::{
     AttachmentData, CoreError, CoreEvent, MediaKind, OutgoingAttachment, RoomId, UploadThumbnail,
 };
 use crate::media::MAX_THUMBNAIL_BYTES;
 
-/// The upload limit assumed when the server does not say.
-pub(crate) const DEFAULT_MAX_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
-/// Attachments waiting behind the running one; more are answered `Busy`.
+/// Waiting behind the running one; more are answered `Busy`.
 const MAX_QUEUED_UPLOADS: usize = 16;
-/// Deadline of the server limits request.
 const LIMITS_DEADLINE: Duration = Duration::from_secs(15);
 
-/// Parses a MIME type; a malformed one is refused.
+/// `mime` accepts "image/" and wildcards; neither names a file type, so both
+/// are refused.
 pub(crate) fn parse_mime(s: &str) -> Result<mime::Mime, CoreError> {
     let mime: mime::Mime = s.parse().map_err(|_| CoreError::NotAllowed)?;
-    // `mime` accepts "image/" and wildcards; neither names a file type.
     let concrete = |name: mime::Name<'_>| !name.as_str().is_empty() && name != mime::STAR;
     if concrete(mime.type_()) && concrete(mime.subtype()) {
         Ok(mime)
@@ -40,7 +37,7 @@ pub(crate) fn parse_mime(s: &str) -> Result<mime::Mime, CoreError> {
     }
 }
 
-/// Refuses a size over the server's limit (or the default when unknown).
+/// `limit` is the server's, when known.
 pub(crate) fn check_size(len: u64, limit: Option<u64>) -> Result<(), CoreError> {
     if len > limit.unwrap_or(DEFAULT_MAX_UPLOAD_BYTES) {
         Err(CoreError::NotAllowed)
@@ -63,12 +60,9 @@ fn thumbnail(t: &UploadThumbnail) -> Result<Thumbnail, CoreError> {
     })
 }
 
-/// The SDK's description of an outgoing attachment of `size` bytes.
-///
-/// Refuses what the core cannot send: an empty file name, a bad thumbnail
-/// type or an oversized thumbnail, and a malformed reply target. A thread
-/// root is not part of the config: the thread timeline the job is queued on
-/// adds the relation.
+/// Refuses what the core cannot send: an empty file name, a bad or oversized
+/// thumbnail, a malformed reply target. A thread root is not part of the
+/// config: the thread timeline the job is queued on adds the relation.
 pub(crate) fn attachment_config(
     a: &OutgoingAttachment,
     size: u64,
@@ -125,16 +119,14 @@ fn read_err(_: std::io::Error) -> CoreError {
     CoreError::Storage("could not read the file".into())
 }
 
-/// One attachment to queue.
 pub(crate) struct Job {
     pub(crate) timeline: Arc<Timeline>,
     pub(crate) attachment: OutgoingAttachment,
     pub(crate) mime: mime::Mime,
 }
 
-/// Reads the bytes (refusing an oversized file before reading it), then hands
-/// the attachment to the send queue. Returns once it is queued: the upload and
-/// its progress continue in the SDK.
+/// Refuses an oversized file before reading it. Returns once the attachment is
+/// queued: the upload and its progress continue in the SDK.
 async fn run_job(job: Job, client: &Client, limit_override: Option<u64>) -> Result<(), CoreError> {
     let Job {
         timeline,
@@ -177,15 +169,15 @@ async fn run_job(job: Job, client: &Client, limit_override: Option<u64>) -> Resu
         .map_err(|_| CoreError::Internal("the file could not be queued".into()))
 }
 
-/// Queues attachments one at a time, in the order they were submitted, so
-/// that several files appear in the timeline in order.
+/// Queues attachments one at a time, so that several files appear in the
+/// timeline in the order they were submitted.
 pub(crate) struct UploadQueue {
     jobs: mpsc::Sender<Job>,
     task: JoinHandle<()>,
 }
 
 impl UploadQueue {
-    /// Starts the worker. `limit_override` replaces the server's limit.
+    /// `limit_override` replaces the server's limit.
     pub(crate) fn start(
         client: Client,
         events: mpsc::Sender<CoreEvent>,
@@ -212,7 +204,7 @@ impl UploadQueue {
         Self { jobs, task }
     }
 
-    /// Queues `job`; `Busy` when too many wait already.
+    /// `Busy` when too many wait already.
     pub(crate) fn submit(&self, job: Job) -> Result<(), CoreError> {
         self.jobs.try_send(job).map_err(|_| CoreError::Busy)
     }
@@ -220,7 +212,6 @@ impl UploadQueue {
     /// Ends the worker; it holds a clone of the client.
     pub(crate) async fn stop(self) {
         self.task.abort();
-        // An aborted task ends with a cancellation error; that is expected.
         let _ = self.task.await;
     }
 }

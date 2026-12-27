@@ -1,8 +1,9 @@
-//! On-disk locations for per-session stores, the last-account marker and the
-//! local settings file.
+//! On-disk locations and the small private files kept there: settings, the
+//! last-account marker, sidebar layouts and views.
 
 use std::path::{Path, PathBuf};
 
+use crate::api::input::{MAX_TEXT_SCALE, MIN_TEXT_SCALE, TEXT_SCALE_STEP};
 use crate::api::sidebar::limits::MAX_SIDEBAR_BYTES;
 use crate::api::sidebar::{is_valid_room_id, is_valid_user_id};
 use crate::api::{
@@ -12,17 +13,16 @@ use crate::api::{
     is_valid_shortcut_text,
 };
 
-/// Largest view file read (4 KiB); anything bigger is ignored.
+/// A bigger view file is ignored.
 pub const MAX_VIEW_BYTES: u64 = 4 * 1024;
 
-/// The version of the view file this build writes and reads.
 const VIEW_VERSION: u64 = 1;
 
-/// Largest settings file read (64 KiB); anything bigger is treated as corrupt.
+/// A bigger settings file is ignored.
 const MAX_SETTINGS_BYTES: u64 = 64 * 1024;
 
-/// Builds the settings from a parsed file, field by field: a missing field or
-/// one with an unknown value takes that field's default.
+/// Field by field: a missing field or an unknown value takes that field's
+/// default.
 fn settings_from_map(map: &serde_json::Map<String, serde_json::Value>) -> UiSettings {
     let text = |key: &str| map.get(key).and_then(serde_json::Value::as_str);
     let flag = |key: &str, default: bool| {
@@ -41,8 +41,6 @@ fn settings_from_map(map: &serde_json::Map<String, serde_json::Value>) -> UiSett
         desktop_notifications: flag("desktop_notifications", defaults.desktop_notifications),
         show_message_content: flag("show_message_content", defaults.show_message_content),
         tray_badge: flag("tray_badge", defaults.tray_badge),
-        // The older `palette` key is ignored; a name that fails the rules is
-        // the built-in theme.
         theme_name: text("theme_name").and_then(|name| ThemeName::try_from(name).ok()),
         density: match text("density") {
             Some("Compact") => DensityChoice::Compact,
@@ -85,10 +83,8 @@ fn settings_from_map(map: &serde_json::Map<String, serde_json::Value>) -> UiSett
     }
 }
 
-/// The saved shortcuts: an object of id to chord text. More than
-/// [`MAX_SAVED_SHORTCUTS`] entries, or anything but an object, is none at
-/// all; an entry whose chord is not a string, or whose id or chord breaks
-/// [`is_valid_shortcut_text`], is skipped. The app checks the text itself.
+/// More than [`MAX_SAVED_SHORTCUTS`] entries give none at all; an invalid entry
+/// is skipped. The app checks the chord text itself.
 fn shortcuts_from_value(value: &serde_json::Value) -> Vec<(String, String)> {
     let Some(map) = value.as_object() else {
         return Vec::new();
@@ -105,25 +101,24 @@ fn shortcuts_from_value(value: &serde_json::Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Clamps a text scale to 80-200 % and rounds it to a step of 10.
+/// Into range and to a whole step.
 fn clamp_text_scale(raw: u64) -> u16 {
-    let stepped = raw.saturating_add(5) / 10 * 10;
-    u16::try_from(stepped.clamp(80, 200)).expect("clamped to at most 200")
+    let step = u64::from(TEXT_SCALE_STEP);
+    let stepped = raw.saturating_add(step / 2) / step * step;
+    let clamped = stepped.clamp(MIN_TEXT_SCALE.into(), MAX_TEXT_SCALE.into());
+    u16::try_from(clamped).expect("clamped to MAX_TEXT_SCALE")
 }
 
-/// Errors from building paths.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PathsError {
-    /// The session id is empty or could escape the sessions directory.
     #[error("invalid session id")]
     InvalidSessionId,
-    /// A directory could not be created or removed.
     #[error("could not access the data directory")]
     Io,
 }
 
-/// Checks a session id against the allowlist: 1..=128 characters of
-/// `[A-Za-z0-9_-]`, not a Windows reserved device name.
+/// Allows 1..=128 characters of `[A-Za-z0-9_-]`, but no Windows reserved device
+/// name.
 pub(crate) fn validate_session_id(id: &str) -> Result<(), PathsError> {
     let chars_ok = !id.is_empty()
         && id.len() <= 128
@@ -147,7 +142,7 @@ fn is_windows_reserved(id: &str) -> bool {
         })
 }
 
-/// `create_dir_all` with mode 0o700 on Unix.
+/// With mode 0o700 on Unix.
 fn create_private_dir_all(dir: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(true);
@@ -159,14 +154,13 @@ fn create_private_dir_all(dir: &Path) -> std::io::Result<()> {
     builder.create(dir)
 }
 
-/// Reads a regular file of at most `cap` bytes. `None` for anything else
-/// (missing, a directory, device or FIFO, too big, unreadable). A symlink is
-/// followed, and is accepted only if its target is a regular file.
+/// `None` for anything but a readable regular file of at most `cap` bytes. A
+/// symlink to one is followed.
 fn read_capped_regular_file(path: &Path, cap: u64) -> Option<Vec<u8>> {
     use std::io::Read as _;
 
-    // Checked before opening: opening a FIFO for reading would block until a
-    // writer shows up.
+    // Checked before opening: opening a FIFO would block until a writer shows
+    // up.
     if !std::fs::metadata(path).ok()?.is_file() {
         return None;
     }
@@ -179,23 +173,20 @@ fn read_capped_regular_file(path: &Path, cap: u64) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= cap).then_some(bytes)
 }
 
-/// Why a sidebar file was not written or removed.
 #[derive(Debug, thiserror::Error)]
 pub enum SidebarWriteError {
-    /// The file at the path was saved by a newer Twicecat or belongs to
-    /// another account. It is left as it is.
+    /// Saved by a newer Twicecat, or for another account; left as it is.
     #[error("the sidebar file is protected")]
     Protected,
-    /// The layout is invalid or over a limit (see [`SidebarLayout::fits`]).
+    /// See [`SidebarLayout::fits`].
     #[error("the sidebar layout is invalid or too big")]
     Invalid,
-    /// The file could not be written or removed.
     #[error("could not write the sidebar file")]
     Io(#[source] std::io::Error),
 }
 
-/// 64-bit FNV-1a, a fixed public algorithm (unlike `std`'s `DefaultHasher`,
-/// whose output may change between Rust releases).
+/// A fixed public algorithm, unlike `std`'s `DefaultHasher`, whose output may
+/// change between Rust releases.
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
@@ -204,7 +195,7 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     })
 }
 
-/// The strings of `value` when it is an array; anything else gives none.
+/// Skips what is not a string; none when `value` is no array.
 fn strings_of(value: Option<&serde_json::Value>) -> impl Iterator<Item = &str> {
     value
         .and_then(serde_json::Value::as_array)
@@ -275,10 +266,8 @@ fn space_layout_from(value: &serde_json::Value) -> Option<SpaceLayout> {
     Some(layout)
 }
 
-/// Builds the layout from a parsed sidebar file, field by field, for
-/// `account`. The version comes first, then the account; the rest is checked
-/// entry by entry and what is invalid is dropped
-/// ([`SidebarLayout::normalized`]).
+/// The version is checked first, then the account; after that, invalid entries
+/// are dropped ([`SidebarLayout::normalized`]).
 fn sidebar_from_value(value: &serde_json::Value, account: &UserId) -> SidebarRead {
     let Some(map) = value.as_object() else {
         return SidebarRead::Corrupt;
@@ -316,8 +305,8 @@ fn key_strs(keys: &[SectionKey]) -> Vec<String> {
     keys.iter().map(SectionKey::to_key).collect()
 }
 
-/// The JSON of a layout, built by hand: the serializer guard in
-/// `session::tests` allows no serializing outside `session.rs`.
+/// Built by hand: the serializer guard in `session::tests` allows no
+/// serializing outside `session.rs`.
 fn sidebar_json(layout: &SidebarLayout) -> serde_json::Value {
     use serde_json::{Value, json};
 
@@ -373,7 +362,7 @@ pub struct DataPaths {
 }
 
 impl DataPaths {
-    /// Uses the OS data directory; `None` if it cannot be determined.
+    /// `None` if the OS data directory cannot be determined.
     pub fn from_os() -> Option<Self> {
         let dirs = directories::ProjectDirs::from("io.github", "ga_lep", "Twicecat")?;
         Some(Self {
@@ -389,44 +378,34 @@ impl DataPaths {
         Self { root, themes }
     }
 
-    /// The data root.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// Where custom theme files are read from: `<root>/themes` for
-    /// [`DataPaths::at`], and `themes` in the OS config directory for
-    /// [`DataPaths::from_os`]. Nothing is created by asking.
+    /// Where custom theme files are read from. Not created by asking.
     pub fn themes_dir(&self) -> &Path {
         &self.themes
     }
 
-    /// Creates the themes folder (and its parents) and returns it. On Unix
-    /// every directory created gets mode 0o700.
     pub fn create_themes_dir(&self) -> std::io::Result<PathBuf> {
         create_private_dir_all(&self.themes)?;
         Ok(self.themes.clone())
     }
 
-    /// `<root>/sessions/<session_id>/`.
-    ///
-    /// The id must be 1..=128 characters of `[A-Za-z0-9_-]` and must not be a
-    /// Windows reserved device name (`CON`, `NUL`, `COM1`, ...).
+    /// `<root>/sessions/<session_id>/`; the ID must pass
+    /// [`validate_session_id`].
     pub fn session_store_dir(&self, session_id: &str) -> Result<PathBuf, PathsError> {
         validate_session_id(session_id)?;
         Ok(self.root.join("sessions").join(session_id))
     }
 
-    /// Creates `<root>/sessions/<session_id>/` (and the root) and returns it.
-    /// On Unix every directory created gets mode 0o700.
     pub fn create_session_store_dir(&self, session_id: &str) -> Result<PathBuf, PathsError> {
         let dir = self.session_store_dir(session_id)?;
         create_private_dir_all(&dir).map_err(|_| PathsError::Io)?;
         Ok(dir)
     }
 
-    /// Reads the last-account marker. `Ok(None)` if there is none or it is
-    /// empty.
+    /// `Ok(None)` if there is no marker or it is empty.
     pub fn read_last_account(&self) -> std::io::Result<Option<String>> {
         match std::fs::read_to_string(self.last_account_file()) {
             Ok(text) => {
@@ -438,8 +417,7 @@ impl DataPaths {
         }
     }
 
-    /// Writes the last-account marker (a user ID, never a secret). On Unix the
-    /// file gets mode 0o600 and the root 0o700.
+    /// The marker is a user ID, never a secret.
     pub fn write_last_account(&self, user_id: &str) -> std::io::Result<()> {
         use std::io::Write as _;
 
@@ -453,7 +431,6 @@ impl DataPaths {
             options.mode(0o600);
         }
         let mut file = options.open(&path)?;
-        // `mode` applies only when the file is created; fix an older file.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -462,7 +439,7 @@ impl DataPaths {
         file.write_all(user_id.as_bytes())
     }
 
-    /// Removes the last-account marker. A missing file is `Ok`.
+    /// A missing file is `Ok`.
     pub fn remove_last_account(&self) -> std::io::Result<()> {
         match std::fs::remove_file(self.last_account_file()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -470,9 +447,8 @@ impl DataPaths {
         }
     }
 
-    /// Removes a session store directory. A missing directory is `Ok`.
-    /// Blocking: on Windows it waits (at most [`STORE_RELEASE_WAIT`]) for
-    /// files still in use, see [`remove_dir_all_when_released`].
+    /// A missing directory is `Ok`. Blocks, on Windows for up to
+    /// [`STORE_RELEASE_WAIT`] while files are still in use.
     pub fn remove_session_store_dir(&self, session_id: &str) -> Result<(), PathsError> {
         let dir = self.session_store_dir(session_id)?;
         match remove_dir_all_when_released(&dir, STORE_RELEASE_WAIT) {
@@ -481,15 +457,13 @@ impl DataPaths {
         }
     }
 
-    /// `<root>/settings.json`: the typed [`UiSettings`], no secrets, no content.
+    /// The typed [`UiSettings`]: no secrets, no content.
     pub fn settings_file(&self) -> PathBuf {
         self.root.join("settings.json")
     }
 
-    /// Reads the local settings. A missing file gives the defaults. A file that
-    /// cannot be read or parsed also gives the defaults, and a corrupt one is
-    /// renamed `settings.json.bad` so the next write does not hide it. Unknown
-    /// fields are ignored and missing ones take their default.
+    /// A missing or unusable file gives the defaults; a corrupt one is renamed
+    /// `settings.json.bad` so the next write does not destroy it.
     pub fn read_settings(&self) -> UiSettings {
         let path = self.settings_file();
         let Some(bytes) = read_capped_regular_file(&path, MAX_SETTINGS_BYTES) else {
@@ -498,21 +472,22 @@ impl DataPaths {
         match serde_json::from_slice::<serde_json::Value>(&bytes) {
             Ok(serde_json::Value::Object(map)) => settings_from_map(&map),
             _ => {
-                // Best effort: if the rename fails the defaults still apply.
                 let _ = std::fs::rename(&path, self.root.join("settings.json.bad"));
                 UiSettings::default()
             }
         }
     }
 
-    /// Writes the local settings atomically: a temporary file in the data root
-    /// (mode 0o600 on Unix), then a rename over `settings.json`.
+    /// Atomic: a temporary file, then a rename. The JSON is built by hand
+    /// because the serializer guard in `session::tests` allows no serializing
+    /// outside `session.rs`.
+    ///
+    /// Left out while they have their defaults, so later changes of the
+    /// defaults reach this user: `theme_name` and `shortcuts`.
     pub fn write_settings(&self, settings: &UiSettings) -> std::io::Result<()> {
         use std::io::Write as _;
 
         create_private_dir_all(&self.root)?;
-        // Built by hand: the serializer guard in `session::tests` allows no
-        // serializing outside `session.rs`.
         let theme = match settings.theme {
             ThemeChoice::System => "System",
             ThemeChoice::Light => "Light",
@@ -549,13 +524,9 @@ impl DataPaths {
             },
             "unread_first": settings.unread_first,
         });
-        // No key while `None` (the built-in theme), so a later change of the
-        // app's default reaches this user. `palette` is never written again.
         if let (Some(name), Some(map)) = (settings.theme_name, json.as_object_mut()) {
             map.insert("theme_name".into(), name.as_str().into());
         }
-        // No key while every shortcut has its default keys, so later default
-        // changes reach this user. Only what the reader keeps is written.
         if !settings.shortcuts.is_empty()
             && settings.shortcuts.len() <= MAX_SAVED_SHORTCUTS
             && let Some(map) = json.as_object_mut()
@@ -586,7 +557,7 @@ impl DataPaths {
                 _ => {}
             }
             let mut file = options.open(&tmp)?;
-            // `mode` applies only when the file is created; fix a stale one.
+            // `mode` applies only when the file is created.
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
@@ -603,18 +574,17 @@ impl DataPaths {
         result
     }
 
-    /// `<root>/last_account`: holds only a user ID, never a secret.
+    /// Holds only a user ID, never a secret.
     pub fn last_account_file(&self) -> PathBuf {
         self.root.join("last_account")
     }
 
-    /// `<root>/call_settings.json`: audio devices, processing, input mode and
-    /// per-user volumes. No secrets.
+    /// Audio devices, processing, input mode and per-user volumes. No secrets.
     pub fn call_settings_file(&self) -> PathBuf {
         self.root.join("call_settings.json")
     }
 
-    /// Reads the call settings file; a missing file is `Ok(None)`.
+    /// A missing file is `Ok(None)`.
     pub fn read_call_settings(&self) -> std::io::Result<Option<Vec<u8>>> {
         match std::fs::read(self.call_settings_file()) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -623,21 +593,17 @@ impl DataPaths {
         }
     }
 
-    /// Replaces the call settings file atomically: writes a temporary file
-    /// next to it, then renames it over the old one, so a crash leaves either
-    /// the old or the new file. On Unix the file gets mode 0o600 and the
-    /// root 0o700.
+    /// Atomic: a crash leaves either the old or the new file.
     pub fn write_call_settings(&self, bytes: &[u8]) -> std::io::Result<()> {
         self.write_private("call_settings.json", bytes)
     }
 
-    /// `<root>/video_settings.json`: camera, qualities, codec and encoder
-    /// choices (plan Phase 9). No secrets.
+    /// Camera, quality, codec and encoder choices. No secrets.
     pub fn video_settings_file(&self) -> PathBuf {
         self.root.join("video_settings.json")
     }
 
-    /// Reads the video settings file; a missing file is `Ok(None)`.
+    /// A missing file is `Ok(None)`.
     pub fn read_video_settings(&self) -> std::io::Result<Option<Vec<u8>>> {
         match std::fs::read(self.video_settings_file()) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -646,22 +612,20 @@ impl DataPaths {
         }
     }
 
-    /// Replaces the video settings file atomically, as
-    /// [`Self::write_call_settings`] does.
+    /// Atomic, as [`Self::write_call_settings`].
     pub fn write_video_settings(&self, bytes: &[u8]) -> std::io::Result<()> {
         self.write_private("video_settings.json", bytes)
     }
 
-    /// `<root>/screen_restore_token`: the ScreenCast portal's token for the
-    /// screen or window picked last time, kept only while "remember my
-    /// choice" is on (plan Phase 9 Task 8). It lets us share that choice
-    /// again without the picker, so it is private (0o600) and never logged.
+    /// The ScreenCast portal's token for the screen or window picked last time,
+    /// kept only while "remember my choice" is on. It shares that choice again
+    /// without the picker, so it is private and never logged.
     pub fn screen_restore_token_file(&self) -> PathBuf {
         self.root.join("screen_restore_token")
     }
 
-    /// The remembered restore token; `None` when there is none (or the file
-    /// is not one we wrote: not a small regular file of text).
+    /// `None` when there is none, or the file is not a small regular file of
+    /// text.
     pub fn read_screen_restore_token(&self) -> Option<String> {
         let bytes =
             read_capped_regular_file(&self.screen_restore_token_file(), MAX_SETTINGS_BYTES)?;
@@ -669,12 +633,12 @@ impl DataPaths {
         (!token.is_empty()).then_some(token)
     }
 
-    /// Replaces the remembered restore token atomically.
+    /// Atomic, as [`Self::write_call_settings`].
     pub fn write_screen_restore_token(&self, token: &str) -> std::io::Result<()> {
         self.write_private("screen_restore_token", token.as_bytes())
     }
 
-    /// Forgets the restore token; a missing file is no error.
+    /// A missing file is `Ok`.
     pub fn remove_screen_restore_token(&self) -> std::io::Result<()> {
         match std::fs::remove_file(self.screen_restore_token_file()) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -682,30 +646,19 @@ impl DataPaths {
         }
     }
 
-    /// `<root>/sidebar-<digest>.json`: the sidebar layout of one account, see
-    /// [`Self::read_sidebar`]. `<digest>` is the FNV-1a hash of the user ID as
-    /// 16 lowercase hex digits, so a user ID never appears in a file name.
+    /// `<root>/sidebar-<digest>.json`. The digest is a hash of the user ID, so
+    /// a user ID never appears in a file name.
     pub fn sidebar_file(&self, account: &UserId) -> PathBuf {
         let digest = fnv1a_64(account.as_str().as_bytes());
         self.root.join(format!("sidebar-{digest:016x}.json"))
     }
 
-    /// Reads `account`'s sidebar layout, and no other account's.
-    ///
-    /// - No file, or one that is not a regular file of at most
-    ///   [`MAX_SIDEBAR_BYTES`]: [`SidebarRead::Missing`].
-    /// - Not JSON, not an object, or no integer `version`: the file is renamed
-    ///   `sidebar-<digest>.json.bad` and the answer is [`SidebarRead::Corrupt`].
-    /// - A `version` above 1: [`SidebarRead::Newer`]; the file is untouched.
-    /// - An `account` that is not `account`: [`SidebarRead::OtherAccount`];
-    ///   the file is untouched.
-    /// - Otherwise the layout, with every invalid entry dropped.
-    ///
-    /// Reading never creates a file.
+    /// Reads `account`'s sidebar layout, and no other account's; invalid
+    /// entries are dropped. A corrupt file is renamed `.bad`; a newer version
+    /// or another account's file is left untouched.
     pub fn read_sidebar(&self, account: &UserId) -> SidebarRead {
         let read = self.read_sidebar_file(account);
         if read == SidebarRead::Corrupt {
-            // Best effort: if the rename fails the default layout still applies.
             let path = self.sidebar_file(account);
             let mut bad = path.clone().into_os_string();
             bad.push(".bad");
@@ -729,14 +682,10 @@ impl DataPaths {
         }
     }
 
-    /// Writes `layout` to the file of `layout.account`: atomically (a
-    /// temporary file with mode 0o600 on Unix, then a rename), and only if the
-    /// layout [fits](SidebarLayout::fits).
-    ///
-    /// The file already there is read first. If it was saved by a newer
-    /// Twicecat or names another account, nothing is written
-    /// ([`SidebarWriteError::Protected`]) and it stays byte for byte the same.
-    /// A corrupt one is set aside as `.bad` first.
+    /// Atomic, and only if the layout [fits](SidebarLayout::fits). A file saved
+    /// by a newer Twicecat or for another account stays as it is
+    /// ([`SidebarWriteError::Protected`]); a corrupt one is set aside as `.bad`
+    /// first.
     pub fn write_sidebar(&self, layout: &SidebarLayout) -> Result<(), SidebarWriteError> {
         use std::io::Write as _;
 
@@ -769,7 +718,7 @@ impl DataPaths {
                 _ => {}
             }
             let mut file = options.open(&tmp)?;
-            // `mode` applies only when the file is created; fix a stale one.
+            // `mode` applies only when the file is created.
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt as _;
@@ -787,9 +736,8 @@ impl DataPaths {
         Ok(())
     }
 
-    /// Removes `account`'s sidebar file (Reset). A missing file is `Ok`. A
-    /// file saved by a newer Twicecat, or naming another account, is not
-    /// removed ([`SidebarWriteError::Protected`]).
+    /// A missing file is `Ok`. A file saved by a newer Twicecat or for another
+    /// account is kept ([`SidebarWriteError::Protected`]).
     pub fn remove_sidebar(&self, account: &UserId) -> Result<(), SidebarWriteError> {
         if matches!(
             self.read_sidebar_file(account),
@@ -803,25 +751,17 @@ impl DataPaths {
         }
     }
 
-    /// `<root>/view-<digest>.json`: what the app remembers of where the
-    /// user was in one account (the selected space), see
-    /// [`Self::read_view_space`]. A separate file from the sidebar layout, so
-    /// an older Twicecat that knows neither leaves both alone. `<digest>` is
-    /// the same FNV-1a hash of the user ID as the sidebar file's.
+    /// `<root>/view-<digest>.json`: the space the user had selected. Separate
+    /// from the sidebar layout, so an older Twicecat that knows neither leaves
+    /// both alone.
     pub fn view_file(&self, account: &UserId) -> PathBuf {
         let digest = fnv1a_64(account.as_str().as_bytes());
         self.root.join(format!("view-{digest:016x}.json"))
     }
 
-    /// The space `account` had selected when the app last ran, or `None`
-    /// (Home, no file, or a file that is unusable).
-    ///
-    /// The file must be a regular file of at most [`MAX_VIEW_BYTES`], a JSON
-    /// object with `"version": 1`, the `account` it was written for, and a
-    /// `space` that is a valid room ID or null. Anything else gives `None`.
-    /// A file that is not JSON (or not an object) is renamed `.bad`; a newer
-    /// version is left untouched. No other file is read, and reading never
-    /// creates one.
+    /// The space `account` had selected when the app last ran; `None` for Home,
+    /// no file or an unusable one. A file that is not a JSON object is renamed
+    /// `.bad`; a newer version is left untouched.
     pub fn read_view_space(&self, account: &UserId) -> Option<RoomId> {
         if !is_valid_user_id(account.as_str()) {
             return None;
@@ -833,7 +773,6 @@ impl DataPaths {
             _ => {
                 let mut bad = path.clone().into_os_string();
                 bad.push(".bad");
-                // Best effort: if it fails the file is ignored all the same.
                 let _ = std::fs::rename(&path, bad);
                 return None;
             }
@@ -848,10 +787,8 @@ impl DataPaths {
         is_valid_room_id(id).then(|| RoomId::from(id))
     }
 
-    /// Remembers `space` (`None` for Home) for `account`: atomically (a
-    /// temporary file with mode 0o600 on Unix, then a rename). Refuses an
-    /// invalid account or room ID, and a file saved by a newer Twicecat
-    /// (left as it is).
+    /// `None` for Home. Atomic. Refuses an invalid account or room ID, and to
+    /// replace a file saved by a newer Twicecat.
     pub fn write_view_space(
         &self,
         account: &UserId,
@@ -885,8 +822,7 @@ impl DataPaths {
         self.write_private(&name, json.to_string().as_bytes())
     }
 
-    /// Removes `account`'s remembered view (at an explicit logout). A missing
-    /// file is `Ok`; no other account's file is touched.
+    /// For an explicit logout. A missing file is `Ok`.
     pub fn remove_view(&self, account: &UserId) -> std::io::Result<()> {
         match std::fs::remove_file(self.view_file(account)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
@@ -915,15 +851,11 @@ impl DataPaths {
     }
 }
 
-/// How long removing a store waits for its files to be released.
 const STORE_RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// `remove_dir_all`, retried while a file in `dir` is still open. Windows
-/// cannot delete an open file: the SDK's SQLite stores close their
-/// connections shortly after the client is dropped (25 to 50 ms measured),
-/// so a removal right after a failed login or a logout found them in use
-/// and left the session's store behind. Elsewhere open files are unlinked
-/// and the first attempt is the only one.
+/// cannot delete an open file, and the SDK's SQLite stores close their
+/// connections shortly after the client is dropped (25 to 50 ms measured).
 fn remove_dir_all_when_released(dir: &Path, wait: std::time::Duration) -> std::io::Result<()> {
     let deadline = std::time::Instant::now() + wait;
     loop {
@@ -936,8 +868,8 @@ fn remove_dir_all_when_released(dir: &Path, wait: std::time::Duration) -> std::i
     }
 }
 
-/// Whether `e` says a file is open elsewhere: Windows' sharing violation,
-/// or access denied for a file already marked for deletion.
+/// Windows' sharing violation, or access denied for a file already marked for
+/// deletion.
 fn in_use(e: &std::io::Error) -> bool {
     const ERROR_ACCESS_DENIED: i32 = 5;
     const ERROR_SHARING_VIOLATION: i32 = 32;

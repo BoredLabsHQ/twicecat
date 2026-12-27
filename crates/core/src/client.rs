@@ -1,8 +1,6 @@
-//! Building SDK clients and mapping SDK errors to fixed, non-secret
-//! [`CoreError`] messages.
-//!
-//! SDK error `Display` text can contain URLs, response bodies, or other data
-//! we must not forward, so every mapping here returns a constant message.
+//! Building SDK clients and mapping SDK errors to [`CoreError`]. SDK error text
+//! can contain URLs, response bodies or other private data, so every mapping
+//! returns a constant message.
 
 use std::path::Path;
 
@@ -13,10 +11,8 @@ use matrix_sdk::{Client, ClientBuildError, Error as SdkError, HttpError};
 use crate::api::CoreError;
 use crate::session::is_allowed_homeserver_url;
 
-/// Fixed, non-secret message for a homeserver that fails the transport policy.
 const HTTPS_REQUIRED: &str = "the homeserver must use https";
 
-/// Applies the transport policy (see [`is_allowed_homeserver_url`]).
 fn ensure_https(url: &str) -> Result<(), CoreError> {
     if is_allowed_homeserver_url(url) {
         Ok(())
@@ -25,31 +21,26 @@ fn ensure_https(url: &str) -> Result<(), CoreError> {
     }
 }
 
-/// Re-applies the transport policy to the client's current homeserver. Call
-/// after login and before anything is stored or sent, as defence in depth
+/// Call after login and before anything is stored or sent: defence in depth
 /// against the homeserver changing during login.
 pub(crate) fn ensure_homeserver_after_login(client: &Client) -> Result<(), CoreError> {
     ensure_https(client.homeserver().as_str())
 }
 
-/// Fixed, non-secret message for a login that returned another account.
 pub(crate) const WRONG_ACCOUNT: &str = "the homeserver returned a different account";
 
-/// The one server name the local test homeserver (`docker-compose.yml`,
-/// `HOMESERVER_DOMAIN` in `.env.test`) serves. See [`server_name_bound`].
+/// What the local test homeserver (`docker-compose.yml`) serves. See
+/// [`server_name_bound`].
 const LOCAL_SERVER_NAME: &str = "localhost";
 
-/// How long the well-known lookup for a returned server name may take.
 const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Whether the user ID in a login response is the account the user asked for.
+/// Whether a login returned the account the user asked for, so that a
+/// homeserver cannot make us store a session under another account's key.
 ///
-/// A homeserver must not be able to make us store a session under another
-/// account's key. `username` is what the user typed: a full MXID needs exact
-/// equality with `returned`; a bare localpart needs an equal localpart. Which
-/// server the returned user ID belongs to is judged separately, by
-/// [`server_name_bound`]. Comparison is exact on the parsed parts (no case
-/// folding).
+/// A typed MXID must equal `returned`, a bare localpart its localpart, both
+/// without case folding. The server name is judged separately, by
+/// [`server_name_bound`].
 pub(crate) fn login_account_matches(username: &str, returned: &str) -> bool {
     let Some((local, server)) = returned.strip_prefix('@').and_then(|r| r.split_once(':')) else {
         return false;
@@ -63,7 +54,6 @@ pub(crate) fn login_account_matches(username: &str, returned: &str) -> bool {
     local == username
 }
 
-/// The server name part of a user ID (`@local:server` gives `server`).
 pub(crate) fn server_name_of(user_id: &str) -> Option<&str> {
     user_id
         .strip_prefix('@')
@@ -72,37 +62,27 @@ pub(crate) fn server_name_of(user_id: &str) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-/// Whether two URLs have the same origin: scheme, host and port (default
-/// ports filled in). Hosts are already lower-cased by the URL parser.
+/// Hosts are already lower-cased by the URL parser.
 pub(crate) fn same_origin(a: &url::Url, b: &url::Url) -> bool {
     a.scheme() == b.scheme()
         && a.host() == b.host()
         && a.port_or_known_default() == b.port_or_known_default()
 }
 
-/// Whether `url` is a plain-http loopback URL (the local test homeserver).
 fn is_loopback_http(url: &url::Url) -> bool {
     url.scheme() == "http" && is_allowed_homeserver_url(url.as_str())
 }
 
-/// Whether the homeserver actually used (`homeserver`) is the one that serves
-/// the server name of the returned user ID (`returned_server`).
-///
-/// Without this a malicious homeserver could return `@alice:matrix.org` and
-/// make us store (and later overwrite) the record of that account.
+/// Whether `homeserver` really serves `returned_server`, the server name of the
+/// returned user ID. Without this a malicious homeserver could return
+/// `@alice:matrix.org` and make us overwrite the record of that account.
 ///
 /// Accepted when:
-/// 1. `typed_server` is `Some(name)` (the client was built by discovery from
-///    the bare server name the user typed) and `name == returned_server`: the
-///    homeserver is by construction the one that name delegates to; or
-/// 2. narrow local-test exception: `homeserver` is a loopback http URL and
-///    `returned_server` is [`LOCAL_SERVER_NAME`]; or
-/// 3. `discover(returned_server)` yields a homeserver URL of the same origin
-///    as `homeserver` (delegation: `example.org` served by
-///    `matrix-client.example.org`).
-///
-/// Discovery failure (`None`) refuses. `discover` is injected so tests never
-/// touch the network.
+/// 1. `typed_server`, the bare name the user typed and the client was
+///    discovered from, equals it;
+/// 2. a loopback http homeserver serves [`LOCAL_SERVER_NAME`] (local tests);
+/// 3. `discover` leads from it to the same origin as `homeserver`. Failed
+///    discovery refuses.
 pub(crate) async fn server_name_bound<F, Fut>(
     typed_server: Option<&str>,
     homeserver: &url::Url,
@@ -125,13 +105,10 @@ where
     }
 }
 
-/// Whether the user ID in a login response (`returned`) may be adopted.
-///
-/// It must match what the user typed (`username`, password login only) and
-/// its server name must be bound to the homeserver used. An OAuth login has no
-/// `username`, so there the only account binding is [`server_name_bound`]: a
-/// user ID from a server name that neither equals the typed name nor
-/// delegates to the homeserver used is refused.
+/// Whether the user ID in a login response may be adopted: it must match what
+/// the user typed, and its server name must be bound to the homeserver used. An
+/// OAuth login has no `username`, so there [`server_name_bound`] is the only
+/// check.
 pub(crate) async fn account_bound<F, Fut>(
     returned: Option<&str>,
     username: Option<&str>,
@@ -154,13 +131,9 @@ where
     }
 }
 
-/// Resolves the homeserver of `server_name` by `.well-known` discovery, using
-/// a throwaway client with the SDK's default in-memory store (nothing is
-/// persisted). `ClientBuilder::server_name` (matrix-sdk-0.19.1
-/// `src/client/builder/mod.rs:235`) always performs the lookup
-/// (`homeserver_config.rs:63-87`, `discover_homeserver` at `:193`) and has no
-/// fallback to treating the name as the homeserver. The result must also pass
-/// the transport policy. `None` on any failure.
+/// Resolves `server_name` through `.well-known`, with a throwaway in-memory
+/// client. `ClientBuilder::server_name` never falls back to treating the name
+/// as the homeserver. The result must also pass the transport policy.
 pub(crate) async fn discover_homeserver_url(server_name: String) -> Option<url::Url> {
     let name = matrix_sdk::ServerName::parse(&server_name).ok()?;
     let build = Client::builder().server_name(&name).build();
@@ -172,21 +145,20 @@ pub(crate) async fn discover_homeserver_url(server_name: String) -> Option<url::
     is_allowed_homeserver_url(url.as_str()).then_some(url)
 }
 
-/// Where to find the homeserver.
 pub(crate) enum ServerSpec<'a> {
-    /// A server name (discovery via `.well-known`) or a full homeserver URL.
+    /// The name goes through `.well-known` discovery.
     NameOrUrl(&'a str),
-    /// A homeserver URL known from a stored session (no discovery).
+    /// Known from a stored session; no discovery.
     Url(&'a str),
 }
 
-/// Builds a client with an encrypted SQLite store at `store_dir`.
+/// Builds a client with an encrypted SQLite store at `store_dir`. Every login
+/// path must go through here.
 ///
-/// For [`ServerSpec::NameOrUrl`] the https/loopback policy is enforced both on
-/// an explicit URL (before any request, including discovery) and on the
-/// homeserver the SDK resolved (`.well-known` may point to plain http), so no
-/// credential can be sent over cleartext. Every login path (password, and
-/// OAuth later) must go through here.
+/// For [`ServerSpec::NameOrUrl`] the https/loopback policy is enforced on an
+/// explicit URL before any request, and again on the homeserver the SDK
+/// resolved (`.well-known` may point to plain http), so no credential is sent
+/// over cleartext.
 pub(crate) async fn build_client(
     store_dir: &Path,
     passphrase: &str,
@@ -196,7 +168,6 @@ pub(crate) async fn build_client(
     let check_resolved = matches!(server, ServerSpec::NameOrUrl(_));
     let builder = match server {
         ServerSpec::NameOrUrl(s) => {
-            // An explicit http(s) URL is judged before the SDK contacts it.
             if let Ok(url) = url::Url::parse(s)
                 && matches!(url.scheme(), "http" | "https")
             {
@@ -210,11 +181,9 @@ pub(crate) async fn build_client(
         .with_encryption_settings(encryption_settings())
         .sqlite_store(store_dir, Some(passphrase))
         .handle_refresh_tokens()
-        // Media downloads stop at a size cap instead of buffering what the
-        // server sends (see `media_fetch`).
         .media_fetcher(std::sync::Arc::new(crate::media_fetch::CappedMediaFetcher))
-        // A login response's `well_known` must not move the client to another
-        // (possibly cleartext) homeserver after the policy check above.
+        // A login response must not move the client to another, possibly
+        // cleartext, homeserver after the policy check.
         .respect_login_well_known(false)
         .build()
         .await
@@ -225,9 +194,7 @@ pub(crate) async fn build_client(
     Ok(client)
 }
 
-/// The encryption settings of every client (as Element X): cross-signing on
-/// login, a backup created at once, and a per-event key download after a
-/// decryption failure.
+/// As Element X.
 pub(crate) fn encryption_settings() -> EncryptionSettings {
     EncryptionSettings {
         auto_enable_cross_signing: true,
@@ -236,7 +203,6 @@ pub(crate) fn encryption_settings() -> EncryptionSettings {
     }
 }
 
-/// Maps a client build failure to a fixed message.
 pub(crate) fn map_build_error(e: &ClientBuildError) -> CoreError {
     match e {
         ClientBuildError::Http(_) | ClientBuildError::AutoDiscovery(_) => {
@@ -252,7 +218,6 @@ pub(crate) fn map_build_error(e: &ClientBuildError) -> CoreError {
     }
 }
 
-/// Maps a login failure to a fixed message.
 pub(crate) fn map_login_error(e: &SdkError) -> CoreError {
     match e.client_api_error_kind() {
         Some(ErrorKind::Forbidden) => CoreError::Login("invalid username or password".into()),

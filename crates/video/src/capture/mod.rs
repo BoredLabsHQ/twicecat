@@ -1,14 +1,8 @@
-//! Screen and camera capture (plan Tasks 8 and 9): what a capturer hands
-//! over and how it says it stopped. Linux has two screen backends: the
-//! ScreenCast portal with its PipeWire stream (Wayland, and X11 desktops
-//! that run the portal), and our own picker data and MIT-SHM capture for X11
-//! ([`x11`]). Cameras are PipeWire nodes ([`camera`]).
+//! Screen and camera capture. A capturer converts every frame to NV12 on its own
+//! thread before it hands it over: screens to BT.709 limited range (what we send),
+//! cameras in their own colour space.
 //!
-//! A capturer converts every frame to NV12 before it hands it over, on its
-//! own thread: screens to BT.709 limited range (what we send), DMA-BUFs on
-//! the GPU they came from, shared memory on the CPU; cameras keep their own
-//! colour space. Frames, window titles, camera identifiers and restore
-//! tokens are never logged.
+//! Frames, window titles, camera identifiers and restore tokens are never logged.
 
 #[cfg(target_os = "linux")]
 pub mod camera;
@@ -25,57 +19,50 @@ pub mod x11;
 
 use crate::CpuFrame;
 
-/// Why a capture stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureEnd {
-    /// The person stopped it outside the app (the compositor's "stop
-    /// sharing", a closed window).
+    /// Stopped outside the app (the compositor's "stop sharing", a closed
+    /// window).
     Stopped,
     /// It failed (the stream broke, the window vanished).
     Lost,
 }
 
-/// Where a capturer hands its frames. Called on the capturer's thread.
+/// Called on the capturer's thread.
 pub trait FrameSink: Send + 'static {
-    /// A captured frame, NV12 in BT.709 limited range, no larger than the
-    /// capture's `max_size`, at most `max_fps` a second.
+    /// NV12, at most `max_fps` a second. Only frames converted on the GPU are scaled
+    /// down to the capture's `max_size`.
     fn frame(&mut self, frame: CpuFrame);
-    /// The capture ended; no frame follows. Called at most once, and not
-    /// when the capture is dropped.
+    /// No frame follows. Called at most once, and not when the capture is
+    /// dropped.
     fn ended(&mut self, end: CaptureEnd);
 }
 
-/// What capture can fail with. Messages are fixed text.
+/// Messages are fixed text.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CaptureError {
-    /// The person cancelled the system's picker.
     #[error("screen sharing was cancelled")]
     Cancelled,
-    /// No way to capture here (no portal, no X server, a missing feature).
+    /// No portal, no X server, or a missing feature.
     #[error("screen sharing is not available: {0}")]
     Unavailable(&'static str),
-    /// The source asked for is not there (any more).
     #[error("that screen or window is not available")]
     NoSuchSource,
-    /// Something failed on the way.
     #[error("screen capture failed: {0}")]
     Failed(&'static str),
 }
 
-/// How the screen is captured on this system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScreenBackend {
-    /// The ScreenCast portal: the system shows its own picker.
+    /// The system shows its own picker.
     Portal,
-    /// X11 without a portal session: our picker, MIT-SHM capture.
+    /// Our own picker and MIT-SHM capture, without a portal.
     X11,
 }
 
 impl ScreenBackend {
-    /// The backend for this session, from its environment: a Wayland
-    /// session uses the portal; an X11 session uses our own picker (the
-    /// portal on X11 offers less, and only on some desktops). `None` when
-    /// there is no display at all.
+    /// A Wayland session uses the portal; an X11 one our own picker (the portal
+    /// on X11 offers less, and only on some desktops). `None` without a display.
     pub fn detect() -> Option<Self> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
         Self::from_env(
@@ -99,8 +86,8 @@ impl ScreenBackend {
     }
 }
 
-/// The largest `(width, height)` with `width`×`height`'s aspect that fits
-/// in `max`, both even (4:2:0); the size itself (made even) when it fits.
+/// The largest even size (4:2:0) with the same aspect that fits in the maximum;
+/// never scaled up.
 pub fn fit_size((width, height): (u32, u32), (max_w, max_h): (u32, u32)) -> (u32, u32) {
     let (w, h) = (u64::from(width.max(2)), u64::from(height.max(2)));
     let (mw, mh) = (u64::from(max_w.max(2)), u64::from(max_h.max(2)));

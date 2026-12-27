@@ -1,9 +1,6 @@
-//! Who is typing in each room, kept for the whole session.
-//!
-//! The server sends a room's typing list only when it changes, often before
-//! the room is opened (the room list carries it too). A handler registered
-//! when the room is selected would miss that list until the next change, so
-//! the list of every room is kept here from the first sync on (issue #19).
+//! Who is typing in each room, kept for the whole session. The server sends a
+//! room's typing list only when it changes, often before the room is opened, so
+//! a handler registered on selection would miss it (issue #19).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -16,11 +13,9 @@ use tokio::sync::watch;
 
 type Rooms = Arc<StdMutex<HashMap<OwnedRoomId, watch::Sender<Vec<OwnedUserId>>>>>;
 
-/// The latest typing list of each room (other users only); start it before
-/// the sync so no list passes by.
+/// Other users only. Start it before the sync so no list passes by.
 pub(super) struct TypingWatch {
     rooms: Rooms,
-    /// Keeps the event handler registered; it goes when this does.
     _guard: EventHandlerDropGuard,
 }
 
@@ -49,13 +44,12 @@ impl TypingWatch {
         }
     }
 
-    /// Who else is typing in `room_id`: the current list, then each change.
+    /// The current list, then each change.
     pub(super) fn subscribe(&self, room_id: &RoomId) -> watch::Receiver<Vec<OwnedUserId>> {
         sender(&self.rooms, room_id).subscribe()
     }
 }
 
-/// The sender of `room_id`, made empty on first use.
 fn sender(rooms: &Rooms, room_id: &RoomId) -> watch::Sender<Vec<OwnedUserId>> {
     rooms
         .lock()

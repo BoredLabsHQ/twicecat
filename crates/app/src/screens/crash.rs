@@ -1,4 +1,4 @@
-//! The bar about a crash report an earlier run left (Phase 7 Task 10).
+//! The bar about a crash report an earlier run left.
 
 use iced::Element;
 
@@ -10,7 +10,6 @@ fn msg(message: CrashMessage) -> Message {
     Message::Crash(message)
 }
 
-/// The bar, for the main view's banner slot (none without a report).
 pub fn bars(app: &App) -> Vec<Element<'_, Message>> {
     if app.crash.is_none() {
         return Vec::new();

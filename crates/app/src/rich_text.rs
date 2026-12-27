@@ -1,14 +1,7 @@
-//! Formatted message bodies as Iced widgets (plan Q19, Q20).
-//!
-//! The core hands over an SDK-free [`RichText`]. [`spans_for`] turns inline
-//! runs into plain [`SpanModel`]s (testable without a renderer), [`to_span`]
-//! gives them colours, and [`blocks_view`] builds the widgets.
-//!
-//! Every text passes through `text_safety` and a per-message budget
-//! ([`Walk`]), so a hostile message cannot grow without bound. Rich text can
-//! only pick bold, italic, strike, underline, code, link and pill looks. None
-//! of them is the muted colour or the small size of the time next to a
-//! sender name, so a body cannot pass for a message header line.
+//! Formatted message bodies as Iced widgets. Every text passes through
+//! `text_safety` and a per-message budget ([`Walk`]), so a hostile message cannot
+//! grow without bound. No style gives the muted colour or small size of the time
+//! next to a sender name, so a body cannot pass for a message header.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -30,36 +23,29 @@ use crate::theme;
 use crate::ui::kit;
 use crate::ui::selectable::{Params, selectable_rich};
 
-/// Spoilers the user revealed, as (item ID, spoiler index).
+/// (Item ID, spoiler index).
 pub type Revealed = HashSet<(String, usize)>;
 
-/// Most spoilers remembered as revealed.
 pub const MAX_REVEALED: usize = 1024;
 
-/// Characters drawn per message, over all blocks.
+/// Over all blocks of a message.
 pub const MAX_MESSAGE_CHARS: usize = 4 * MAX_BODY_CHARS;
 
-/// Lines drawn per message, over all blocks.
+/// Over all blocks of a message.
 pub const MAX_MESSAGE_LINES: usize = 200;
 
-/// Deepest block nesting drawn; deeper content is cut.
+/// Deeper block nesting is cut.
 pub const MAX_DEPTH: usize = 32;
 
-/// What a click on rich text does.
 #[derive(Clone, PartialEq, Eq)]
 pub enum LinkTarget {
-    /// A web or mail link.
-    ///
-    /// The target is still to be checked by `check_link_url`; every click
-    /// asks the user first, whatever the visible text says.
+    /// Still to be checked by `check_link_url`; every click asks the user first,
+    /// whatever the visible text says.
     Url(String),
-    /// A user pill.
     User(UserId),
-    /// A room pill: an ID or an alias.
+    /// An ID or an alias.
     Room(String),
-    /// A spoiler pill; `item` and `index` say which one.
     Spoiler {
-        /// ID of the timeline item.
         item: String,
         /// Position among the item's spoilers.
         index: usize,
@@ -81,52 +67,38 @@ impl fmt::Debug for LinkTarget {
 /// How a span looks beyond its [`TextStyle`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
-    /// Normal text.
     Plain,
-    /// A link.
     Link,
-    /// A mention pill; `own` when it names the signed-in user.
     Mention {
         /// Names the signed-in user.
         own: bool,
     },
-    /// A hidden spoiler.
     SpoilerPill,
-    /// A revealed spoiler's text.
     SpoilerOpen,
 }
 
 /// A run of text with one look, before colours.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpanModel {
-    /// Sanitised text.
+    /// Sanitised.
     pub text: String,
-    /// Character styling.
     pub style: TextStyle,
-    /// Look.
     pub look: Look,
-    /// What a click does.
     pub link: Option<LinkTarget>,
 }
 
-/// What [`spans_for`] needs to know about the item.
 #[derive(Clone, Copy, Debug)]
 pub struct Ctx<'a> {
-    /// The signed-in user.
     pub own_user: Option<&'a UserId>,
     /// ID of the timeline item.
     pub item: &'a str,
-    /// Spoilers already revealed.
     pub revealed: &'a Revealed,
-    /// Known rooms, so a room pill can show the room's name.
     pub rooms: &'a [RoomSummary],
-    /// Known members of the open room, so a user pill can show the current
-    /// display name.
+    /// Members of the open room, for the current display names in user pills.
     pub members: &'a [RoomMemberView],
 }
 
-/// Running state of one message: what is left of its budget, and how many
-/// spoilers were met.
+/// What is left of one message's budget, and how many spoilers were met.
 #[derive(Clone, Copy, Debug)]
 pub struct Walk {
     chars_left: usize,
@@ -149,12 +121,12 @@ impl Walk {
         self.chars_left == 0 || self.lines_left == 0
     }
 
-    /// Takes the budget for `text`, which may span lines.
+    /// Takes the budget for `text`, which may span lines. Only what can be shown is
+    /// sanitised, however long the input is.
     fn take(&mut self, text: &str) -> String {
         if self.exhausted() {
             return String::new();
         }
-        // Only what can be shown is sanitised, however long the input is.
         let head: String = text
             .chars()
             .take(self.chars_left.saturating_add(1))
@@ -164,8 +136,7 @@ impl Walk {
         out
     }
 
-    /// Takes the budget for a name or label: one line, at most
-    /// [`MAX_NAME_CHARS`] characters, never empty.
+    /// One line, never empty while there is budget left.
     fn take_label(&mut self, text: &str) -> String {
         if self.exhausted() {
             return String::new();
@@ -188,7 +159,7 @@ impl Walk {
     }
 }
 
-/// How many spoilers `inlines` hold, nested ones included.
+/// Counts nested spoilers too.
 fn count_spoilers(inlines: &[Inline]) -> usize {
     inlines
         .iter()
@@ -199,7 +170,6 @@ fn count_spoilers(inlines: &[Inline]) -> usize {
         .sum()
 }
 
-/// The spans for `inlines`.
 pub fn spans_for(inlines: &[Inline], ctx: &Ctx<'_>, walk: &mut Walk) -> Vec<SpanModel> {
     let mut out = Vec::new();
     push_spans(inlines, ctx, walk, &mut out);
@@ -232,8 +202,8 @@ fn push_spans(inlines: &[Inline], ctx: &Ctx<'_>, walk: &mut Walk, out: &mut Vec<
                 }
             }
             Inline::Mention { target, .. } => {
-                // The label comes from the target (plan Q14): the sender's
-                // own label can name anyone.
+                // The label comes from the target: the sender's own label can name
+                // anyone.
                 let pill = pill_label(target, ctx.members, ctx.rooms);
                 let label = walk.take_label(&pill.text);
                 if label.is_empty() {
@@ -294,7 +264,7 @@ fn push_spans(inlines: &[Inline], ctx: &Ctx<'_>, walk: &mut Walk, out: &mut Vec<
     }
 }
 
-/// The font for a style: bold and italic combine, code is monospace.
+/// `None` for the default font.
 fn font_for(style: TextStyle) -> Option<Font> {
     if !(style.bold || style.italic || style.code) {
         return None;
@@ -329,16 +299,12 @@ fn pill(background: Color, radius: f32) -> (Background, Border) {
     )
 }
 
-/// A span with colours for `theme`.
-///
-/// Colours come from the palette. The muted colour of a header's time is
-/// never used here.
+/// A pill's side margins are narrow no-break spaces inside the span: iced span
+/// padding only grows the background, not the layout, so it would paint over the
+/// neighbouring characters.
 pub fn to_span(model: &SpanModel, theme: &Theme) -> Span<'static, LinkTarget> {
     let semantic = theme::semantic(theme);
     let weak = theme.extended_palette().background.weak.color;
-    // A pill's side margins are narrow no-break spaces inside the span: iced
-    // span padding only grows the background, not the layout, so it painted
-    // over the neighbouring characters (the ":" Element puts after a mention).
     let text = match model.look {
         Look::Mention { .. } | Look::SpoilerPill => {
             format!("{PILL_MARGIN}{}{PILL_MARGIN}", model.text)
@@ -354,7 +320,8 @@ pub fn to_span(model: &SpanModel, theme: &Theme) -> Span<'static, LinkTarget> {
         let (background, border) = pill(weak, 3.0);
         span = span.background(background).border(border);
     }
-    // A sender's colour, made readable on every surface; links and pills set their own below.
+    // A sender's colour, made readable on every surface; links and pills set their
+    // own below.
     if let Some([r, g, b]) = model.style.color {
         span = span.color(theme::sender_colour(iced::Color::from_rgb8(r, g, b), theme));
     }
@@ -387,11 +354,9 @@ pub fn to_span(model: &SpanModel, theme: &Theme) -> Span<'static, LinkTarget> {
     span
 }
 
-/// The side margin of a pill, inside its span (U+202F NARROW NO-BREAK SPACE).
+/// U+202F NARROW NO-BREAK SPACE.
 const PILL_MARGIN: char = '\u{202F}';
 
-/// The marker of list item `index`: a bullet, or the number counted from
-/// `start` (default 1).
 pub fn list_marker(ordered: bool, start: Option<u64>, index: usize) -> String {
     if ordered {
         let number = start
@@ -403,8 +368,8 @@ pub fn list_marker(ordered: bool, start: Option<u64>, index: usize) -> String {
     }
 }
 
-/// Text size of a heading, by level (1 to 6); clamped, and above the size of
-/// body text and sender names (16), so a heading is not a sender line.
+/// Levels 1 to 6, always above the size of body text and sender names (16), so a
+/// heading is not a sender line.
 pub fn heading_size(level: u8) -> f32 {
     match level {
         0 | 1 => 26.0,
@@ -416,7 +381,6 @@ pub fn heading_size(level: u8) -> f32 {
     }
 }
 
-/// The widgets for `content`, within the budget of one message.
 pub fn blocks_view<'a>(content: &RichText, ctx: &Ctx<'_>, theme: &Theme) -> Element<'a, Message> {
     blocks_column(&content.blocks, ctx, theme, &mut Walk::default(), 0)
 }
@@ -445,8 +409,7 @@ fn paragraph<'a>(
     ))
 }
 
-/// Which of `models` are pills: their spans carry a margin on each side
-/// that is layout, not text.
+/// Pills carry a margin on each side of their span that is layout, not text.
 pub fn pill_flags(models: &[SpanModel]) -> Vec<bool> {
     models
         .iter()
@@ -454,7 +417,7 @@ pub fn pill_flags(models: &[SpanModel]) -> Vec<bool> {
         .collect()
 }
 
-/// A body with no formatting: `shown` as selectable text, muted when `dim`.
+/// A body with no formatting.
 pub fn plain_view<'a>(shown: String, dim: bool) -> Element<'a, Message> {
     selectable_rich(
         vec![Span::new(shown)],

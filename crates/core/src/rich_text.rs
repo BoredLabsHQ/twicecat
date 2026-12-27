@@ -1,9 +1,9 @@
-//! HTML formatted bodies to SDK-free rich text (Phase 3 Q4, Q5, Q6, Q19).
+//! HTML formatted bodies to SDK-free rich text.
 //!
 //! The raw event JSON is preferred over the SDK's sanitized body so that
-//! `script` and `style` can be dropped together with their contents. Parsing
-//! is infallible; anything outside the allow-list is unwrapped or dropped.
-//! Nothing here logs: bodies and URLs are untrusted content.
+//! `script` and `style` can be dropped with their contents. Anything outside
+//! the allow-list is unwrapped or dropped. Nothing here logs: bodies and URLs
+//! are untrusted content.
 
 use std::mem;
 
@@ -13,36 +13,32 @@ use matrix_sdk::ruma::{MatrixToUri, MatrixUri};
 use serde_json::Value;
 use url::Url;
 
+use crate::api::input::MAX_LINK_URL_BYTES;
 use crate::api::{Block, Inline, MentionTarget, RichText, TextStyle, UserId};
 
-/// Elements nested deeper than this are flattened to their text.
 const MAX_DEPTH: usize = 32;
-/// Inlines per message.
+/// Per message, as are the caps below.
 const MAX_INLINES: usize = 2_000;
-/// Characters of text per message; more is cut and marked with an ellipsis.
+/// More is cut and marked with an ellipsis.
 const MAX_TEXT_CHARS: usize = 16_384;
-/// List items per message.
 const MAX_LIST_ITEMS: usize = 1_000;
-/// Paragraphs, headings, code blocks and rules per message.
+/// Paragraphs, headings, code blocks and rules.
 const MAX_BLOCKS: usize = 1_000;
-/// Longest link target kept, before and after normalization.
-const MAX_URL_BYTES: usize = 2_048;
-/// Start-tag candidates in the markup above which it is not parsed at all.
-/// This bounds the parsed tree's depth, and dropping a deep tree recurses.
+/// Start-tag candidates above which the markup is not parsed at all. This
+/// bounds the parsed tree's depth.
 const MAX_TAGS: usize = 4_000;
-/// Bytes a token may exceed `MAX_URL_BYTES` by (leading and trailing
-/// punctuation) and still be tried as a link; longer tokens never are.
+/// How far a token may exceed `MAX_LINK_URL_BYTES` (surrounding punctuation) and
+/// still be tried as a link.
 const MAX_TOKEN_MARGIN: usize = 64;
-/// The only `format` that is parsed.
 const HTML_FORMAT: &str = "org.matrix.custom.html";
 
-/// Elements dropped together with their contents.
+/// Dropped together with their contents.
 const DROPPED: &[&str] = &[
     "script", "style", "head", "title", "template", "iframe", "object", "embed", "noscript", "svg",
     "math", "mx-reply",
 ];
 
-/// Elements that separate text when only their text is collected.
+/// Separate text when only an element's text is collected.
 const BLOCKISH: &[&str] = &[
     "p",
     "div",
@@ -62,11 +58,9 @@ const BLOCKISH: &[&str] = &[
     "hr",
 ];
 
-/// Rich text for a message: the formatted body when there is a usable one,
-/// else the plain `body`.
-///
-/// `raw_json` is the latest raw event (an edit when there is one) and
-/// `sdk_html` the SDK's sanitized formatted body, used only without raw JSON.
+/// `raw_json` is the latest raw event (an edit when there is one); `sdk_html`,
+/// the SDK's sanitized formatted body, is used only without it. Without usable
+/// HTML the plain `body` is mapped.
 pub(crate) fn message_rich_text(
     raw_json: Option<&str>,
     sdk_html: Option<&str>,
@@ -79,9 +73,6 @@ pub(crate) fn message_rich_text(
     }
 }
 
-/// The HTML to map: the formatted body of the raw event (of its
-/// `m.new_content` for an edit) when its `format` is HTML. Without raw JSON,
-/// the SDK's body.
 pub(crate) fn select_html(raw: Option<&Value>, sdk_html: Option<&str>) -> Option<String> {
     match raw {
         Some(raw) => raw_html(raw),
@@ -110,8 +101,7 @@ fn raw_html(raw: &Value) -> Option<String> {
     content.get("formatted_body")?.as_str().map(str::to_owned)
 }
 
-/// Maps an HTML fragment to rich text. A fragment that maps to no visible
-/// text gives the linkified plain `body` instead.
+/// HTML with no visible text gives the linkified plain `body` instead.
 pub(crate) fn from_html(html: &str, body: &str) -> RichText {
     if too_many_tags(html, MAX_TAGS) {
         return from_plain(body);
@@ -131,17 +121,14 @@ pub(crate) fn from_html(html: &str, body: &str) -> RichText {
 
 /// A parsed HTML tree that is torn down without recursion.
 ///
-/// `ruma-html`'s tree drops recursively, one stack frame set per level, and
-/// the parser adds implicit elements (`<table><td>` also opens a `tbody` and
-/// a `tr`), so a tree within the tag cap can still be deep enough to
-/// overflow a 2 MiB stack when dropped. The nodes are collected breadth-first
-/// instead, the tree is dropped (its top level only), and then the nodes are
-/// dropped parents first, so each drop frees one node whose children are
-/// still held by the list.
+/// `ruma-html`'s tree drops recursively, and the parser adds implicit elements
+/// (`<table><td>` also opens a `tbody` and a `tr`), so even a tree within the
+/// tag cap can overflow a 2 MiB stack. The drop collects the nodes
+/// breadth-first, drops the tree, then the nodes parents first: each frees one
+/// node whose children are still held by the list.
 pub(crate) struct ParsedHtml(Option<Html>);
 
 impl ParsedHtml {
-    /// Parses `html` (infallible).
     pub(crate) fn parse(html: &str) -> Self {
         Self(Some(Html::parse(html)))
     }
@@ -168,12 +155,11 @@ impl Drop for ParsedHtml {
             next += 1;
         }
         drop(html);
-        // Front to back: a parent goes before its children.
         drop(nodes);
     }
 }
 
-/// Maps a plain body to rich text: one paragraph per line, URLs linkified.
+/// One paragraph per line, with URLs linkified.
 pub(crate) fn from_plain(body: &str) -> RichText {
     if body.is_empty() {
         return RichText::default();
@@ -193,12 +179,9 @@ pub(crate) fn from_plain(body: &str) -> RichText {
     builder.finish()
 }
 
-/// Whether `html` has more than `limit` start-tag candidates (`<` followed by
-/// an ASCII letter). The parsed tree is never deeper than the number of
-/// elements it contains, and an element needs such a candidate, so this bounds
-/// the depth without mirroring the tokenizer (which ignores `</>`, turns
-/// `</ x>` into comments, and so on). It over-counts closed elements, void
-/// elements and comments, which is the safe side.
+/// Counts start-tag candidates (`<` followed by an ASCII letter). Every element
+/// needs one, so this bounds the parsed tree's depth without mirroring the
+/// tokenizer. Over-counts, which is the safe side.
 fn too_many_tags(html: &str, limit: usize) -> bool {
     html.as_bytes()
         .windows(2)
@@ -225,10 +208,10 @@ fn has_text(blocks: &[Block]) -> bool {
     })
 }
 
-/// Normalizes a link target, or `None` when the core does not allow it:
-/// only `http`, `https` and `mailto`, no userinfo, at most 2,048 bytes.
+/// `None` for anything but `http`, `https` and `mailto`, with userinfo, or over
+/// [`MAX_LINK_URL_BYTES`].
 fn normalize_url(href: &str) -> Option<String> {
-    if href.len() > MAX_URL_BYTES {
+    if href.len() > MAX_LINK_URL_BYTES {
         return None;
     }
     let mut url = Url::parse(href).ok()?;
@@ -245,11 +228,11 @@ fn normalize_url(href: &str) -> Option<String> {
         url = keep_safe_mailto_query(url);
     }
     let normalized = String::from(url);
-    (normalized.len() <= MAX_URL_BYTES).then_some(normalized)
+    (normalized.len() <= MAX_LINK_URL_BYTES).then_some(normalized)
 }
 
-/// Drops every `mailto:` query parameter but `subject`, `body`, `cc` and
-/// `bcc` (mail clients honour others, such as `attach`, to read local files).
+/// Keeps only `subject`, `body`, `cc` and `bcc`: mail clients honour other
+/// parameters, such as `attach`, to read local files.
 fn keep_safe_mailto_query(mut url: Url) -> Url {
     let kept: Vec<(String, String)> = url
         .query_pairs()
@@ -267,7 +250,7 @@ fn keep_safe_mailto_query(mut url: Url) -> Url {
     url
 }
 
-/// The mention a `matrix.to` or `matrix:` link stands for.
+/// For a `matrix.to` or `matrix:` link.
 fn mention_target(href: &str) -> Option<MentionTarget> {
     let id = if let Ok(uri) = MatrixToUri::parse(href) {
         uri.id().clone()
@@ -283,7 +266,7 @@ fn mention_target(href: &str) -> Option<MentionTarget> {
     }
 }
 
-/// `#rrggbb` (either case) as red, green, blue; anything else is `None`.
+/// Only `#rrggbb`, in either case.
 fn parse_hex_color(value: &str) -> Option<[u8; 3]> {
     let hex = value.strip_prefix('#')?;
     if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -293,8 +276,8 @@ fn parse_hex_color(value: &str) -> Option<[u8; 3]> {
     Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
-/// The label of a mention with no text of its own: the user ID, or the room
-/// ID or alias (the app shows a known room's name instead).
+/// For a mention with no text of its own. The app shows a known room's name
+/// instead.
 fn id_label(target: &MentionTarget) -> String {
     match target {
         MentionTarget::User(user) => user.as_str().to_owned(),
@@ -302,15 +285,13 @@ fn id_label(target: &MentionTarget) -> String {
     }
 }
 
-// ---- linkify ---------------------------------------------------------------
-
 enum Piece<'a> {
     Text(&'a str),
     Url { text: &'a str, url: String },
 }
 
-/// Splits `text` into plain pieces and `http(s)` URLs (Q6): a URL token ends
-/// at whitespace, minus trailing `.,;:!?'">` and unbalanced `)`.
+/// Splits out `http(s)` URLs. One ends at whitespace, minus trailing
+/// `.,;:!?'">` and unbalanced `)`.
 fn linkify(text: &str) -> Vec<Piece<'_>> {
     let mut out = Vec::new();
     let mut plain_from = 0;
@@ -342,10 +323,10 @@ fn linkify(text: &str) -> Vec<Piece<'_>> {
     out
 }
 
-/// The URL inside one whitespace-free token: the length of the leading
-/// characters before it, its text, and its normalized form.
+/// For one whitespace-free token: the length of what precedes the URL, its
+/// text, and its normalized form.
 fn url_in_token(token: &str) -> Option<(usize, &str, String)> {
-    if token.len() > MAX_URL_BYTES + MAX_TOKEN_MARGIN {
+    if token.len() > MAX_LINK_URL_BYTES + MAX_TOKEN_MARGIN {
         return None;
     }
     let lead = token.len() - token.trim_start_matches(['(', '<', '\'', '"']).len();
@@ -358,7 +339,7 @@ fn url_in_token(token: &str) -> Option<(usize, &str, String)> {
         return None;
     }
     let mut end = rest.len();
-    // Counted once and updated while stripping, so the loop is linear.
+    // Counted once and updated while stripping, so the loop stays linear.
     let opens = rest.matches('(').count();
     let mut closes = rest.matches(')').count();
     while let Some(c) = rest[..end].chars().next_back() {
@@ -380,9 +361,6 @@ fn url_in_token(token: &str) -> Option<(usize, &str, String)> {
     Some((lead, candidate, url))
 }
 
-// ---- text helpers ----------------------------------------------------------
-
-/// Collapses HTML whitespace runs to a single space.
 fn collapse_ws(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_ws = false;
@@ -415,9 +393,8 @@ fn attr(el: &matrix_sdk::ruma::html::ElementData, name: &str) -> Option<String> 
         .map(|a| a.value.to_string())
 }
 
-/// The text of `root`'s descendants, without recursion. Dropped elements are
-/// skipped, `br` and block elements separate. Stops once it is clearly past
-/// the text budget.
+/// The text of `root`'s descendants, without recursion; `br` and block elements
+/// separate. Stops once it is clearly past the text budget.
 fn collect_text(root: &NodeRef, preserve: bool) -> String {
     let separator = if preserve { '\n' } else { ' ' };
     let limit = MAX_TEXT_CHARS * 4;
@@ -452,7 +429,6 @@ fn collect_text(root: &NodeRef, preserve: bool) -> String {
     out
 }
 
-/// Removes leading and trailing blanks and line breaks.
 fn trim_inlines(inlines: &mut Vec<Inline>) {
     while let Some(first) = inlines.first_mut() {
         match first {
@@ -485,8 +461,6 @@ fn trim_inlines(inlines: &mut Vec<Inline>) {
     }
 }
 
-// ---- the builder -----------------------------------------------------------
-
 #[derive(Default)]
 struct Frame {
     blocks: Vec<Block>,
@@ -501,7 +475,7 @@ struct Builder {
     chars_left: usize,
     items_left: usize,
     blocks_left: usize,
-    /// Inside a spoiler only inline elements are honoured.
+    /// Depth of nesting; inside one only inline elements are honoured.
     spoiler: usize,
     /// A cap was hit: the rest of the input is ignored.
     done: bool,
@@ -532,7 +506,6 @@ impl Builder {
         }
     }
 
-    /// Ends the current paragraph.
     fn flush(&mut self, trim: bool) {
         let mut inlines = mem::take(&mut self.top().inlines);
         if trim {
@@ -543,7 +516,6 @@ impl Builder {
         }
     }
 
-    /// Adds a leaf block, within the block cap.
     fn leaf(&mut self, block: Block) {
         if self.blocks_left == 0 {
             self.done = true;
@@ -562,8 +534,8 @@ impl Builder {
         self.stack.pop().map(|f| f.blocks).unwrap_or_default()
     }
 
-    /// Takes up to the remaining character budget from `s`. The flag tells
-    /// that text was cut, in which case the caller adds an ellipsis.
+    /// Takes up to the remaining character budget. True when text was cut; the
+    /// caller then adds an ellipsis.
     fn budget<'a>(&mut self, s: &'a str) -> (&'a str, bool) {
         match s.char_indices().nth(self.chars_left) {
             None => {
@@ -593,8 +565,8 @@ impl Builder {
         }
     }
 
-    /// Text from a document: a blank directly after a blank (or at the start
-    /// of a line) is dropped, URLs are linkified outside inline code.
+    /// Text from a document: a blank directly after a blank, or at the start of
+    /// a line, is dropped.
     fn text(&mut self, s: &str, style: TextStyle) {
         let after_blank = match self.top().inlines.last() {
             None | Some(Inline::LineBreak) => true,
@@ -620,8 +592,8 @@ impl Builder {
         for piece in linkify(s) {
             match piece {
                 Piece::Text(text) => self.plain(text, style),
-                // A pasted permalink (Element's "Copy room link") is a pill,
-                // as Element shows it, not a web link.
+                // A pasted permalink (Element's "Copy room link") is a pill, as
+                // in Element, not a web link.
                 Piece::Url { text, url } => match mention_target(text) {
                     Some(target) => {
                         let label = id_label(&target);
@@ -782,9 +754,8 @@ impl Builder {
             "span" if blocks_ok && attr(el, "data-mx-spoiler").is_some() => {
                 self.spoiler(node, style, depth);
             }
-            // Text colour, as Element sends it (`/rainbow`, the colour
-            // picker): `data-mx-color` on `span` or `font`, or the older
-            // `font color`.
+            // As Element sends text colour: `data-mx-color`, or the older `font
+            // color`.
             "span" | "font" => {
                 let color = attr(el, "data-mx-color")
                     .or_else(|| (name == "font").then(|| attr(el, "color")).flatten())
@@ -870,11 +841,11 @@ impl Builder {
         style: TextStyle,
         depth: usize,
     ) {
-        if let Some(href) = attr(el, "href").filter(|h| h.len() <= MAX_URL_BYTES) {
+        if let Some(href) = attr(el, "href").filter(|h| h.len() <= MAX_LINK_URL_BYTES) {
             let label = || collapse_ws(&collect_text(node, false)).trim().to_owned();
             if let Some(target) = mention_target(&href) {
                 let mut label = label();
-                // No text, or the bare permalink: show the ID instead.
+                // The bare permalink says less than the ID.
                 if label.is_empty() || label == href {
                     label = id_label(&target);
                 }

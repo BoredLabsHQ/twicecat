@@ -1,51 +1,29 @@
-//! Reordering the rail by dragging (sidebar rework plan, decisions S1, S3
-//! and S4).
-//!
-//! The rail is drawn with `sweeten` columns: one for the top-level items and
-//! one inside each open folder. A sweeten column reports only indices (which
-//! child was picked, and which index it was dropped on). This module turns
-//! those into what the rest of the app already speaks: a [`RailKey`] and a
-//! place before or after another key, which `rail_drop::plan` turns into the
-//! same `Move up` and `Move down` operations the options card produces.
-//!
-//! Nothing here knows about a window or logs anything; `Debug` of every type
-//! hides room IDs because [`RailKey`]'s does.
+//! Reordering the rail by dragging: turns the indices a `sweeten` column
+//! reports into a place next to a [`RailKey`], for `rail_drop::plan`.
 
 use sweeten::widget::drag::DragEvent;
 
 use crate::drag::{Target, Zone};
 use crate::spaces::{RailItem, RailKey};
 
-/// Which sweeten column of the rail an event comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RailColumn {
-    /// The top-level spaces and folders.
     Top,
-    /// The spaces inside the open folder with this ID.
     Folder(u16),
 }
 
-/// What a sweeten column reports, in the app's own type (sweeten's derives
-/// only `Debug` and `Clone`, and `SpacesMessage` needs `PartialEq`).
+/// sweeten's event with the `PartialEq` that `SpacesMessage` needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReorderEvent {
-    /// The item at `index` was picked up.
     Picked {
-        /// Its index in the column.
         index: usize,
     },
-    /// The item at `index` was dropped on the place of the item at
-    /// `target_index`.
     Dropped {
-        /// Where it was.
         index: usize,
-        /// Where it was dropped.
         target_index: usize,
     },
-    /// The drag ended with no drop (the pointer left, or its position was
-    /// lost).
+    /// No drop: the pointer left, or its position was lost.
     Canceled {
-        /// The item that was dragged.
         index: usize,
     },
 }
@@ -66,27 +44,21 @@ impl From<DragEvent> for ReorderEvent {
     }
 }
 
-/// A drag that runs: the column, and the keys it held when the item was
-/// picked, so a drop can be refused when the rail changed in between.
+/// The keys the column held at the pick, so a drop can be refused when the rail
+/// changed since.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RailReorder {
-    /// The column the item was picked in.
     pub column: RailColumn,
-    /// The keys of its children, in order.
     pub keys: Vec<RailKey>,
 }
 
-/// Where a drop puts the dragged item, next to another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
-    /// Right before this key.
     Before(RailKey),
-    /// Right after this key.
     After(RailKey),
 }
 
 impl Place {
-    /// The target `rail_drop::plan` takes.
     pub fn target(self) -> Target<RailKey> {
         match self {
             Self::Before(item) => Target {
@@ -101,10 +73,8 @@ impl Place {
     }
 }
 
-/// The place a drop of the item at `index` on the place of the item at
-/// `target_index` stands for (sweeten removes the item and inserts it at the
-/// target's index): after the key there when it goes down, before it when it
-/// goes up. `None` for the same index or an index out of range.
+/// Sweeten removes the item and inserts it at the target's index: after the key
+/// there when it goes down, before it when it goes up.
 pub fn target(keys: &[RailKey], index: usize, target_index: usize) -> Option<Place> {
     let target = keys.get(target_index)?;
     keys.get(index)?;
@@ -115,9 +85,7 @@ pub fn target(keys: &[RailKey], index: usize, target_index: usize) -> Option<Pla
     }
 }
 
-/// The keys of the children of `column`, in the order they are drawn: the
-/// items of the rail, or the spaces of an open folder. `None` for a folder
-/// that is not drawn open.
+/// In the order drawn. `None` for a folder that is not drawn open.
 pub fn column_keys(items: &[RailItem<'_>], column: RailColumn) -> Option<Vec<RailKey>> {
     match column {
         RailColumn::Top => Some(

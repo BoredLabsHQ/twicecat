@@ -1,16 +1,7 @@
-//! The built-in colour theme, "Twicecat", from the project's design colours.
+//! The built-in colour theme "Twicecat", and the checks every theme passes ([`resolve`]).
 //!
-//! Twicecat has one look. A theme with one look is shown in its own mode
-//! whatever the system or the stored [`ThemeChoice`] says; only a theme that
-//! comes as a light and a dark file of one name (a pair, see
-//! [`Resolved::both_modes`]) follows that choice. `ROADMAP.md:99` asked for
-//! light and dark from day one; see "Deviation from ROADMAP.md:99" in
-//! `PROGRESS.md`. The stored choice is kept untouched.
-//!
-//! A theme is 15 colour [`Tokens`] under neutral names (`themes.rs` also reads
-//! the design's original names). [`map_tokens`] turns them into iced's
-//! [`Palette`] and the app's [`Semantic`] colours through one fixed table, so
-//! a screen never names a token:
+//! A theme is 15 colour [`Tokens`]. [`map_tokens`] turns them into iced's [`Palette`] and the app's
+//! [`Semantic`] colours, so a screen never names a token:
 //!
 //! | App field | Token |
 //! |---|---|
@@ -33,68 +24,54 @@
 //! | `Semantic.shield_grey` | `ink-muted` (glyph: `on-accent`, kept only if it reaches 4.5:1) |
 //! | `Semantic.danger_soft` | derived: `surface-raised` mixed 15 % toward `live` |
 //!
-//! The design has no sidebar token, so the sidebar is `void` too
-//! (`sidebar == background` is intended). It has no tinted background either,
-//! hence the derived `danger_soft`, which keeps the error banner's tint.
+//! The design has no sidebar token, so `sidebar == background` is intended.
 //!
-//! Two departures from the design's components (plan Q9):
-//! - primary buttons fill with `accent-bright`, not `accent`: the app uses
-//!   `primary` both as text (links, the info severity, the quote bar), where
-//!   the design allows only `accent-bright`, and as the button fill. The label
-//!   is black from `kit::on_color` (8.69:1);
-//! - the mention badge is `accent-bright`, not the unread pill with an "@",
-//!   because the app tells mentions from unread counts by colour.
-//!
-//! [`resolve`] checks a set of tokens before it is shown (rules V1 to V5, see
-//! its docs): custom themes from `themes.rs` go through it, and so does a
-//! test of the built-in theme.
-//!
-//! [`semantic`] finds the semantic colours of the theme the window shows;
-//! [`theme_of`] is the only place the app builds an iced `Theme` (a test checks
-//! that no other code calls `Theme::custom`).
+//! Two departures from the design's components: primary buttons fill with `accent-bright`, because
+//! the app uses `primary` as text too, where the design allows only that; and the mention badge is
+//! `accent-bright`, because the app tells mentions from unread counts by colour.
 
 use iced::theme::{Mode, Palette};
 use iced::{Color, Theme, color};
 use std::sync::{PoisonError, RwLock};
 use twicecat_core::api::ThemeChoice;
 
-/// The 15 colours a theme sets, under neutral names. All are opaque.
+/// Neutral names; all opaque.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tokens {
-    /// `void`: the window background.
+    /// The window background.
     pub void: Color,
-    /// `surface`: main panels.
+    /// Main panels.
     pub surface: Color,
-    /// `surface-raised`: cards, menus, secondary buttons.
+    /// Cards, menus, secondary buttons.
     pub surface_raised: Color,
-    /// `surface-overlay`: the row under the pointer.
+    /// The row under the pointer.
     pub surface_overlay: Color,
-    /// `accent-wash`: the selected row.
+    /// The selected row.
     pub accent_wash: Color,
-    /// `line-strong`: outlines of controls.
+    /// Outlines of controls.
     pub line_strong: Color,
-    /// `ink`: text.
+    /// Text.
     pub ink: Color,
-    /// `ink-muted`: secondary text.
+    /// Secondary text.
     pub ink_muted: Color,
-    /// `accent`: the unread pill and the speaking ring.
+    /// The unread pill and the speaking ring.
     pub accent: Color,
-    /// `on-accent`: text on the accent.
+    /// Text on the accent.
     pub on_accent: Color,
-    /// `accent-bright`: accent text, primary buttons and mentions.
+    /// Accent text, primary buttons and mentions.
     pub accent_bright: Color,
-    /// `focus`: the keyboard focus ring.
+    /// The keyboard focus ring.
     pub focus: Color,
-    /// `live`: errors, muted, leave, identity changed.
+    /// Errors, muted, leave, identity changed.
     pub live: Color,
-    /// `ok`: verified, connected.
+    /// Verified, connected.
     pub ok: Color,
-    /// `warn`: unverified, unstable.
+    /// Unverified, unstable.
     pub warn: Color,
 }
 
 impl Tokens {
-    /// The 15 colours in the order of [`TOKEN_NAMES`].
+    /// In the order of [`TOKEN_NAMES`].
     pub fn as_array(&self) -> [Color; 15] {
         [
             self.void,
@@ -115,8 +92,7 @@ impl Tokens {
         ]
     }
 
-    /// Sets the token called `name` (one of [`TOKEN_NAMES`]); false for any
-    /// other name.
+    /// `false` for a name not in [`TOKEN_NAMES`].
     pub fn set(&mut self, name: &str, color: Color) -> bool {
         let slot = match name {
             "void" => &mut self.void,
@@ -141,7 +117,6 @@ impl Tokens {
     }
 }
 
-/// The built-in "Twicecat" colours: the design's values.
 pub const BUILT_IN: Tokens = Tokens {
     void: color!(0x0A, 0x08, 0x12),
     surface: color!(0x11, 0x0E, 0x1C),
@@ -166,49 +141,44 @@ const DANGER_SOFT_SHARE: f32 = 0.15;
 /// Colours the screens use beyond the stock palette.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Semantic {
-    /// Background of an unread-count badge.
+    /// Behind an unread count.
     pub badge: Color,
-    /// Text on [`Semantic::badge`].
     pub badge_text: Color,
-    /// Background of a highlight (mention) badge.
+    /// Behind a mention badge.
     pub highlight: Color,
-    /// Text on [`Semantic::highlight`].
     pub highlight_text: Color,
     /// Secondary text, such as previews and timestamps.
     pub muted: Color,
-    /// Background of the selected row.
+    /// The selected row.
     pub selection: Color,
-    /// Background of a timeline message that mentions the user.
+    /// A timeline message that mentions the user.
     pub message_highlight: Color,
-    /// Background of the timeline message under the pointer.
+    /// The timeline message under the pointer.
     pub message_hover: Color,
-    /// Background of a panel or card resting on the window background.
+    /// A panel or card resting on the window background.
     pub surface: Color,
-    /// Background of what floats above a surface: dialogs, menus, banners.
+    /// What floats above a surface: dialogs, menus, banners.
     pub surface_raised: Color,
-    /// Lines and outlines (dividers, card borders).
+    /// Dividers and card outlines.
     pub border: Color,
-    /// The keyboard focus ring.
     pub focus: Color,
-    /// Background of the spaces sidebar.
     pub sidebar: Color,
-    /// Soft background of an error banner.
+    /// Behind an error banner.
     pub danger_soft: Color,
-    /// The ring around a person who is talking (a non-text mark).
+    /// The ring around a person who is talking.
     pub speaking: Color,
     /// Fill of the red message shield (a warning about authenticity).
     pub shield_red: Color,
     /// The `!` on [`Semantic::shield_red`].
     pub shield_red_glyph: Color,
-    /// Fill of the grey message shield (a caution). A neutral of its own:
-    /// not the accent, which already means unread and speaking.
+    /// Fill of the grey message shield (a caution); not the accent, which already means unread and
+    /// speaking.
     pub shield_grey: Color,
     /// The `!` on [`Semantic::shield_grey`].
     pub shield_grey_glyph: Color,
 }
 
-/// The palette and the semantic colours of `tokens`, by the table in the
-/// module docs.
+/// By the table in the module docs.
 pub fn map_tokens(tokens: &Tokens) -> (Palette, Semantic) {
     let palette = Palette {
         background: tokens.void,
@@ -250,27 +220,20 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     )
 }
 
-/// A theme ready to show: its name, its side and its colours.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resolved {
-    /// What the user sees.
     pub name: String,
     /// Whether the backgrounds are dark.
     pub dark: bool,
-    /// Whether the theme comes as a light and dark pair, so that the
-    /// System/Light/Dark choice applies. A single-mode theme is shown in its
-    /// own mode whatever that choice is.
+    /// A light and dark pair, so the System/Light/Dark choice applies. A theme with one look is
+    /// shown as it is whatever that choice says.
     pub both_modes: bool,
-    /// The stock palette.
     pub palette: Palette,
-    /// The app's own colours.
     pub semantic: Semantic,
-    /// The tokens `resolve` had to change (replaced or made more readable),
-    /// by name. Empty for a theme that passed as it came.
+    /// Names of the tokens `resolve` had to change.
     pub report: Vec<&'static str>,
 }
 
-/// The built-in theme's colours.
 pub fn built_in_resolved() -> Resolved {
     let (palette, semantic) = map_tokens(&BUILT_IN);
     Resolved {
@@ -283,12 +246,9 @@ pub fn built_in_resolved() -> Resolved {
     }
 }
 
-/// Which look of a theme to show. `looks` are the accepted looks of one theme
-/// name. A theme with one look returns it whatever `choice` and `system` say.
-/// A pair (more than one look) follows `choice`: `Light` and `Dark` force that
-/// look, `System` takes the dark look only when `system` is `Dark` (an unknown
-/// mode, `Mode::None`, gives the light look). If the pair lacks the wanted
-/// look, the first one is returned. `None` only for an empty `looks`.
+/// `looks` are the accepted looks of one theme. A single look is returned whatever `choice` and
+/// `system` say. In a pair, `System` takes the dark look only when `system` is `Dark`; the first
+/// look stands in for one that is missing. `None` only for an empty `looks`.
 pub fn pick_look<'a>(
     looks: &[&'a Resolved],
     choice: ThemeChoice,
@@ -312,27 +272,23 @@ pub fn pick_look<'a>(
     )
 }
 
-/// The name of the built-in theme.
 pub const BUILT_IN_NAME: &str = "Twicecat";
 
-/// The iced theme of `resolved`: the only `Theme::custom` call in the app.
+/// The only `Theme::custom` call in the app.
 pub fn theme_of(resolved: &Resolved) -> Theme {
     register(resolved);
     Theme::custom(resolved.name.clone(), resolved.palette)
 }
 
-/// The built-in theme, "Twicecat".
 pub fn built_in() -> Theme {
     theme_of(&built_in_resolved())
 }
 
-/// Every theme built by [`theme_of`], so that [`semantic`] can find the
-/// semantic colours that go with an iced `Theme` (which keeps only a name and a
-/// palette). A light and a dark theme of one name differ in their palette.
+/// Every theme built by [`theme_of`], so that [`semantic`] can find its semantic colours: an iced
+/// `Theme` keeps only a name and a palette. The two looks of one name differ in their palette.
 static REGISTRY: RwLock<Vec<(String, Palette, Semantic)>> = RwLock::new(Vec::new());
 
-/// Most themes kept: the built-in plus 32 files of 2 modes. The oldest goes
-/// first, so repeated reloads cannot grow the list.
+/// The oldest theme goes first, so repeated reloads cannot grow the list.
 const REGISTRY_CAP: usize = 65;
 
 fn register(resolved: &Resolved) {
@@ -340,8 +296,7 @@ fn register(resolved: &Resolved) {
     push_bounded(&mut list, REGISTRY_CAP, resolved);
 }
 
-/// Adds `resolved` to `list`, or replaces its entry (same name and palette);
-/// when the list is full, the oldest entry goes.
+/// Replaces an entry with the same name and palette.
 fn push_bounded(list: &mut Vec<(String, Palette, Semantic)>, cap: usize, resolved: &Resolved) {
     if let Some(entry) = list
         .iter_mut()
@@ -356,8 +311,7 @@ fn push_bounded(list: &mut Vec<(String, Palette, Semantic)>, cap: usize, resolve
     list.push((resolved.name.clone(), resolved.palette, resolved.semantic));
 }
 
-/// The semantic colours that go with `theme`: those registered by
-/// [`theme_of`] for its name and palette, else the built-in theme's.
+/// The built-in theme's for a theme that [`theme_of`] did not register.
 pub fn semantic(theme: &Theme) -> Semantic {
     let palette = theme.palette();
     let list = REGISTRY.read().unwrap_or_else(PoisonError::into_inner);
@@ -374,12 +328,11 @@ pub fn semantic(theme: &Theme) -> Semantic {
     map_tokens(&BUILT_IN).1
 }
 
-/// Least contrast of text against its background, as every app colour meets.
+/// Least contrast of text against its background.
 pub const MIN_TEXT_CONTRAST: f32 = 4.5;
 
-/// A colour set by a sender, made readable on `background`: kept as sent when
-/// it reaches [`MIN_TEXT_CONTRAST`], otherwise mixed toward white (on a dark
-/// background) or black (on a light one) in 5 % steps until it does.
+/// A sender's colour, kept as sent when it reaches [`MIN_TEXT_CONTRAST`], otherwise mixed toward
+/// white (on a dark background) or black in 5 % steps until it does.
 pub fn readable_on(color: Color, background: Color) -> Color {
     readable_at(color, background, MIN_TEXT_CONTRAST)
 }
@@ -408,14 +361,10 @@ pub fn readable_at(color: Color, background: Color, least: f32) -> Color {
     target
 }
 
-/// `color` made readable over every one of `backgrounds` at `least`:
-/// kept as it is when it already reaches `least` on all of them, otherwise
-/// mixed in 5 % steps toward white (when most of the backgrounds are dark) or
-/// black until it does, trying the other end when that one cannot. When
-/// neither end reaches `least` on all of them (a set of light and dark
-/// surfaces together), the result is the end with the higher lowest contrast,
-/// which is still short somewhere: `resolve()` refuses surface sets like
-/// that, and checks its result again.
+/// `color` made readable over every one of `backgrounds`: kept when it already reaches `least` on
+/// all, otherwise mixed in 5 % steps toward white (when most backgrounds are dark) or black, then
+/// toward the other end. When neither end works, the least bad one is returned, still too faint
+/// somewhere; `resolve()` refuses such a set.
 pub fn readable_over(color: Color, backgrounds: &[Color], least: f32) -> Color {
     let all = |c: Color| backgrounds.iter().all(|&bg| contrast(c, bg) >= least);
     let dark = backgrounds.iter().filter(|&&b| luminance(b) < 0.18).count();
@@ -427,8 +376,6 @@ pub fn readable_over(color: Color, backgrounds: &[Color], least: f32) -> Color {
     if let Some(found) = lift(color, targets, all) {
         return found;
     }
-    // Neither end works for every surface: the end that is least bad, by its
-    // lowest contrast over them.
     let worst = |c: Color| {
         backgrounds
             .iter()
@@ -442,8 +389,8 @@ pub fn readable_over(color: Color, backgrounds: &[Color], least: f32) -> Color {
     }
 }
 
-/// `color` itself if `ok` holds, else the first of its mixes (5 % steps
-/// toward each of `targets` in turn) for which it does.
+/// `color` itself if `ok` holds, else the first of its mixes (5 % steps toward each of `targets` in
+/// turn) for which it does.
 fn lift(color: Color, targets: [Color; 2], ok: impl Fn(Color) -> bool) -> Option<Color> {
     if ok(color) {
         return Some(color);
@@ -459,15 +406,12 @@ fn lift(color: Color, targets: [Color; 2], ok: impl Fn(Color) -> bool) -> Option
     None
 }
 
-/// A colour set by a sender, made readable on every one of `backgrounds` at
-/// [`MIN_TEXT_CONTRAST`] (see [`readable_over`]).
 pub fn readable_on_every(color: Color, backgrounds: &[Color]) -> Color {
     readable_over(color, backgrounds, MIN_TEXT_CONTRAST)
 }
 
-/// Every surface a sender's name or coloured text can be drawn on: the window
-/// background, the panels, the selected, mentioned and hovered rows, the
-/// error tint, and the code pill (`code_background`, which iced derives).
+/// Every surface a sender's name or coloured text can be drawn on, with the code pill that iced
+/// derives.
 pub fn sender_surfaces(palette: &Palette, sem: &Semantic, code_background: Color) -> [Color; 8] {
     [
         palette.background,
@@ -481,15 +425,14 @@ pub fn sender_surfaces(palette: &Palette, sem: &Semantic, code_background: Color
     ]
 }
 
-/// A sender's colour as drawn in `theme`: readable on all of
-/// [`sender_surfaces`], so it does not matter which one the row is on.
+/// Readable on all of [`sender_surfaces`], so it does not matter which one the row is on.
 pub fn sender_colour(color: Color, theme: &Theme) -> Color {
     let weak = theme.extended_palette().background.weak.color;
     let surfaces = sender_surfaces(&theme.palette(), &semantic(theme), weak);
     readable_on_every(color, &surfaces)
 }
 
-/// The names of the 15 tokens, in the design's order.
+/// In the design's order.
 pub const TOKEN_NAMES: [&str; 15] = [
     "void",
     "surface",
@@ -508,26 +451,22 @@ pub const TOKEN_NAMES: [&str; 15] = [
     "warn",
 ];
 
-/// Why a theme is not shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
-    /// Warning, error, success, info, focus or the accent are too close to
-    /// each other or to the text colours (V4).
+    /// Warning, error, success, info, focus or the accent are too close to each other or to the
+    /// text colours (V4).
     StatusAlike,
     /// The backgrounds are not all dark or all light (V2).
     MixedBackgrounds,
-    /// The selected or hovered row would not show against its neighbours
-    /// (V5).
+    /// The selected or hovered row would not show against its neighbours (V5).
     SelectionHidden,
     /// The hover surface is too close to the window background (V5).
     OverlayTooClose,
-    /// After all adjustments some colour is still below its least contrast:
-    /// the last check refuses what the steps before could not fix.
+    /// Some colour is still below its least contrast after all adjustments.
     Unreadable,
 }
 
 impl Refusal {
-    /// The fixed words for the report.
     pub fn reason(self) -> &'static str {
         match self {
             Refusal::StatusAlike => "status colours look too alike",
@@ -547,22 +486,21 @@ const V3_TEXT: f32 = MIN_TEXT_CONTRAST;
 const V3_NON_TEXT: f32 = 3.0;
 /// V4: least CIE76 distance between colours that must not be mistaken.
 const V4_DISTINCT: f32 = 20.0;
-/// V3: how far the pressed and hovered states of the kit's buttons and chips
-/// may move a background toward the text colour (the largest mix they use);
-/// `ink` must keep [`V3_TEXT`] on what it makes of each background.
+/// V3: how far a pressed or hovered state of the kit is assumed to mix a background toward the text
+/// colour; `ink` must keep [`V3_TEXT`] on the result.
 const V3_STATE_MIX: f32 = 0.15;
 /// V5: least distance of the selected row from the surfaces it sits on.
 const V5_SELECTED: f32 = 8.0;
 /// V5: least distance of the hovered row from its neighbours.
 const V5_HOVERED: f32 = 5.0;
-/// V5: the least contrast ratio of the hover row against the window.
+/// V5: least contrast ratio of the hovered row against the window.
 const V5_HOVER_CONTRAST: f32 = 1.15;
 
 fn is_dark(color: Color) -> bool {
     luminance(color) < DARK_BELOW
 }
 
-/// A colour a theme may carry: finite, within range and opaque (V1).
+/// V1: finite, within range and opaque.
 fn sane(c: Color) -> bool {
     [c.r, c.g, c.b]
         .iter()
@@ -570,7 +508,6 @@ fn sane(c: Color) -> bool {
         && c.a == 1.0
 }
 
-/// The derived error tint for `live`.
 fn tint(tokens: &Tokens) -> Color {
     mix(tokens.surface_raised, tokens.live, DANGER_SOFT_SHARE)
 }
@@ -600,8 +537,8 @@ fn one_side(t: &Tokens) -> bool {
         .all(|c| is_dark(c) == dark)
 }
 
-/// V3: moves each colour that is too faint just far enough, in an order that
-/// lets later colours depend on earlier ones (`on-accent` on the accents).
+/// V3: moves each colour that is too faint just far enough, in an order that lets later colours
+/// depend on earlier ones (`on-accent` on the accents).
 fn make_readable(t: &mut Tokens) {
     let bgs = backgrounds_of(t);
     let cards = cards_of(t);
@@ -611,7 +548,6 @@ fn make_readable(t: &mut Tokens) {
     } else {
         [Color::BLACK, Color::WHITE]
     };
-    // Marks that are not text.
     t.line_strong = readable_over(t.line_strong, &cards, V3_NON_TEXT);
     let ring_on = [cards[0], cards[1], cards[2], disabled_box(t)];
     t.accent = readable_over(t.accent, &ring_on, V3_NON_TEXT);
@@ -632,13 +568,11 @@ fn make_readable(t: &mut Tokens) {
     t.accent_bright = readable_over(t.accent_bright, &bgs, V3_TEXT);
     let mut on_tint: Vec<Color> = bgs.to_vec();
     on_tint.push(tint(t));
-    // `ink` also sits on the backgrounds as the pressed and hovered states
-    // of buttons and chips make them (mixed toward the text colour).
     let ink_ok = |c: Color| ink_readable(c, &on_tint);
     t.ink = lift(t.ink, ends, ink_ok).unwrap_or(t.ink);
     t.ink_muted = readable_over(t.ink_muted, &on_tint, V3_TEXT);
-    // The label on both accents; when no single colour serves both, the ring
-    // colour moves toward the end of its side until one does.
+    // When no single label colour serves both accents, the ring colour moves toward the end of its
+    // side until one does.
     for step in 0..=20u8 {
         let ring = if step == 0 {
             t.accent
@@ -654,23 +588,20 @@ fn make_readable(t: &mut Tokens) {
     }
 }
 
-/// Whether `ink` reaches [`V3_TEXT`] on each of `backgrounds` and on each of
-/// them mixed [`V3_STATE_MIX`] toward `ink`.
+/// Also on each background as the kit's pressed and hovered states make it ([`V3_STATE_MIX`]).
 fn ink_readable(ink: Color, backgrounds: &[Color]) -> bool {
     backgrounds.iter().all(|&bg| {
         contrast(ink, bg) >= V3_TEXT && contrast(ink, mix(bg, ink, V3_STATE_MIX)) >= V3_TEXT
     })
 }
 
-/// The grey box of a disabled, unchecked checkbox (the kit mixes
-/// `surface-raised` 35 % toward the outline colour). The ring colour is also
-/// the fill of the disabled, checked box, so it must stand out from this.
+/// The box of a disabled, unchecked checkbox, as the kit mixes it. The ring colour fills the
+/// disabled, checked box, so it must stand out from this.
 fn disabled_box(t: &Tokens) -> Color {
     mix(t.surface_raised, t.line_strong, 0.35)
 }
 
-/// V4: whether two colours that must not be mistaken for one another are
-/// closer than [`V4_DISTINCT`].
+/// V4: whether two colours that must not be mistaken for one another are too close.
 fn status_alike(t: &Tokens) -> bool {
     let close = |a: Color, b: Color| delta_e76(a, b) < V4_DISTINCT;
     let status = [t.live, t.ok, t.warn, t.accent_bright];
@@ -682,12 +613,10 @@ fn status_alike(t: &Tokens) -> bool {
             return true;
         }
     }
-    // The focus ring is not a status, not text and not the idle outline. The
-    // accents (`accent-bright`, `accent`) are its siblings by design: the
-    // built-in ring is only 17 from the bright accent, so no bound there.
+    // The accents are the focus ring's siblings by design (17 apart in the built-in theme), so no
+    // bound there.
     let ring_against = [t.live, t.ok, t.warn, t.ink, t.ink_muted, t.line_strong];
-    // The unread pill and the speaking ring against the error and the grey
-    // shield (`live`, `ink-muted`).
+    // The unread pill and the speaking ring against the error and the grey shield.
     ring_against.iter().any(|&c| close(t.focus, c))
         || close(t.accent, t.live)
         || close(t.accent, t.ink_muted)
@@ -705,15 +634,13 @@ fn selection_hidden(t: &Tokens) -> bool {
     !(wash_ok && hover_ok)
 }
 
-/// V5: whether the hover surface is too close to the window, `void`, it sits
-/// next to, so the hovered message row would not show.
+/// V5: whether the hovered message row would not show on the window background.
 fn overlay_too_close(t: &Tokens) -> bool {
     contrast(t.surface_overlay, t.void) < V5_HOVER_CONTRAST
 }
 
-/// The last check, on the colours as they will be shown: the sides (also of
-/// the code background iced derives from the palette), V4, V5, then every V3
-/// pair and the shield marks.
+/// Checks the colours as they will be shown: the sides (also of the code background iced derives),
+/// V4, V5, every V3 pair and the shield marks.
 fn verify(t: &Tokens) -> Result<(), Refusal> {
     let (palette, sem) = map_tokens(t);
     let dark = is_dark(t.void);
@@ -753,7 +680,6 @@ fn verify(t: &Tokens) -> Result<(), Refusal> {
         contrast(t.accent, bg) < V3_NON_TEXT || contrast(t.line_strong, bg) < V3_NON_TEXT
     });
     short |= contrast(t.accent, disabled_box(t)) < V3_NON_TEXT;
-    // The shields: the mark on its fill, the fill on every row.
     for (fill, glyph) in [
         (sem.shield_red, sem.shield_red_glyph),
         (sem.shield_grey, sem.shield_grey_glyph),
@@ -767,23 +693,18 @@ fn verify(t: &Tokens) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Checks `tokens` and makes them safe to show (rules V1 to V5 of the plan).
+/// Checks `tokens` and makes them safe to show:
 ///
-/// - **V1** a colour that is not finite, in range and opaque takes the
-///   built-in value;
-/// - **V2** the five backgrounds and the error tint must be all dark or all
-///   light, else the theme is refused (which makes V3 always solvable);
-/// - **V3** a colour below its least contrast on a surface it is drawn on is
-///   mixed toward white (dark side) or black just far enough: 4.5:1 for
-///   text, 3:1 for the ring, the badge, the outline and the focus colour;
-/// - **V4** the error, success, warning and info colours, the text colours,
-///   the focus ring and the accent must stay apart (CIE76 20), else refused;
-/// - **V5** the selected and hovered rows must show (8 and 5), else refused.
+/// - **V1** a colour that is not finite, in range and opaque takes the built-in value;
+/// - **V2** the five backgrounds and the error tint must be all dark or all light, else the theme
+///   is refused (which makes V3 always solvable);
+/// - **V3** a colour below its least contrast on a surface is mixed toward white or black just far
+///   enough: 4.5:1 for text, 3:1 for other marks;
+/// - **V4** colours that must not be mistaken for each other are refused when closer than 20
+///   (CIE76);
+/// - **V5** the selected and hovered rows must show, else refused.
 ///
-/// A last pass checks everything on the final colours and refuses what is
-/// still short. The returned `report` names the tokens that were changed.
-/// The name of the result is empty and `both_modes` false: the caller sets
-/// them.
+/// The final colours are checked again. The caller sets the result's name and `both_modes`.
 pub fn resolve(tokens: &Tokens) -> Result<Resolved, Refusal> {
     let mut t = *tokens;
     for (i, name) in TOKEN_NAMES.iter().enumerate() {
@@ -885,7 +806,7 @@ pub(crate) fn test_themes() -> Vec<Theme> {
         .collect()
 }
 
-/// WCAG 2.1 contrast ratio of two opaque colours, from 1.0 to 21.0.
+/// WCAG 2.1, from 1.0 to 21.0.
 pub fn contrast(a: Color, b: Color) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
@@ -903,7 +824,7 @@ fn luminance(color: Color) -> f32 {
     0.2126 * lin(color.r) + 0.7152 * lin(color.g) + 0.0722 * lin(color.b)
 }
 
-/// CIE76 colour difference in CIELAB (D65), for the distinctness tests.
+/// CIE76 colour difference in CIELAB (D65).
 pub fn delta_e76(a: Color, b: Color) -> f32 {
     fn lab(c: Color) -> [f32; 3] {
         let lin = |v: f32| {

@@ -1,8 +1,6 @@
-//! The Wayland source: the xdg-desktop-portal GlobalShortcuts portal (KDE
-//! Plasma; GNOME and Hyprland in recent versions). The compositor owns the binding: we
-//! suggest a trigger, the user confirms or changes it in the portal's
-//! dialog, and the portal reports presses (`Activated`) and releases
-//! (`Deactivated`).
+//! The Wayland source: the GlobalShortcuts portal (KDE Plasma; recent GNOME and
+//! Hyprland). The compositor owns the binding: we suggest a trigger, and the user
+//! confirms or changes it in the portal's dialog.
 
 use std::sync::Arc;
 
@@ -12,10 +10,10 @@ use tokio::sync::oneshot;
 
 use crate::{APP_ID, PttEvent, Shared, Source};
 
-/// Our shortcut's ID in the portal (kept by the compositor across runs).
+/// Kept by the compositor across runs.
 const SHORTCUT_ID: &str = "push-to-talk";
 
-/// The running portal session; dropping it closes the session.
+/// Dropping it makes the task close the session, let go and end on its own.
 pub(crate) struct Portal {
     stop: Option<oneshot::Sender<()>>,
 }
@@ -42,7 +40,6 @@ impl Portal {
 
 impl Drop for Portal {
     fn drop(&mut self) {
-        // The task closes the session, lets go and ends on its own.
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -54,9 +51,9 @@ async fn run(
     shared: &Shared,
     mut stopped: oneshot::Receiver<()>,
 ) -> Result<(), ashpd::Error> {
-    // A host (unsandboxed) app names itself so the portal can keep its
-    // shortcuts; it only works as the first portal call on the connection,
-    // so a failure is not fatal (the portal may then still work, or refuse).
+    // A host (unsandboxed) app names itself so the portal keeps its shortcuts;
+    // it only works as the first portal call on the connection. Not fatal: the
+    // portal may still work.
     if let Ok(app_id) = ashpd::AppID::try_from(APP_ID)
         && let Err(e) = ashpd::register_host_app(app_id).await
     {
