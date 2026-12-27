@@ -169,6 +169,7 @@ async fn open((device, volume): &(Option<String>, u16), backend: &AudioBackend) 
     let tone = Tone::new(*volume);
     let config = IoConfig {
         capture: false,
+        capture_optional: false,
         input_device: None,
         playback: true,
         output_device: device.clone(),

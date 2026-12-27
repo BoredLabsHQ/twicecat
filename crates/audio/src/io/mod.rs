@@ -21,6 +21,8 @@ use crate::pipeline::{FrameProcessor, IoCounters, IoStats, Pipeline};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IoConfig {
     pub capture: bool,
+    /// Without a usable microphone, still play, and open it once one works.
+    pub capture_optional: bool,
     pub input_device: Option<String>,
     pub playback: bool,
     pub output_device: Option<String>,
@@ -320,7 +322,7 @@ fn process<P: FrameProcessor>(
 }
 
 /// Runs until `stop`, paced by the capture stream, or by a 10 ms timer without
-/// one. `maintain` runs between frames and may swap the pipeline's streams.
+/// one or while it delivers nothing. `maintain` runs between frames and may swap the pipeline's streams.
 fn process_with<P: FrameProcessor>(
     mut pipeline: Pipeline<P>,
     stop: &AtomicBool,
@@ -329,28 +331,33 @@ fn process_with<P: FrameProcessor>(
 ) {
     let tick = Duration::from_millis(10);
     let mut next_tick = Instant::now() + tick;
-    let mut had_capture = pipeline.has_capture();
+    let mut captured_at = Instant::now();
+    let mut timed = !pipeline.has_capture();
     while !stop.load(Ordering::Acquire) {
         maintain(&mut pipeline);
+        let mut ran = pipeline.pump();
+        let now = Instant::now();
+        if matches!(ran, Ok(1..)) {
+            captured_at = now;
+        }
+        let was_timed = timed;
+        timed = !pipeline.has_capture() || now.duration_since(captured_at) >= CAPTURE_SILENT;
         // The timer starts from now when the microphone goes, not from the
         // ticks missed while it ran.
-        if had_capture && !pipeline.has_capture() {
-            next_tick = Instant::now() + tick;
+        if timed && !was_timed {
+            next_tick = now + tick;
         }
-        had_capture = pipeline.has_capture();
-        let ran = if pipeline.has_capture() {
-            pipeline.pump()
-        } else if Instant::now() >= next_tick {
+        if timed && matches!(ran, Ok(0)) && now >= next_tick {
             next_tick += tick;
-            pipeline.tick().map(|()| 1)
-        } else {
-            Ok(0)
-        };
+            ran = pipeline.tick().map(|()| 1);
+        }
         match ran {
+            Ok(0) if timed => {
+                std::thread::park_timeout(next_tick.saturating_duration_since(Instant::now()));
+            }
             // The capture callback wakes us; the timeout only bounds a missed
             // wake.
-            Ok(0) if pipeline.has_capture() => std::thread::park_timeout(CAPTURE_WAIT),
-            Ok(0) => std::thread::sleep(next_tick.saturating_duration_since(Instant::now())),
+            Ok(0) => std::thread::park_timeout(CAPTURE_WAIT),
             Ok(_) => {}
             Err(e) => {
                 let _ = events.send(IoEvent::Stopped(e));
@@ -363,6 +370,10 @@ fn process_with<P: FrameProcessor>(
 /// The longest the processing thread sleeps without being woken.
 const CAPTURE_WAIT: Duration = Duration::from_millis(50);
 
+/// A capture stream this long without samples no longer paces playback:
+/// PipeWire opens one even with no microphone to link it to.
+const CAPTURE_SILENT: Duration = Duration::from_millis(200);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,6 +382,41 @@ mod tests {
     fn nothing_to_open_is_an_error() {
         let err = AudioIo::start(IoConfig::default(), |_: &_, _: &mut _| {});
         assert!(matches!(err, Err(AudioError::NothingToOpen)));
+    }
+
+    #[test]
+    fn a_capture_stream_that_delivers_nothing_does_not_stop_playback() {
+        use crate::pipeline::{CaptureSide, capture_ring_len};
+        use std::sync::atomic::AtomicUsize;
+        let (mut mic, ring) = rtrb::RingBuffer::new(capture_ring_len(SAMPLE_RATE));
+        let side = CaptureSide::new(ring, SAMPLE_RATE).unwrap();
+        let (silent, heard) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (silent, heard, stop) = (silent.clone(), heard.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let count = move |capture: &Frame, _: &mut Frame| {
+                    let of = if capture[0] == 0.0 { &silent } else { &heard };
+                    of.fetch_add(1, Ordering::AcqRel);
+                };
+                let pipeline = Pipeline::new(Some(side), None, count, Arc::default());
+                process_with(pipeline, &stop, &mpsc::channel().0, |_| {});
+            })
+        };
+        let until = |count: &AtomicUsize, n: usize| {
+            let start = Instant::now();
+            while count.load(Ordering::Acquire) < n {
+                assert!(start.elapsed() < Duration::from_secs(5), "{n} frames");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&silent, 10);
+        // The microphone comes: its samples are used, each once.
+        mic.push_entire_slice(&[0.5; 3 * crate::FRAME_LEN]).unwrap();
+        until(&heard, 3);
+        stop.store(true, Ordering::Release);
+        thread.join().unwrap();
+        assert_eq!(heard.load(Ordering::Acquire), 3);
     }
 
     struct Loop {

@@ -63,9 +63,11 @@ pub(crate) fn chain_settings(settings: &AudioSettings) -> ChainSettings {
 }
 
 /// What a session opens devices with; a change here means reopening.
-pub(crate) fn io_config(settings: &AudioSettings, playback: bool) -> IoConfig {
+pub(crate) fn io_config(settings: &AudioSettings, mode: Mode) -> IoConfig {
+    let playback = mode != Mode::MicTest { loopback: false };
     IoConfig {
         capture: true,
+        capture_optional: mode == Mode::Call,
         input_device: settings
             .input_device
             .as_ref()
@@ -163,7 +165,7 @@ impl AudioSession {
         events: mpsc::Sender<CoreEvent>,
     ) -> Result<(Self, Option<Outgoing>), CoreError> {
         let loopback = matches!(mode, Mode::MicTest { loopback: true });
-        let io_config = io_config(settings, loopback || mode == Mode::Call);
+        let io_config = io_config(settings, mode);
         let (engine, mut control, outgoing) = VoiceEngine::new(chain_settings(settings));
         control.set_loopback(loopback);
         control.set_master_volume(settings.output_volume_percent);
@@ -330,7 +332,7 @@ impl AudioSession {
     /// Returns false when the devices changed, so the caller must restart the
     /// session.
     pub(crate) fn apply(&self, settings: &AudioSettings) -> bool {
-        if io_config(settings, self.io_config.playback) != self.io_config {
+        if io_config(settings, self.mode) != self.io_config {
             return false;
         }
         {
@@ -558,25 +560,36 @@ mod tests {
             input_device: Some(AudioDeviceId::from("pipewire:mic")),
             ..AudioSettings::default()
         };
-        assert_ne!(io_config(&a, true), io_config(&b, true));
+        assert_ne!(io_config(&a, Mode::Call), io_config(&b, Mode::Call));
         let c = AudioSettings {
             input_gain_db: 6.0,
             ..AudioSettings::default()
         };
-        assert_eq!(io_config(&a, true), io_config(&c, true));
+        assert_eq!(io_config(&a, Mode::Call), io_config(&c, Mode::Call));
+    }
+
+    #[test]
+    fn a_call_goes_on_without_a_microphone_but_a_mic_test_needs_one() {
+        let s = AudioSettings::default();
+        assert!(io_config(&s, Mode::Call).capture_optional);
+        for loopback in [false, true] {
+            let config = io_config(&s, Mode::MicTest { loopback });
+            assert!(config.capture && !config.capture_optional);
+            assert_eq!(config.playback, loopback);
+        }
     }
 
     #[test]
     fn system_audio_is_cancelled_only_with_echo_cancellation_and_playback() {
         let mut s = AudioSettings::default();
-        assert!(!io_config(&s, true).echo_reference, "off by default");
+        assert!(!io_config(&s, Mode::Call).echo_reference, "off by default");
         s.processing.cancel_system_audio = true;
-        assert!(io_config(&s, true).echo_reference);
+        assert!(io_config(&s, Mode::Call).echo_reference);
         assert!(
-            !io_config(&s, false).echo_reference,
+            !io_config(&s, Mode::MicTest { loopback: false }).echo_reference,
             "mic test without playback"
         );
         s.processing.echo_cancellation = false;
-        assert!(!io_config(&s, true).echo_reference);
+        assert!(!io_config(&s, Mode::Call).echo_reference);
     }
 }
