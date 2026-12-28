@@ -284,6 +284,7 @@ impl Frames {
         track: NativeVideoSource,
         feed: VideoFeedSender,
         mode: (u32, u32, u32),
+        kind: VideoKind,
     ) -> Option<Self> {
         let (width, height, _) = mode;
         match source {
@@ -291,7 +292,8 @@ impl Frames {
                 .ok()
                 .map(Self::Pattern),
             VideoSource::Captured(c) => {
-                c.slot.set(FramePusher::new(track, feed, (width, height)));
+                let pusher = FramePusher::new(track, feed, (width, height));
+                c.slot.set(Box::new(pusher), kind);
                 Some(Self::Captured {
                     capture: c.capture,
                     slot: c.slot,
@@ -576,7 +578,7 @@ impl SfuConnection {
         };
         let id = next_track_id(name);
         let (tx, feed) = VideoFeed::channel();
-        let Some(frames) = Frames::start(source, rtc_source, tx, (width, height, fps)) else {
+        let Some(frames) = Frames::start(source, rtc_source, tx, (width, height, fps), kind) else {
             let _ = self
                 .room
                 .local_participant()
