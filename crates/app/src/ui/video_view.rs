@@ -146,7 +146,9 @@ impl<'a, Message: 'a> From<Surface<Message>> for Element<'a, Message> {
 
 #[derive(Debug, Default)]
 pub struct Memory {
-    reported: Option<Size<u32>>,
+    /// The key of the picture and its size. Another track can take the same place, for example when
+    /// a camera is sent again.
+    reported: Option<(u64, Size<u32>)>,
 }
 
 impl<Message> shader::Program<Message> for Surface<Message> {
@@ -168,10 +170,13 @@ impl<Message> shader::Program<Message> for Surface<Message> {
             (bounds.height * self.scale).round() as u32,
         );
         let on_size = self.on_size.as_ref()?;
-        if !changed(memory.reported, physical) {
+        let reported = memory
+            .reported
+            .and_then(|(key, size)| (key == self.key).then_some(size));
+        if !changed(reported, physical) {
             return None;
         }
-        memory.reported = Some(physical);
+        memory.reported = Some((self.key, physical));
         Some(Action::publish(on_size(physical)))
     }
 
@@ -852,6 +857,39 @@ mod tests {
         assert!(!changed(Some(s(100, 50)), s(101, 51)));
         assert!(changed(Some(s(100, 50)), s(104, 50)));
         assert!(changed(Some(s(100, 50)), s(100, 40)));
+    }
+
+    #[test]
+    fn another_track_in_the_same_place_reports_its_size() {
+        let mut memory = Memory::default();
+        let mut redraw = |track: &str| {
+            let (_tx, feed) = VideoFeed::channel();
+            let id = VideoTrackId::from(track);
+            let surface = Surface::new(
+                &id,
+                Place::Tile,
+                feed,
+                1.0,
+                GpuSeen::default(),
+                Drawn::default(),
+            )
+            .on_size(|size| size);
+            let event =
+                iced::Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+            let bounds = Rectangle::with_size(iced::Size::new(700.0, 400.0));
+            shader::Program::update(
+                &surface,
+                &mut memory,
+                &event,
+                bounds,
+                mouse::Cursor::Unavailable,
+            )
+            .and_then(|action| action.into_inner().0)
+        };
+        assert_eq!(redraw("before"), Some(Size::new(700, 400)));
+        assert_eq!(redraw("before"), None);
+        assert_eq!(redraw("again"), Some(Size::new(700, 400)));
+        assert_eq!(redraw("again"), None);
     }
 
     #[test]
