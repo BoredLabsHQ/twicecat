@@ -512,6 +512,8 @@ pub struct UploadDialog {
     pub room_id: RoomId,
     /// The files, in the order they will be sent.
     pub entries: Vec<Entry>,
+    /// Files beyond [`MAX_FILES`] were left out.
+    pub left_out: bool,
 }
 
 impl UploadDialog {
@@ -669,8 +671,10 @@ impl App {
         let dialog = self.uploads.dialog.get_or_insert_with(|| UploadDialog {
             room_id,
             entries: Vec::new(),
+            left_out: false,
         });
         if dialog.entries.len() >= MAX_FILES {
+            dialog.left_out = true;
             return None;
         }
         let id = self.uploads.new_entry_id();
@@ -713,7 +717,8 @@ impl App {
             return Task::none();
         }
         for path in paths {
-            if self.uploads.dropped.len() < MAX_FILES {
+            // One more than fits, so the dialog can say that some are missing.
+            if self.uploads.dropped.len() <= MAX_FILES {
                 self.uploads.dropped.push(path);
             }
         }
@@ -820,14 +825,15 @@ impl App {
         let Some(dialog) = self.uploads.dialog.take() else {
             return Task::none();
         };
+        let thread_root = self.uploads.thread_root.clone();
+        // The composer's reply belongs to the room, not to the thread.
         let replying = match &self.composer.mode {
-            composer::Mode::Reply(item) => Some(item.clone()),
-            composer::Mode::Normal | composer::Mode::Edit(_) => None,
+            composer::Mode::Reply(item) if thread_root.is_none() => Some(item.clone()),
+            _ => None,
         };
         let reply_to = replying
             .as_ref()
             .and_then(|item| self.timeline.event_id_of(item));
-        let thread_root = self.uploads.thread_root.clone();
         let mut tasks = Vec::new();
         for entry in dialog.entries {
             if let EntryState::Ready(prepared) = entry.state {

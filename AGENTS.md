@@ -13,9 +13,10 @@
 The scripts and CI refer to these rules by number: add new ones at the end.
 
 ## Where things are
-- [`README.md`](README.md): the overview, the crates, how to run the app and the local stack.
+- [`README.md`](README.md): the overview and how to run the app. [`docs/README.md`](docs/README.md) is the index of the guides.
+- [`docs/architecture.md`](docs/architecture.md): the crates, the commands and events between app and core, how a call is joined.
 - [`docs/building.md`](docs/building.md): what each OS needs, the build variants, packages, disk use.
-- [`docs/testing.md`](docs/testing.md): the test tiers and their rules, the Linux container, the tests known to be unreliable.
+- [`docs/testing.md`](docs/testing.md): the local homeserver, the test tiers and their rules, the Linux container, the tests known to be unreliable.
 - `docs/plans/`: a plan and a progress ledger per phase. `PROGRESS.md`: what was done and checked, and the human checkpoints. It is over 1 MB: search it, or read its end; never load it whole.
 
 ## Code

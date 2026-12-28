@@ -54,7 +54,7 @@ impl Config {
         {
             return Err(AudioError::Model);
         }
-        Ok(Self {
+        let config = Self {
             nb_erb: num("df.nb_erb")?,
             nb_df: num("df.nb_df")?,
             min_nb_erb_freqs: num("df.min_nb_erb_freqs")?,
@@ -63,7 +63,19 @@ impl Config {
             conv_lookahead: num("deepfilternet.conv_lookahead")?,
             conv_ch: num("deepfilternet.conv_ch")?,
             norm_tau: get("df.norm_tau")?.parse().map_err(|_| AudioError::Model)?,
-        })
+        };
+        config.usable().then_some(config).ok_or(AudioError::Model)
+    }
+
+    /// The signal code divides by, subtracts and loops on these values.
+    fn usable(&self) -> bool {
+        const BINS: usize = 481;
+        (1..=BINS).contains(&self.nb_erb)
+            && (1..=BINS).contains(&self.nb_df)
+            && self.min_nb_erb_freqs <= BINS
+            && self.df_lookahead < self.df_order
+            && self.norm_tau > 0.0
+            && self.norm_tau <= 60.0
     }
 }
 
@@ -87,5 +99,13 @@ mod tests {
         assert!(Config::parse(&DF3.replace("deepfilternet3", "deepfilternet2")).is_err());
         assert!(Config::parse(&DF3.replace("sr = 48000", "sr = 16000")).is_err());
         assert!(Config::parse(&DF3.replace("nb_df = 96\n", "")).is_err());
+        for (good, bad) in [
+            ("nb_erb = 32", "nb_erb = 0"),
+            ("df_order = 5", "df_order = 2"),
+            ("norm_tau = 1", "norm_tau = 1e30"),
+            ("norm_tau = 1", "norm_tau = NaN"),
+        ] {
+            assert!(Config::parse(&DF3.replace(good, bad)).is_err(), "{bad}");
+        }
     }
 }

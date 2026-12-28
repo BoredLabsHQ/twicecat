@@ -4,8 +4,11 @@
 //! runs in a task the engine's loop waits on beside its commands
 //! ([`next_capture_event`]); the share is published when it answers.
 
+use std::time::Duration;
+
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 #[cfg(target_os = "linux")]
 use twicecat_video::capture::camera::{self, CameraInfo, CameraMode, CameraWatcher};
 use twicecat_video::capture::{CaptureEnd, CaptureError};
@@ -21,7 +24,7 @@ use crate::api::{
 #[cfg(target_os = "linux")]
 use crate::call::{Capture, CaptureSink, PreviewSink, PusherSlot, next_serial};
 use crate::call::{
-    CaptureEnded, CaptureSerial, Captured, Sending, VideoEncodersAvailable, VideoSource,
+    CaptureEnded, CaptureSerial, Captured, Planned, Sending, VideoEncodersAvailable, VideoSource,
 };
 use crate::video_settings;
 
@@ -197,6 +200,11 @@ fn x11_source(source: x11::X11Source) -> ScreenSource {
     }
 }
 
+/// How long the settings and our tracks stay unchanged before the upload limit
+/// is shared out again: a track sent again is gone for a moment, and a limit
+/// may be typed digit by digit.
+const REFIT_AFTER: Duration = Duration::from_secs(2);
+
 /// A portal share being opened: the picker is up.
 struct PendingShare {
     task: JoinHandle<Result<(Captured, Option<String>), CaptureError>>,
@@ -214,6 +222,7 @@ pub(super) struct Captures {
     ended_tx: mpsc::UnboundedSender<CaptureEnded>,
     ended: mpsc::UnboundedReceiver<CaptureEnded>,
     pending: Option<PendingShare>,
+    refit_at: Option<Instant>,
     #[cfg_attr(
         not(target_os = "linux"),
         expect(dead_code, reason = "cameras are Linux only so far")
@@ -234,6 +243,7 @@ impl Default for Captures {
             ended_tx,
             ended,
             pending: None,
+            refit_at: None,
             cameras_tx,
             cameras_changed,
             #[cfg(target_os = "linux")]
@@ -249,6 +259,8 @@ pub(super) enum CaptureEvent {
     CamerasChanged,
     /// The portal's picker was answered (or its task failed).
     Opened(OpenedShare),
+    /// Time to share out the upload limit again, see [`REFIT_AFTER`].
+    Refit,
 }
 
 /// The capture, and the token that restores the choice next time.
@@ -263,9 +275,20 @@ pub(super) async fn next_capture_event(captures: &mut Captures) -> CaptureEvent 
             None => std::future::pending().await,
         }
     };
+    let refit_at = captures.refit_at;
+    let refit = async {
+        match refit_at {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
         Some(ended) = captures.ended.recv() => CaptureEvent::Ended(ended),
         opened = pending => CaptureEvent::Opened(opened),
+        () = refit => {
+            captures.refit_at = None;
+            CaptureEvent::Refit
+        }
         Some(()) = captures.cameras_changed.recv() => {
             while captures.cameras_changed.try_recv().is_ok() {}
             CaptureEvent::CamerasChanged
@@ -624,6 +647,7 @@ impl Engine {
                 }
             }
             CaptureEvent::Opened(result) => self.on_share_opened(result).await,
+            CaptureEvent::Refit => self.refit_uploads().await,
         }
     }
 
@@ -650,6 +674,7 @@ impl Engine {
         }
         call.stop_video(kind).await;
         let local = call.local_video();
+        self.refit_soon();
         self.emit(CoreEvent::LocalVideo(local)).await;
         if let Some(error) = ended_error(kind, end) {
             self.emit(CoreEvent::Error(error)).await;
@@ -909,6 +934,7 @@ impl Engine {
         source: VideoSource,
     ) -> bool {
         let before = self.video_in_use();
+        let planned = self.plan_upload(kind, quality, sending).await;
         let Some(call) = self.call.as_mut() else {
             if let VideoSource::Captured(c) = source {
                 c.capture.stop().await;
@@ -916,60 +942,108 @@ impl Engine {
             self.emit(CoreEvent::Error(CoreError::NotInCall)).await;
             return false;
         };
-        let result = call.start_video(kind, quality, &sending, source).await;
+        let result = call.start_video(kind, &planned, source).await;
         let local = call.local_video();
+        self.refit_soon();
         let sent = result.is_ok();
-        match result {
-            Ok(_) => self.report_sent(kind, local, changes).await,
-            Err(e) => self.emit(CoreEvent::Error(e)).await,
-        }
+        self.report_sending(kind, result.map(|_| changes), local)
+            .await;
         self.report_encoder_change(before).await;
         sent
     }
 
-    /// Our hardware encoder for `kind` stopped or was replaced: the track is
-    /// sent again on the software path, once, from the same source (a capture
-    /// keeps running).
-    async fn report_sent(&self, kind: VideoKind, local: LocalVideo, changes: Vec<VideoAdjustment>) {
+    /// `local` is reported after a failure too: the track sent before is gone.
+    async fn report_sending(
+        &self,
+        kind: VideoKind,
+        result: Result<Vec<VideoAdjustment>, CoreError>,
+        local: LocalVideo,
+    ) {
+        let changes = match result {
+            Ok(changes) => changes,
+            Err(e) => {
+                self.emit(CoreEvent::Error(e)).await;
+                Vec::new()
+            }
+        };
         self.emit(CoreEvent::LocalVideo(local)).await;
         if !changes.is_empty() {
             self.emit(CoreEvent::VideoSending { kind, changes }).await;
         }
     }
 
+    /// Our hardware encoder for `kind` stopped or was replaced: the track is
+    /// sent again on the software path, once, from the same source (a capture
+    /// keeps running).
     pub(super) async fn video_encoder_lost(&mut self, kind: VideoKind) {
-        let Some((quality, backend)) = self.call.as_ref().and_then(|c| c.video_sending(kind))
-        else {
+        let Some(lost) = self.call.as_ref().and_then(|c| c.video_planned(kind)) else {
             return;
         };
-        if backend == EncoderBackend::Software {
+        if lost.sent.backend == EncoderBackend::Software {
             return;
         }
+        let quality = lost.quality;
         let before = self.video_in_use();
         let (sending, changes) = self
             .plan_video(kind, quality, Some(EncoderBackend::Software))
             .await;
+        let planned = self.plan_upload(kind, quality, sending).await;
         let Some(call) = self.call.as_mut() else {
             return;
         };
-        let result = call.resend_video(kind, quality, &sending).await;
+        let result = call.resend_video(kind, &planned).await;
         let local = call.local_video();
-        match result {
-            Ok(_) => self.report_sent(kind, local, changes).await,
-            Err(e) => {
-                self.emit(CoreEvent::Error(e)).await;
-                self.emit(CoreEvent::LocalVideo(local)).await;
-            }
-        }
+        self.refit_soon();
+        self.report_sending(kind, result.map(|_| changes), local)
+            .await;
         self.report_encoder_change(before).await;
     }
 
     /// The camera's encoder, else the screen's.
     fn video_in_use(&self) -> Option<EncoderBackend> {
         let call = self.call.as_ref()?;
-        call.video_sending(VideoKind::Camera)
-            .or_else(|| call.video_sending(VideoKind::Screen))
-            .map(|(_, backend)| backend)
+        call.video_planned(VideoKind::Camera)
+            .or_else(|| call.video_planned(VideoKind::Screen))
+            .map(|planned| planned.sent.backend)
+    }
+
+    /// `asked` under the upload limit, which it shares with the other video we
+    /// send.
+    async fn plan_upload(
+        &mut self,
+        kind: VideoKind,
+        quality: VideoQuality,
+        asked: Sending,
+    ) -> Planned {
+        let cap = self.video_settings().await.upload_cap_kbps;
+        let other = match kind {
+            VideoKind::Camera => VideoKind::Screen,
+            VideoKind::Screen => VideoKind::Camera,
+        };
+        let other = self.call.as_ref().and_then(|c| c.video_planned(other));
+        Planned::new(kind, quality, asked, other.map(|p| &p.asked), cap)
+    }
+
+    fn refit_soon(&mut self) {
+        self.captures.refit_at = Some(Instant::now() + REFIT_AFTER);
+    }
+
+    /// Sends again each track whose part of the upload limit changed.
+    async fn refit_uploads(&mut self) {
+        for kind in [VideoKind::Camera, VideoKind::Screen] {
+            let now = self.call.as_ref().and_then(|c| c.video_planned(kind));
+            let Some(now) = now.cloned() else {
+                continue;
+            };
+            let next = self.plan_upload(kind, now.quality, now.asked.clone()).await;
+            let Some(call) = self.call.as_mut().filter(|_| next != now) else {
+                continue;
+            };
+            let result = call.resend_video(kind, &next).await;
+            let local = call.local_video();
+            self.report_sending(kind, result.map(|_| Vec::new()), local)
+                .await;
+        }
     }
 
     async fn report_encoder_change(&mut self, before: Option<EncoderBackend>) {
@@ -1015,8 +1089,9 @@ impl Engine {
     }
 
     /// Adopts and saves new settings, and echoes them back. A failed save is
-    /// reported; the settings still apply for this run. Tracks being sent keep
-    /// their encoder until they are started again.
+    /// reported; the settings still apply for this run. The upload limit reaches
+    /// the tracks being sent; they keep everything else until they are started
+    /// again.
     async fn store_video_settings(&mut self, settings: VideoSettings) {
         let (settings, changes) = settings.validated();
         let paths = self.config.data.clone();
@@ -1030,6 +1105,7 @@ impl Engine {
         .await
         .and_then(|r| r);
         self.video_settings = Some(settings.clone());
+        self.refit_soon();
         if let Err(e) = saved {
             self.emit(CoreEvent::Error(e)).await;
         }
@@ -1046,6 +1122,7 @@ impl Engine {
         };
         call.stop_video(kind).await;
         let local = call.local_video();
+        self.refit_soon();
         self.emit(CoreEvent::LocalVideo(local)).await;
     }
 

@@ -49,6 +49,14 @@ impl NavEntry {
         }
     }
 
+    /// Opens the entry from any page.
+    pub fn message(self) -> Message {
+        match self {
+            Self::Page(page) => msg(SettingsMessage::Page(page)),
+            Self::Audio(page) => Message::Audio(AudioMessage::OpenAt(page)),
+        }
+    }
+
     fn is_current(self, page: SettingsPage, audio: AudioPage) -> bool {
         match self {
             Self::Page(entry) => entry == page,
@@ -109,10 +117,11 @@ fn card(app: &App, window_height: f32) -> Element<'_, Message> {
         .iter()
         .position(|entry| entry.is_current(app.settings_ui.page, app.audio_ui.page))
         .unwrap_or_default();
-    let nav = kit::page_nav_levels(&labels, current, |index| match entries.get(index) {
-        Some(NavEntry::Page(page)) => msg(SettingsMessage::Page(*page)),
-        Some(NavEntry::Audio(page)) => Message::Audio(AudioMessage::Page(*page)),
-        None => msg(SettingsMessage::Page(SettingsPage::default())),
+    let nav = kit::page_nav_levels(&labels, current, |index| {
+        entries.get(index).map_or_else(
+            || msg(SettingsMessage::Page(SettingsPage::default())),
+            |entry| entry.message(),
+        )
     });
     let page = scrollable(page_view(app)).spacing(tokens::S).width(Fill);
     let body = row![

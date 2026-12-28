@@ -1058,8 +1058,6 @@ mod tests {
 
     use std::collections::HashMap;
 
-    use twicecat_core::api::AvatarImage;
-
     use crate::avatars::AvatarState;
 
     fn fetches(sent: &[Command]) -> Vec<Vec<AvatarId>> {
@@ -1177,10 +1175,10 @@ mod tests {
     }
 
     fn answer(id: &AvatarId, image: Option<Vec<u8>>) -> Message {
-        Message::Core(Box::new(CoreEvent::Avatar {
+        Message::AvatarDecoded {
             id: id.clone(),
-            image: image.map(AvatarImage::from),
-        }))
+            picture: image.and_then(|bytes| crate::avatars::decode_avatar(&bytes)),
+        }
     }
 
     fn tiny_png() -> Vec<u8> {

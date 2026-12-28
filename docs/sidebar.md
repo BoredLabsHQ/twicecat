@@ -42,17 +42,16 @@ keyboard use see [accessibility.md](accessibility.md), section "The sidebar".
   spaces are shown open is **not saved**: after a restart or a logout every
   space is closed again.
 
-**Filter chips** above the room list pick what the list shows, one at a time:
-All, Unreads, Mentions, DMs, Rooms, Favourites, Low priority, Invites and
-Spaces. Click a chip to filter; click the chosen chip again to go back to All.
-The chips go onto more lines when the pane is narrow, and they are not drawn
-when the room list is collapsed to its narrow rail. A chip other than All shows
+**The filter** is a drop-down above the room list. It picks what the list shows:
+All, Unreads, Mentions, DMs, Rooms, Favourites, Low priority, Invites or
+Spaces. Choose All to go back to the whole list. The filter is not drawn when
+the room list is collapsed to its narrow rail. A filter other than All shows
 the flat list (the sections show only under All, with no search). Unreads lists
 the rooms with unread messages or marked unread; Mentions lists the rooms the
 server counts as having a mention or unread messages, so a room you marked as
 unread can show there too. Favourites and Low priority list the rooms carrying
 those Matrix tags, so a room favourited in another Matrix client such as
-Element shows under Favourites. Each chip has its own line when nothing
+Element shows under Favourites. Each filter has its own line when nothing
 matches, such as "No unread rooms".
 
 **Sort** is a button at the right of the search field (it is not drawn when the
@@ -66,7 +65,7 @@ applies at once, is kept on this device in the settings file (not in the
 sidebar file), and is still there after a restart. It applies to the flat list
 and to every section whose order you did not make: Starred and the sections of
 your own keep the order you gave them, whatever the sort. In the flat list with
-the All chip, rooms you marked as low priority come after all the others, in
+the All filter, rooms you marked as low priority come after all the others, in
 the chosen order. With A to Z or Unreads first Twicecat loads every page of
 your rooms, so that a room from a later page lands in its place; a very long
 list can take a moment to settle. Alt+Up and Alt+Down, and Ctrl+Shift+Up and
@@ -93,7 +92,7 @@ to Mute has its name dimmed even when it has unread messages, as Discord
 dims it, and keeps its Muted label and its badge. The badges are the same as
 in the flat list (a mention, a count, or a dot), so nothing is hidden. The
 sort's "Unreads first" still counts a muted room with unread messages as
-unread, as the badge does. Home, a search and the filter chips keep the rows
+unread, as the badge does. Home, a search and the filters keep the rows
 with a picture, a preview and a time.
 
 - **Star** a room to put it under Starred. Unstar returns it to its default
@@ -107,17 +106,16 @@ with a picture, a preview and a time.
   favourites**, **Mark as low priority** and **Remove low priority** in a
   room's menu; the words follow the room's tags, and a room has at most one of
   the two. Each section shows only while it has rooms, and can be collapsed and
-  moved like the others. A room goes in the first section that applies:
-  Starred, Favourites, one of your own, Low priority, its sub-space, Direct
-  messages, Channels. Where the two sections stand and whether they are
+  moved like the others. A room goes in the first section that applies (see
+  "Which section a room goes in" below). Where the two sections stand and whether they are
   collapsed is still kept on this device only. If a tag cannot be changed, a
   line above the composer says so. You can also drag a room onto these two
   headers (see "You can also drag" below).
 - **Tags can be changed from the flat list too.** Right-click a room in Home, in
-  the list under a chip other than All, or in a search result, and its card
+  the list under a filter other than All, or in a search result, and its card
   offers the same two tag entries, with the same words, and nothing else: a
   move, Star and sections need a space's sectioned list. A tag button changes
-  the tag, closes the card and saves no sidebar file; under the Favourites chip
+  the tag, closes the card and saves no sidebar file; under the Favourites filter
   "Remove from favourites" makes the room leave that list when the server
   reports it. The narrow rail (a room list collapsed to icons) has no card: widen
   the list to tag a room.
@@ -129,6 +127,27 @@ The rooms and spaces themselves are not changed: this is only how your copy
 of Twicecat shows them. Nobody else sees your folders and sections, and the
 server is not told about them. The one exception is the Favourites and Low
 priority tags above.
+
+### Which section a room goes in
+
+A room is shown once, in the first section that applies:
+
+```mermaid
+flowchart TD
+    room([A room of the space]) --> star{Starred?}
+    star -->|yes| Starred
+    star -->|no| fav{Tagged favourite?}
+    fav -->|yes| Favourites
+    fav -->|no| own{Moved to a section<br/>of your own?}
+    own -->|yes| yours[Your section]
+    own -->|no| low{Tagged low priority?}
+    low -->|yes| lowp[Low priority]
+    low -->|no| sub{In a sub-space?}
+    sub -->|yes| subs[The sub-space's section]
+    sub -->|no| dm{Direct message?}
+    dm -->|yes| direct[Direct messages]
+    dm -->|no| Channels
+```
 
 **Voice after text.** In every section whose order you did not choose (Favourites,
 Channels, a sub-space, Direct messages and Low priority), text rooms come first
@@ -160,7 +179,7 @@ Everything can be done through the **options menus**:
   to the end of the list if it fills the window): a small card with **New
   section** alone, the same entry as on the other cards, with the same name
   rules and limits. It exists only in a space's sectioned list, not in Home,
-  under a chip other than All, in a search result or in the narrow rail.
+  under a filter other than All, in a search result or in the narrow rail.
 
 The menu is a card in the middle of the window with the entries Move up, Move
 down, Move to folder (which also offers a new folder), Remove from folder,
@@ -280,7 +299,7 @@ folder is new and empty each time, so nothing is kept from one run to the next.
 ### The space you had selected
 
 Twicecat reopens on **the space you had selected** (or Home) when you quit
-it: that, and only that. The room you had open, the filter chip and the scroll
+it: that, and only that. The room you had open, the filter and the scroll
 position are not kept. It is kept **on this device only**, per account, in a
 second small file named `view-<digest>.json` in the same folder (the account's
 user ID and the space's ID, nothing else), and it is never sent to your

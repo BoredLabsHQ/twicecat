@@ -237,7 +237,13 @@ impl PttService {
         self.shared.report(Source::Window, pressed);
     }
 
+    /// Ignored while the button is watched globally, for the same reason. The
+    /// macOS monitor does not see the clicks in our own windows.
     pub fn window_mouse(&self, pressed: bool) {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        if self.mouse.is_some() {
+            return;
+        }
         self.shared.report(Source::WindowMouse, pressed);
     }
 

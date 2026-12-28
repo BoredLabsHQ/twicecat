@@ -131,7 +131,9 @@ impl fmt::Display for ReportLine {
                 "{} with a name that is not allowed",
                 plural(n, "file", "files")
             ),
-            Note::MoreFiles(n) => write!(f, "{n} more files not read"),
+            Note::MoreFiles(n) => {
+                write!(f, "{} not read", plural(n, "more file", "more files"))
+            }
             Note::MoreEntries => f.write_str("more than 1,024 entries, the rest not looked at"),
         }
     }

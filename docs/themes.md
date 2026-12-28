@@ -154,6 +154,23 @@ new name wins and the report says so. Only the `color` group is read.
 
 ## What the app checks
 
+Each file goes through five checks, in this order. V1 and V3 repair a colour;
+the others refuse the theme:
+
+```mermaid
+flowchart TD
+    file([A theme file]) --> v1["<b>V1</b> colours that are not opaque<br/>take the built-in value"]
+    v1 --> v2["<b>V2</b> backgrounds all dark,<br/>or all light?"]
+    v2 -->|yes| v3["<b>V3</b> every colour readable,<br/>after adjusting faint ones?"]
+    v3 -->|yes| v4["<b>V4</b> status colours<br/>clearly different?"]
+    v4 -->|yes| v5["<b>V5</b> selected and hovered<br/>rows visible?"]
+    v5 -->|yes| ok([Listed in the Theme menu])
+    v2 -->|no| no([Refused: one line in the report])
+    v3 -->|no| no
+    v4 -->|no| no
+    v5 -->|no| no
+```
+
 - **V1, opaque.** A colour that is not a plain opaque `#rrggbb` takes the
   built-in value, and the report counts it.
 - **V2, one side.** `void`, `surface`, `surface-raised`, `surface-overlay`,

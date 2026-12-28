@@ -246,7 +246,12 @@ fn volume(arg: &str) -> Result<CallCmd, &'static str> {
     };
     Ok(CallCmd::Vol {
         who: who.to_owned(),
-        percent: percent.trim_end_matches('%').parse().map_err(|_| USAGE)?,
+        percent: percent
+            .trim_end_matches('%')
+            .parse()
+            .ok()
+            .filter(|p| *p <= limits::VOLUME_PERCENT)
+            .ok_or(USAGE)?,
         share,
     })
 }
@@ -462,6 +467,7 @@ mod tests {
             "/gate toggle 1 2",
             "/vol 1",
             "/vol 1 -5",
+            "/vol 1 201",
             "/mictest twice",
             "/aec systems",
             "/aec system maybe",

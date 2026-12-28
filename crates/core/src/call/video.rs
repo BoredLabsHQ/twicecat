@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 use twicecat_video::test_pattern::TestPattern;
 use twicecat_video::{ColorSpace, CpuFrame, PixelFormat};
 
+use super::capture::Pusher;
 use super::encoder;
 use super::media::MediaNotice;
 use super::media_thread;
@@ -744,20 +745,15 @@ impl FramePusher {
         Self { source, feed, size }
     }
 
-    /// A frame that is not NV12 in BT.709 limited range is converted first; one
-    /// that cannot be is dropped.
-    pub(crate) fn push(&mut self, frame: &CpuFrame) {
+    /// Returns the frame for the self-view. One that is not NV12 in BT.709
+    /// limited range is converted first; one that cannot be is dropped.
+    fn send(&mut self, frame: &CpuFrame) -> Option<VideoFrame> {
         let converted;
         let frame = if is_sent_as_is(frame) {
             frame
         } else {
-            match to_sent(frame) {
-                Some(nv12) => {
-                    converted = nv12;
-                    &converted
-                }
-                None => return,
-            }
+            converted = to_sent(frame)?;
+            &converted
         };
         let now_us = clock_us();
         let size = (frame.width(), frame.height());
@@ -775,7 +771,19 @@ impl FramePusher {
             frame_metadata: None,
             buffer,
         });
-        self.feed.send(api);
+        Some(api)
+    }
+}
+
+impl Pusher for FramePusher {
+    fn push(&mut self, frame: &CpuFrame) {
+        if let Some(shown) = self.send(frame) {
+            self.feed.send(shown);
+        }
+    }
+
+    fn push_again(&mut self, frame: &CpuFrame) {
+        let _ = self.send(frame);
     }
 }
 

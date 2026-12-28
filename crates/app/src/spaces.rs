@@ -113,6 +113,10 @@ pub fn sum_counts(counts: impl IntoIterator<Item = UnreadCountsView>) -> UnreadC
 }
 
 impl SpacesModel {
+    pub(crate) fn has(&self, id: &RoomId) -> bool {
+        self.spaces.iter().any(|space| space.id == *id)
+    }
+
     pub fn set(&mut self, mut spaces: Vec<SpaceView>) {
         spaces.truncate(MAX_SPACES);
         self.tree = sub_space_index(&spaces);
@@ -447,10 +451,7 @@ impl App {
     /// Something is drawn over the rail, so its collapse control must take no
     /// key.
     pub fn rail_covered(&self) -> bool {
-        self.any_overlay_open()
-            || self.sidebar_menu_open()
-            || self.calls.video.fullscreen.is_some()
-            || self.calls.video.picker.is_some()
+        self.room_covered()
     }
 
     pub(crate) fn on_rail(&mut self, message: SpacesMessage) -> Task<Message> {

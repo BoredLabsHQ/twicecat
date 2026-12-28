@@ -37,14 +37,14 @@ use twicecat_audio::{FRAME_LEN, Outgoing, SAMPLE_RATE, SILENCE, SourceId};
 
 use super::capture::{Capture, CaptureSerial, Captured, PusherSlot};
 use super::cleaning::{ANNOUNCE_KEY, Claim, Cleaning};
-use super::encoder::{self, Sending};
+use super::encoder::{self, Planned, Sending};
 use super::jwt::SfuAccess;
 use super::media_thread;
 use super::video::{FramePusher, LocalSend, PatternSender, Videos};
 use super::{UserVolumes, user_volume};
 use crate::api::{
-    CleaningStatus, CoreError, DegradationChoice, EncoderBackend, SoundSource, UserId, VideoCodec,
-    VideoFeed, VideoFeedSender, VideoKind, VideoQuality, VideoTrackId,
+    CleaningStatus, CoreError, DegradationChoice, SoundSource, UserId, VideoCodec, VideoFeed,
+    VideoFeedSender, VideoKind, VideoTrackId,
 };
 use crate::audio_session::{self, Voice};
 
@@ -284,6 +284,7 @@ impl Frames {
         track: NativeVideoSource,
         feed: VideoFeedSender,
         mode: (u32, u32, u32),
+        kind: VideoKind,
     ) -> Option<Self> {
         let (width, height, _) = mode;
         match source {
@@ -291,7 +292,8 @@ impl Frames {
                 .ok()
                 .map(Self::Pattern),
             VideoSource::Captured(c) => {
-                c.slot.set(FramePusher::new(track, feed, (width, height)));
+                let pusher = FramePusher::new(track, feed, (width, height));
+                c.slot.set(Box::new(pusher), kind);
                 Some(Self::Captured {
                     capture: c.capture,
                     slot: c.slot,
@@ -349,8 +351,7 @@ struct SentVideo {
     held: bool,
     id: VideoTrackId,
     track: LocalVideoTrack,
-    quality: VideoQuality,
-    backend: EncoderBackend,
+    planned: Planned,
     frames: Frames,
 }
 
@@ -535,17 +536,17 @@ impl SfuConnection {
     }
 
     /// Replaces the track of that kind we already send. A captured source is
-    /// published at its own size when it fits in what `sending` allows, else
+    /// published at its own size when it fits in what `planned` allows, else
     /// scaled down to fit (keeping its shape); a capture that cannot be
     /// published is stopped.
     pub(crate) async fn start_video(
         &mut self,
         kind: VideoKind,
-        quality: VideoQuality,
-        sending: &Sending,
+        planned: &Planned,
         source: VideoSource,
     ) -> Result<VideoTrackId, CoreError> {
         self.stop_video_track(kind).await;
+        let sending = &planned.sent;
         let (max_w, max_h, fps) = sending.mode();
         let (width, height) = match &source {
             VideoSource::Pattern => (max_w, max_h),
@@ -577,7 +578,7 @@ impl SfuConnection {
         };
         let id = next_track_id(name);
         let (tx, feed) = VideoFeed::channel();
-        let Some(frames) = Frames::start(source, rtc_source, tx, (width, height, fps)) else {
+        let Some(frames) = Frames::start(source, rtc_source, tx, (width, height, fps), kind) else {
             let _ = self
                 .room
                 .local_participant()
@@ -605,8 +606,7 @@ impl SfuConnection {
                 held: false,
                 id: id.clone(),
                 track,
-                quality,
-                backend: sending.backend,
+                planned: planned.clone(),
                 frames,
             },
         );
@@ -695,13 +695,13 @@ impl SfuConnection {
     }
 
     /// Publishes our track of `kind` again from the same source, for another
-    /// encoder after the one in use was lost. A capture keeps running; its
-    /// sound is untouched.
+    /// encoder or bitrate: LiveKit changes neither on a track being sent. A
+    /// capture keeps running, and a share's sound goes on unless the picture
+    /// cannot be sent again.
     pub(crate) async fn resend_video(
         &mut self,
         kind: VideoKind,
-        quality: VideoQuality,
-        sending: &Sending,
+        planned: &Planned,
     ) -> Result<VideoTrackId, CoreError> {
         let Some(sent) = self.videos_sent.remove(&kind) else {
             return Err(CoreError::Call("no video of that kind is sent".into()));
@@ -729,7 +729,11 @@ impl SfuConnection {
         };
         tokio::time::sleep(ENCODER_DRAIN).await;
         unpublish(&self.room, &sent.track.sid(), "video track").await;
-        self.start_video(kind, quality, sending, source).await
+        let result = self.start_video(kind, planned, source).await;
+        if result.is_err() && kind == VideoKind::Screen {
+            self.stop_share_sound().await;
+        }
+        result
     }
 
     /// Leaves the share's sound alone.
@@ -745,8 +749,8 @@ impl SfuConnection {
         self.videos_sent.get(&kind).map(|s| s.id.clone())
     }
 
-    pub(crate) fn video_sending(&self, kind: VideoKind) -> Option<(VideoQuality, EncoderBackend)> {
-        self.videos_sent.get(&kind).map(|s| (s.quality, s.backend))
+    pub(crate) fn video_planned(&self, kind: VideoKind) -> Option<&Planned> {
+        self.videos_sent.get(&kind).map(|s| &s.planned)
     }
 
     /// Others see the microphone as muted.
@@ -1042,6 +1046,8 @@ impl RoomWatch {
     ) {
         let key = feed_key(&participant, &publication);
         if key.1 == Feed::Voice {
+            // Someone muted before we joined gets no event for it.
+            self.set_voice_muted(&key.0, publication.is_muted());
             self.heard.insert(key.0.clone(), (participant, publication));
             self.reread_claim(&key.0);
         }
@@ -1111,17 +1117,20 @@ impl RoomWatch {
                 .videos
                 .set_muted(&VideoTrackId::from(publication.sid().as_str()), muted),
             TrackKind::Audio if Feed::of(publication.source()) == Feed::Voice => {
-                let identity = participant.identity().as_str().to_owned();
-                self.cx.flags(|f| {
-                    if muted {
-                        f.muted.insert(identity);
-                    } else {
-                        f.muted.remove(&identity);
-                    }
-                });
+                self.set_voice_muted(participant.identity().as_str(), muted);
             }
             TrackKind::Audio => {}
         }
+    }
+
+    fn set_voice_muted(&self, identity: &str, muted: bool) {
+        self.cx.flags(|f| {
+            if muted {
+                f.muted.insert(identity.to_owned());
+            } else {
+                f.muted.remove(identity);
+            }
+        });
     }
 
     fn reannounce(&self) {

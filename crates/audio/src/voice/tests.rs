@@ -445,6 +445,29 @@ fn microphone_goes_out_and_mute_sends_silence() {
 }
 
 #[test]
+fn a_closing_gate_fades_out_instead_of_cutting() {
+    let settings = ChainSettings {
+        gate: GateMode::PushToTalk { release_ms: 0 },
+        ..plain()
+    };
+    let (mut engine, mut control, mut out) = VoiceEngine::new(settings);
+    let mut frame = SILENCE;
+    control.push_to_talk(true);
+    for _ in 0..3 {
+        run(&mut engine, &[0.3; FRAME_LEN]);
+        assert!(out.pop_frame(&mut frame));
+    }
+    assert!(frame[FRAME_LEN - 1] > 0.29);
+    control.push_to_talk(false);
+    run(&mut engine, &[0.3; FRAME_LEN]);
+    assert!(out.pop_frame(&mut frame));
+    assert!(frame[0] > 0.25 && frame[FRAME_LEN - 1] < 0.05, "a fade");
+    run(&mut engine, &[0.3; FRAME_LEN]);
+    assert!(out.pop_frame(&mut frame));
+    assert_eq!(frame, SILENCE);
+}
+
+#[test]
 fn loopback_plays_the_previous_microphone_frame() {
     let (mut engine, mut control, _out) = VoiceEngine::new(plain());
     control.set_loopback(true);

@@ -303,7 +303,11 @@ impl App {
                 model.approval = None;
                 model.notice = None;
                 // `pending` stays until the core answers a sign-out it still runs: a reset must not
-                // start meanwhile, nor take that sign-out's account page for its own.
+                // start meanwhile, nor take that sign-out's account page for its own. A prompt that
+                // waits for the user has nothing running.
+                if model.reauth.as_ref().is_some_and(|prompt| !prompt.waiting) {
+                    model.end_sign_out();
+                }
                 model.reauth = None;
                 Task::none()
             }

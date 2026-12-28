@@ -57,6 +57,19 @@ pub fn page(app: &App) -> Element<'_, Message> {
             .push(caption("Loading the video settings\u{2026}"))
             .into();
     };
+    if app.no_capture {
+        page = page.push(banner(
+            Severity::Info,
+            "Twicecat cannot send your camera or your screen on this system yet. \
+             You can watch the video of other people in a call."
+                .to_owned(),
+        ));
+        return if advanced {
+            page.push(status_section(app)).into()
+        } else {
+            page.into()
+        };
+    }
     if !video.adjusted.is_empty() {
         page = page.push(adjusted_banner(app));
     }
@@ -136,6 +149,7 @@ fn camera_section<'a>(app: &'a App, settings: &'a VideoSettings) -> Element<'a, 
             feed.clone(),
             app.scale_factor() * app.window_scale,
             video.gpu.clone(),
+            video.drawn.clone(),
         )
         .mirrored(true)
         .into(),
@@ -611,8 +625,9 @@ fn network_section<'a>(app: &'a App, settings: &'a VideoSettings) -> Element<'a,
     }
     body = body
         .push(caption(
-            "The most all your video (camera and screen) may send together. Leave it off \
-             unless you share a slow connection.",
+            "The most all your video (camera and screen) may send together, in this call too. \
+             A low limit sends a smaller camera picture. Leave it off unless you share a slow \
+             connection.",
         ))
         .push(kit::setting_row(
             LABEL_WIDTH,
@@ -622,14 +637,7 @@ fn network_section<'a>(app: &'a App, settings: &'a VideoSettings) -> Element<'a,
                 Some(GeneralCodecOption(settings.codec)),
                 |c: GeneralCodecOption| msg(VideoSettingsMessage::GeneralCodec(c)),
             ),
-        ))
-        .push(
-            checkbox(settings.prefer_integrated_gpu_on_battery)
-                .style(kit::checkbox_style)
-                .label("On battery, encode on the integrated graphics of a laptop with two")
-                .text_wrapping(kit::BANNER_WRAPPING)
-                .on_toggle(|on| msg(VideoSettingsMessage::PreferIntegrated(on))),
-        );
+        ));
     kit::card(body)
 }
 

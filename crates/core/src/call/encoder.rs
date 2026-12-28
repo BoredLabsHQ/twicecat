@@ -17,6 +17,10 @@ use crate::api::{
 
 const SOFTWARE_MAX: (u32, u32, u32) = (1920, 1080, 30);
 
+/// A layer that would get less than one part in this many of its bitrate is
+/// not worth sending.
+const THINNEST: u64 = 4;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Available {
     /// The inner name is the GPU's, when the probe found one.
@@ -168,6 +172,62 @@ impl Sending {
     pub(crate) fn mode(&self) -> (u32, u32, u32) {
         let top = self.layers[0];
         (top.width, top.height, top.fps)
+    }
+
+    fn total_bps(&self) -> u64 {
+        self.layers.iter().map(|l| u64::from(l.bitrate_bps)).sum()
+    }
+
+    /// All layers together at `budget` bits per second or less. When that is
+    /// far too little, a camera gives up its biggest layers and a share its
+    /// smallest: its text must stay readable.
+    fn within(mut self, kind: VideoKind, budget: u64) -> Self {
+        while self.layers.len() > 1 && budget.saturating_mul(THINNEST) < self.total_bps() {
+            match kind {
+                VideoKind::Camera => drop(self.layers.remove(0)),
+                VideoKind::Screen => drop(self.layers.pop()),
+            }
+        }
+        let total = self.total_bps();
+        if budget < total {
+            for layer in &mut self.layers {
+                let bps = u64::from(layer.bitrate_bps) * budget / total;
+                layer.bitrate_bps = u32::try_from(bps).unwrap_or(layer.bitrate_bps);
+            }
+        }
+        self
+    }
+}
+
+/// How a camera or a share is sent, before and under the upload limit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Planned {
+    pub quality: VideoQuality,
+    pub asked: Sending,
+    pub sent: Sending,
+}
+
+impl Planned {
+    /// `other` is what the other kind of video asks for while it is sent too:
+    /// both then give up the same part of their bitrate.
+    pub(crate) fn new(
+        kind: VideoKind,
+        quality: VideoQuality,
+        asked: Sending,
+        other: Option<&Sending>,
+        cap_kbps: Option<u32>,
+    ) -> Self {
+        let own = asked.total_bps();
+        let all = own + other.map_or(0, Sending::total_bps);
+        let sent = match cap_kbps.map(|kbps| u64::from(kbps) * 1000) {
+            Some(cap) if cap < all => asked.clone().within(kind, cap * own / all),
+            _ => asked.clone(),
+        };
+        Self {
+            quality,
+            asked,
+            sent,
+        }
     }
 }
 
@@ -1075,6 +1135,66 @@ mod tests {
             .collect();
         assert_eq!(tested, [VideoCodec::Vp8]);
         assert!(software.iter().any(|l| l.codec == VideoCodec::Vp9));
+    }
+
+    fn planned(
+        kind: VideoKind,
+        quality: VideoQuality,
+        other: Option<&Sending>,
+        cap_kbps: Option<u32>,
+    ) -> Planned {
+        let asked = sending(EncoderBackend::Nvenc, kind, quality);
+        Planned::new(kind, quality, asked, other, cap_kbps)
+    }
+
+    #[test]
+    fn without_a_limit_or_under_it_nothing_changes() {
+        for cap in [None, Some(300_000)] {
+            let p = planned(VideoKind::Camera, VideoQuality::Auto, None, cap);
+            assert_eq!(p.sent, p.asked, "{cap:?}");
+        }
+    }
+
+    #[test]
+    fn a_limit_covers_every_layer_and_keeps_the_size_when_it_can() {
+        let p = planned(VideoKind::Camera, VideoQuality::Auto, None, Some(6_000));
+        assert_eq!(p.sent.mode(), p.asked.mode());
+        assert_eq!(p.sent.layers.len(), p.asked.layers.len());
+        let total = p.sent.total_bps();
+        assert!((5_990_000..=6_000_000).contains(&total), "{total}");
+    }
+
+    #[test]
+    fn a_low_limit_costs_a_camera_its_size_and_a_share_its_small_layers() {
+        let camera = planned(VideoKind::Camera, VideoQuality::Auto, None, Some(1_000));
+        assert_eq!(camera.sent.mode(), (1280, 720, 30));
+        let share = planned(VideoKind::Screen, VideoQuality::Auto, None, Some(1_000));
+        assert_eq!(share.sent.mode(), share.asked.mode());
+        assert_eq!(share.sent.layers.len(), 1);
+        for p in [camera, share] {
+            assert!(p.sent.total_bps() <= 1_000_000, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_camera_and_a_share_stay_under_the_limit_together() {
+        let camera = sending(
+            EncoderBackend::Nvenc,
+            VideoKind::Camera,
+            VideoQuality::Hd720p30,
+        );
+        let share = sending(EncoderBackend::Nvenc, VideoKind::Screen, VideoQuality::Auto);
+        for cap in [100, 2_000, 8_000] {
+            let of = |kind, asked: &Sending, other| {
+                Planned::new(kind, VideoQuality::Auto, asked.clone(), other, Some(cap))
+                    .sent
+                    .total_bps()
+            };
+            let both = of(VideoKind::Camera, &camera, Some(&share))
+                + of(VideoKind::Screen, &share, Some(&camera));
+            assert!(both <= u64::from(cap) * 1000, "{both} over {cap} kb/s");
+            assert!(both > 0);
+        }
     }
 
     #[test]

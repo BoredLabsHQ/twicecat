@@ -12,6 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 iced = { version = "=0.14.0", features = ["image-without-codecs", "advanced"] }
+# iced's own runtime, for the one action it does not export: draw without a message.
+iced_runtime = "=0.14.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 emojis = "0.9"

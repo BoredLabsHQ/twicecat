@@ -4,7 +4,7 @@
 use matrix_sdk::ruma::events::room::message::{MessageFormat, MessageType};
 use matrix_sdk::ruma::events::{AnySyncTimelineEvent, StateEventContentChange, TimelineEventType};
 use matrix_sdk::ruma::room_version_rules::RoomVersionRules;
-use matrix_sdk::ruma::{OwnedRoomId, UserId as SdkUserId};
+use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, UserId as SdkUserId};
 use matrix_sdk_crypto::types::events::UtdCause;
 use matrix_sdk_ui::timeline::{
     AnyOtherStateEventContentChange, EmbeddedEvent, EncryptedMessage, EventSendState,
@@ -13,6 +13,7 @@ use matrix_sdk_ui::timeline::{
     TimelineEventShieldStateCode, TimelineItem as SdkItem, TimelineItemContent,
     VirtualTimelineItem, default_event_filter,
 };
+use std::borrow::Cow;
 
 use crate::api::input::is_invisible;
 use crate::api::{
@@ -21,6 +22,7 @@ use crate::api::{
     StateChange, ThreadSummaryView, TimelineItem, TimelineItemKind, UploadProgress, UserId,
     UtdReason,
 };
+use crate::notifications::flatten_blocks;
 use crate::{media, rich_text};
 
 const REPLY_BODY_CHARS: usize = 200;
@@ -432,11 +434,11 @@ fn message_quote(msgtype: &MessageType) -> String {
     };
     match word {
         Some(word) if !media::has_caption(msgtype) => word.to_owned(),
-        _ => reply_body(msgtype.body()),
+        _ => reply_body(&body_without_spoilers(msgtype)),
     }
 }
 
-fn quote_line(content: &TimelineItemContent) -> String {
+pub(crate) fn quote_line(content: &TimelineItemContent) -> String {
     let TimelineItemContent::MsgLike(content) = content else {
         return quote_word(QuotedKind::Other).to_owned();
     };
@@ -452,11 +454,22 @@ fn quote_line(content: &TimelineItemContent) -> String {
     quote_word(kind).to_owned()
 }
 
+/// The event ID of a reply whose quoted message the timeline does not hold and
+/// nobody asked for yet.
+pub(crate) fn reply_to_load(item: &SdkItem) -> Option<OwnedEventId> {
+    let event = item.as_event()?;
+    let quoted = event.content().in_reply_to()?;
+    if !matches!(quoted.event, TimelineDetails::Unavailable) {
+        return None;
+    }
+    event.event_id().map(ToOwned::to_owned)
+}
+
 struct LatestReply<'a> {
     sender: &'a SdkUserId,
     sender_name: Option<String>,
     /// `None` for anything that is not a message.
-    body: Option<&'a str>,
+    body: Option<Cow<'a, str>>,
 }
 
 /// `latest` is `None` while the latest reply is not known.
@@ -467,7 +480,7 @@ fn thread_view(replies: u32, latest: Option<LatestReply<'_>>) -> ThreadSummaryVi
         latest_sender_name: latest.as_ref().and_then(|l| l.sender_name.clone()),
         latest_preview: latest
             .and_then(|l| l.body)
-            .map(reply_body)
+            .map(|body| reply_body(&body))
             .filter(|p| !p.is_empty()),
     }
 }
@@ -477,7 +490,10 @@ pub(crate) fn map_thread_summary(summary: &ThreadSummary) -> ThreadSummaryView {
         TimelineDetails::Ready(embedded) => Some(LatestReply {
             sender: &embedded.sender,
             sender_name: profile_name(&embedded.sender_profile),
-            body: embedded.content.as_message().map(|m| m.body()),
+            body: embedded
+                .content
+                .as_message()
+                .map(|m| body_without_spoilers(m.msgtype())),
         }),
         _ => None,
     };
@@ -590,6 +606,20 @@ pub(crate) fn receipts_without_own<'a>(
 }
 
 /// Only for text-like messages.
+/// The plain body, for previews. A message with a spoiler has it in clear in its
+/// body, so its text then comes from the HTML, with the spoiler replaced.
+pub(crate) fn body_without_spoilers(msgtype: &MessageType) -> Cow<'_, str> {
+    let body = msgtype.body();
+    let html = sdk_formatted_html(msgtype).filter(|html| html.contains("data-mx-spoiler"));
+    let Some(html) = html else {
+        return Cow::Borrowed(body);
+    };
+    let mut text = String::new();
+    let blocks = rich_text::from_html(html, body).blocks;
+    flatten_blocks(&blocks, &mut text, REPLY_BODY_CHARS);
+    Cow::Owned(text.trim().to_owned())
+}
+
 fn sdk_formatted_html(msgtype: &MessageType) -> Option<&str> {
     let formatted = match msgtype {
         MessageType::Text(m) => m.formatted.as_ref(),
@@ -641,7 +671,7 @@ mod tests {
             Some(LatestReply {
                 sender: carol,
                 sender_name: name.map(str::to_owned),
-                body,
+                body: body.map(Cow::Borrowed),
             })
         };
         let long = "x".repeat(300);
@@ -706,7 +736,7 @@ mod tests {
                 Some(LatestReply {
                     sender: carol,
                     sender_name: None,
-                    body: Some(long.as_str()),
+                    body: Some(Cow::Borrowed(&long)),
                 }),
                 ThreadSummaryView {
                     replies: 5,
@@ -1101,6 +1131,18 @@ mod tests {
 
     fn msgtype(value: serde_json::Value) -> MessageType {
         serde_json::from_value(value).expect("a valid message type")
+    }
+
+    #[test]
+    fn a_quoted_spoiler_stays_hidden() {
+        let m = msgtype(serde_json::json!({
+            "msgtype": "m.text",
+            "body": "the killer is Bob",
+            "format": "org.matrix.custom.html",
+            "formatted_body": "the killer is <span data-mx-spoiler>Bob</span>",
+        }));
+        assert_eq!(message_quote(&m), "the killer is (spoiler)");
+        assert_eq!(body_without_spoilers(&m), "the killer is (spoiler)");
     }
 
     #[test]

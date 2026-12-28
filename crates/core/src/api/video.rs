@@ -13,6 +13,10 @@ use tokio::sync::watch;
 use super::call::ParticipantId;
 use super::types::{DeviceId, UserId, string_newtype};
 
+/// Whether this system can send its camera and its screen. Other people's video
+/// shows everywhere.
+pub const VIDEO_CAPTURE: bool = cfg!(target_os = "linux");
+
 string_newtype!(
     /// One track in the current call, ours or another participant's. Opaque;
     /// stable for the track's life.
@@ -139,9 +143,11 @@ pub struct VideoSettings {
     pub screen_quality: VideoQuality,
     pub codec: VideoCodecChoice,
     pub encoder: EncoderChoice,
-    /// For laptops with two GPUs.
+    /// For laptops with two GPUs. Kept for later, nothing reads it: LiveKit's
+    /// encoder for integrated graphics (VA-API) crashes.
     pub prefer_integrated_gpu_on_battery: bool,
-    /// The most our video may send in total; `None` is no cap.
+    /// The most our camera and screen share may send together; `None` is no cap.
+    /// Applies to the call in progress too.
     pub upload_cap_kbps: Option<u32>,
     /// Remember what was picked in the system's picker (Wayland's portal), so
     /// the next share starts without asking.

@@ -85,6 +85,8 @@ struct Outbound {
     index: u8,
     created: Instant,
     shared_with: Vec<Recipient>,
+    /// Sent this key, received or not.
+    tried: Vec<Recipient>,
 }
 
 /// Decides when our key is shared and rotated (js-sdk
@@ -101,6 +103,7 @@ impl KeyPlanner {
                 index: 0,
                 created: now,
                 shared_with: Vec::new(),
+                tried: Vec::new(),
             },
         }
     }
@@ -108,7 +111,9 @@ impl KeyPlanner {
     /// The key to send to whom for the current members (us excluded), or `None`
     /// if everyone has ours. A rotation with nobody to send to still comes back
     /// (empty `to`), so we switch to the new key. A device that rejoined (same
-    /// device, new membership) counts as a joiner, not as someone who left.
+    /// device, new membership) counts as a joiner, not as someone who left. A
+    /// member whose key did not arrive gets the same key again: rotating for each
+    /// retry would send everyone a new key every few seconds.
     pub(crate) fn plan(
         &mut self,
         members: &[Recipient],
@@ -132,7 +137,8 @@ impl KeyPlanner {
             .cloned()
             .collect();
         let young = now.duration_since(self.outbound.created) < ROTATION_GRACE;
-        let (rotated, to) = if any_left || (!joined.is_empty() && !young) {
+        let newcomer = joined.iter().any(|x| !self.outbound.tried.contains(x));
+        let (rotated, to) = if any_left || (newcomer && !young) {
             (true, members.to_vec())
         } else {
             (false, joined)
@@ -146,8 +152,10 @@ impl KeyPlanner {
                 index: self.outbound.index.wrapping_add(1),
                 created: now,
                 shared_with: Vec::new(),
+                tried: Vec::new(),
             };
         }
+        self.outbound.tried.extend_from_slice(&to);
         Some(Rollout {
             key: self.outbound.key.clone(),
             index: self.outbound.index,
@@ -405,6 +413,23 @@ mod tests {
         assert!(dave.rotated);
         assert_eq!((dave.index, dave.key[0]), (1, 3));
         assert_eq!(dave.to.len(), 3, "a new key goes to everyone");
+    }
+
+    #[test]
+    fn a_member_the_key_did_not_reach_gets_the_same_key_again() {
+        let t0 = Instant::now();
+        let mut p = KeyPlanner::new(key(1), t0);
+        let both = [r("@b:x", 1), r("@c:x", 2)];
+        let first = p.plan(&both, t0, || key(9)).unwrap();
+        p.shared(&first.to[..1]);
+
+        let old = t0 + Duration::from_secs(11);
+        let again = p.plan(&both, old, || key(2)).unwrap();
+        assert!(!again.rotated, "carol is not a newcomer");
+        assert_eq!((again.index, again.to), (0, vec![r("@c:x", 2)]));
+
+        let rejoined = [r("@b:x", 1), r("@c:x", 3)];
+        assert!(p.plan(&rejoined, old, || key(2)).unwrap().rotated);
     }
 
     #[test]

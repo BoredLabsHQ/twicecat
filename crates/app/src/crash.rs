@@ -7,13 +7,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use twicecat_core::api::input::MAX_LINK_URL_BYTES;
+
 /// The most reports kept; the oldest go first.
 const KEEP: usize = 5;
 /// Our crates' symbol prefix.
 const OURS: &str = "twicecat";
-/// In characters; GitHub refuses very long URLs.
-const ISSUE_BODY_MAX: usize = 6_000;
-
 /// The GPU backend, which only the app knows.
 static CONTEXT: Mutex<Option<String>> = Mutex::new(None);
 /// One report per run: a panic storm writes one file.
@@ -164,24 +163,110 @@ const NOT_HOSTS: [&str; 12] = [
     "rs", "toml", "json", "txt", "md", "so", "dll", "exe", "png", "onnx", "ini", "html",
 ];
 
-/// Removes what could identify a person, a room or a server, word by word.
+/// Removes what could identify a person, a room or a server: home paths and
+/// addresses whole, whatever punctuation they hold, then the rest word by word.
 pub fn scrub(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for (i, word) in text.split(' ').enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        let trim: &[char] = &[
-            '"', '\'', '`', '(', ')', '[', ']', '{', '}', ',', ';', '<', '>',
-        ];
-        let start = word.len() - word.trim_start_matches(trim).len();
-        let core = word.trim_matches(trim);
-        let end = start + core.len();
-        out.push_str(&word[..start]);
-        out.push_str(&scrub_word(core));
-        out.push_str(&word[end..]);
+    let (mut done, mut at) = (0, 0);
+    while let Some(c) = text[at..].chars().next() {
+        let replaced = if starts_home_path(text, at) {
+            "<home path>"
+        } else if starts_address(text, at) {
+            "<address>"
+        } else {
+            at += c.len_utf8();
+            continue;
+        };
+        scrub_words(&text[done..at], &mut out);
+        out.push_str(replaced);
+        at = end_of_whole(text, at);
+        done = at;
     }
+    scrub_words(&text[done..], &mut out);
     out
+}
+
+/// `/home/…`, `/Users/…`, `/var/home/…`, `~/…` or `C:\Users\…` at `at`, not in
+/// the middle of another path. `Debug` output doubles the backslashes.
+fn starts_home_path(text: &str, at: usize) -> bool {
+    let separators = ['/', '\\'];
+    let before = text[..at].chars().next_back();
+    let folder = |rest: &str, name: &str| {
+        let inside = rest.trim_start_matches(separators);
+        inside.len() < rest.len()
+            && inside
+                .get(..name.len())
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            && inside[name.len()..].starts_with(separators)
+    };
+    let rest = &text[at..];
+    if before.is_some_and(char::is_alphanumeric) {
+        return false;
+    }
+    let mut chars = rest.chars();
+    if chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.next() == Some(':') {
+        return folder(chars.as_str(), "users");
+    }
+    if before.is_some_and(|c| "/\\._-~".contains(c)) {
+        return false;
+    }
+    rest.strip_prefix('~')
+        .is_some_and(|r| r.starts_with(separators))
+        || folder(rest, "home")
+        || folder(rest, "users")
+        || (folder(rest, "var")
+            && folder(&rest.trim_start_matches(separators)["var".len()..], "home"))
+}
+
+/// `scheme://` at `at`.
+fn starts_address(text: &str, at: usize) -> bool {
+    let in_scheme = |c: char| c.is_ascii_alphanumeric() || "+.-".contains(c);
+    let rest = &text[at..];
+    let after = rest.trim_start_matches(in_scheme);
+    after.len() < rest.len()
+        && after.starts_with("://")
+        && !text[..at].chars().next_back().is_some_and(in_scheme)
+}
+
+/// Where the path or address that starts at `at` ends: at its closing quote, or
+/// at the next space without the punctuation before it. In doubt it takes too
+/// much.
+fn end_of_whole(text: &str, at: usize) -> usize {
+    let line = text[at..].lines().next().unwrap_or_default();
+    // `\\?\` may stand between the quote and a Windows path.
+    let quote = text[..at]
+        .trim_end_matches(['\\', '/', '?', '.'])
+        .chars()
+        .next_back()
+        .filter(|c| "\"'`".contains(*c));
+    let closing = quote.and_then(|quote| {
+        line.match_indices(quote).map(|(i, _)| i).find(|i| {
+            // An apostrophe in a name is not the closing one.
+            quote == '"' || !line[i + 1..].starts_with(|c: char| c.is_alphanumeric())
+        })
+    });
+    let end = closing
+        .or_else(|| line.find(|c: char| c.is_whitespace() || c == '"'))
+        .unwrap_or(line.len());
+    let whole = line[..end].trim_end_matches(|c| "'`()[]{},;<>.:!?\\".contains(c));
+    at + whole.len()
+}
+
+fn scrub_words(text: &str, out: &mut String) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let end = rest.find(ends_word).unwrap_or(rest.len());
+        out.push_str(&scrub_word(&rest[..end]));
+        rest = &rest[end..];
+        if let Some(c) = rest.chars().next() {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+}
+
+fn ends_word(c: char) -> bool {
+    c.is_whitespace() || "\"'`()[]{},;<>".contains(c)
 }
 
 fn scrub_word(word: &str) -> String {
@@ -193,8 +278,6 @@ fn scrub_word(word: &str) -> String {
         Some("<id>")
     } else if bare.contains('@') && bare.contains('.') {
         Some("<email>")
-    } else if is_home_path(bare) {
-        Some("<home path>")
     } else if is_host(bare) {
         Some("<host>")
     } else if is_token(bare) {
@@ -204,20 +287,11 @@ fn scrub_word(word: &str) -> String {
     };
     match replaced {
         Some(r) => format!("{r}{tail}"),
-        None => word.to_owned(),
+        None => match word.split_once('=') {
+            Some((name, value)) => format!("{name}={}", scrub_word(value)),
+            None => word.to_owned(),
+        },
     }
-}
-
-fn is_home_path(word: &str) -> bool {
-    let w = word.replace('\\', "/");
-    let lower = w.to_ascii_lowercase();
-    lower.starts_with("/home/")
-        || lower.starts_with("/users/")
-        || lower.starts_with("/var/home/")
-        || lower.starts_with("~/")
-        || lower
-            .get(1..)
-            .is_some_and(|rest| rest.starts_with(":/users/"))
 }
 
 fn is_host(word: &str) -> bool {
@@ -292,9 +366,13 @@ pub struct PendingReport {
 }
 
 pub fn newest(dir: &Path) -> Option<PendingReport> {
+    use std::io::Read as _;
+
     let path = reports(dir).pop()?;
-    let bytes = std::fs::read(&path).ok()?;
-    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]).into_owned();
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(&path).ok()?;
+    file.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     Some(PendingReport { path, text })
 }
 
@@ -306,17 +384,32 @@ pub fn delete_all(dir: &Path) {
 
 /// GitHub's new-issue page with `text` as its body, cut to fit a link.
 pub fn issue_url(text: &str) -> String {
+    const CUT: &str = "\n…(cut; the whole report is in the file)";
     let repository = env!("CARGO_PKG_REPOSITORY").trim_end_matches('/');
-    let mut body: String = text.chars().take(ISSUE_BODY_MAX).collect();
-    if body.len() < text.len() {
-        body.push_str("\n…(cut; the whole report is in the file)");
-    }
     let title = format!("Crash report (Twicecat {})", env!("CARGO_PKG_VERSION"));
-    format!(
-        "{repository}/issues/new?title={}&body={}",
-        percent(&title),
-        percent(&format!("```\n{body}\n```"))
-    )
+    let url = |body: &str| {
+        format!(
+            "{repository}/issues/new?title={}&body={}",
+            percent(&title),
+            percent(&format!("```\n{body}\n```"))
+        )
+    };
+    let whole = url(text);
+    if whole.len() <= MAX_LINK_URL_BYTES {
+        return whole;
+    }
+    let mut room = MAX_LINK_URL_BYTES.saturating_sub(url(CUT).len());
+    let mut body = String::new();
+    for c in text.chars() {
+        let cost = percent(c.encode_utf8(&mut [0; 4])).len();
+        if cost > room {
+            break;
+        }
+        room -= cost;
+        body.push(c);
+    }
+    body.push_str(CUT);
+    url(&body)
 }
 
 /// Everything but unreserved characters (RFC 3986).
@@ -445,6 +538,60 @@ mod tests {
 ";
 
     #[test]
+    fn values_inside_debug_output_are_scrubbed() {
+        for (text, clean) in [
+            (r#"Os("/home/bob/x")"#, r#"Os("<home path>")"#),
+            ("path=/home/bob", "path=<home path>"),
+            (r"C:\\Users\\bob\\x", "<home path>"),
+            (
+                "left: \"syt_YWxpY2U_abcdefgh123\"\n right: matrix.example.org\n",
+                "left: \"<token>\"\n right: <host>\n",
+            ),
+        ] {
+            assert_eq!(scrub(text), clean);
+        }
+    }
+
+    #[test]
+    fn home_paths_and_addresses_are_hidden_whole() {
+        for (text, clean) in [
+            (
+                r"open C:\Users\O'Brien\AppData\x failed",
+                "open <home path> failed",
+            ),
+            (r"C:\\Users\\O'Brien\\x", "<home path>"),
+            ("open /home/o'brien/x, sorry", "open <home path>, sorry"),
+            ("path=/home/bob(old)/x;", "path=<home path>;"),
+            ("at /var/home/a,b;c/x.", "at <home path>."),
+            ("~/a{b}c/x", "<home path>"),
+            // Quoted: up to the closing quote, spaces too.
+            (
+                r#"Os { path: "C:\\Users\\Pat O'Brien\\x y", code: 2 }"#,
+                r#"Os { path: "<home path>", code: 2 }"#,
+            ),
+            (r"no '/home/o'brien/x' here", "no '<home path>' here"),
+            ("no `/Users/a b/x`.", "no `<home path>`."),
+            (
+                r#""\\?\C:\Users\Pat Smith\x" gone"#,
+                r#""\\?\<home path>" gone"#,
+            ),
+            ("\"/home/bob/x\nsecond line", "\"<home path>\nsecond line"),
+            (
+                "two: /home/a/x and /home/b/y",
+                "two: <home path> and <home path>",
+            ),
+            ("io:/home/bob/x", "io:<home path>"),
+            ("(https://example.org/o'brien,x(1)/y)", "(<address>)"),
+            ("url=file:///home/o'brien/x", "url=<address>"),
+        ] {
+            assert_eq!(scrub(text), clean, "{text}");
+        }
+        for kept in ["crates/app/src/home/x.rs", "./home/x", "é/home ~ /homes/x"] {
+            assert_eq!(scrub(kept), kept);
+        }
+    }
+
+    #[test]
     fn only_our_frames_are_kept_with_paths_from_crates_on() {
         assert_eq!(
             our_frames(BACKTRACE),
@@ -544,9 +691,15 @@ mod tests {
         ));
         assert!(url.contains("&body=%60%60%60%0APanic%3A%20x%20%26%20y%20%3D%201%3F%0AAt%3A%20crates%2Fa.rs%3A1%0A%60%60%60"));
         assert!(crate::links::check_link_url(&url).is_ok());
-        let long = issue_url(&"a".repeat(20_000));
-        assert!(long.len() < 7_000, "{}", long.len());
-        assert!(long.contains("cut"));
+        for text in ["a".repeat(20_000), "at crates/a.rs:1 (é)\n".repeat(500)] {
+            let long = issue_url(&text);
+            assert!(
+                crate::links::check_link_url(&long).is_ok(),
+                "{}",
+                long.len()
+            );
+            assert!(long.contains("cut") && long.ends_with("%60%60%60"));
+        }
     }
 
     #[test]

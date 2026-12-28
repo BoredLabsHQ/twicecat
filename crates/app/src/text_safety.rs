@@ -173,22 +173,21 @@ fn is_combining_mark(c: char) -> bool {
 /// assert!(!has_visible_char(&one_line("\u{202E}\u{3164}")));
 /// ```
 pub fn has_visible_char(clean: &str) -> bool {
-    clean.chars().any(|c| {
-        !matches!(
-            c,
-            ' ' | '\u{00A0}' | '\u{2000}'..='\u{200A}' | '\u{3000}' | REPLACEMENT | LINE_BREAK_MARK
-        )
-    })
+    clean
+        .chars()
+        .any(|c| !is_blank(c) && !matches!(c, REPLACEMENT | LINE_BREAK_MARK))
+}
+
+/// Draws nothing on its own: spaces, joiners and variation selectors.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{200C}' | '\u{200D}' | '\u{FE0E}' | '\u{FE0F}')
 }
 
 /// [`one_line_capped`], or [`NAME_PLACEHOLDER`] when the result would draw as
 /// nothing at all.
 pub fn name_or_placeholder(text: &str, max_chars: usize) -> String {
     let clean = one_line_capped(text, max_chars);
-    let blank = clean
-        .chars()
-        .all(|c| matches!(c, ' ' | '\u{00A0}' | '\u{2000}'..='\u{200A}' | '\u{3000}'));
-    if blank {
+    if clean.chars().all(is_blank) {
         NAME_PLACEHOLDER.to_owned()
     } else {
         clean

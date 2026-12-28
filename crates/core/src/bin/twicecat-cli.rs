@@ -812,6 +812,15 @@ impl Cli {
         }
     }
 
+    fn end_session(&mut self) {
+        self.logged_in = false;
+        self.rooms.clear();
+        self.selected = None;
+        self.timeline.clear();
+        self.printed.clear();
+        self.mode = Mode::Idle;
+    }
+
     fn on_event(&mut self, event: CoreEvent) {
         match event {
             CoreEvent::NoSession => {
@@ -835,19 +844,11 @@ impl Cli {
             }
             CoreEvent::LoggedOut => {
                 println!("Logged out. Use /login to log in again.");
-                self.logged_in = false;
-                self.rooms.clear();
-                self.selected = None;
-                self.timeline.clear();
-                self.printed.clear();
-                self.mode = Mode::Idle;
+                self.end_session();
             }
             CoreEvent::SessionExpired => {
                 println!("Session expired. Use /login to log in again.");
-                self.logged_in = false;
-                self.rooms.clear();
-                self.selected = None;
-                self.mode = Mode::Idle;
+                self.end_session();
             }
             CoreEvent::SyncState(state) => println!("{}", status_line(&state)),
             CoreEvent::RoomListChanged(diffs) => {

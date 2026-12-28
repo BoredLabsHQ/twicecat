@@ -11,7 +11,7 @@ use crate::audio_settings::{
     AudioMessage, AudioPage, AudioUi, ButtonChoice, GpuView, LevelChoice, ModeChoice, NO_GPU_FOUND,
     NoiseChoice, SimpleNoise, SkipChoice, Slider, backend_label, binding_words, bitrate_menu,
     device_menu, diagnostic_rows, diagnostics, dropout_words, gpu_name, gpu_status, gpu_used,
-    gpu_view, meter, meter_zone, mic_status, unloaded_mic_words, zone_words,
+    gpu_view, is_silent, meter, meter_zone, mic_status, unloaded_mic_words, zone_words,
 };
 use crate::ptt::{BadBinding, SourceState};
 use crate::state::{App, Message};
@@ -257,6 +257,11 @@ pub fn source_line(source: Source, state: &SourceState) -> String {
             "{}: ready, press {}.",
             source_name(source),
             crate::audio_settings::mouse_words(trigger)
+        ),
+        SourceState::Ready(trigger) if source == Source::Hotkey => format!(
+            "{}: ready, press {}.",
+            source_name(source),
+            crate::audio_settings::key_label(trigger)
         ),
         SourceState::Ready(trigger) => format!(
             "{}: ready, press {}.",
@@ -697,11 +702,16 @@ fn gate_block<'a>(app: &'a App, settings: &'a AudioSettings) -> Element<'a, Mess
 /// The input meter and its words. Always the same two lines, so nothing jumps.
 fn level_meter(app: &App) -> Element<'_, Message> {
     let in_use = app.audio_ui.mic_test.is_some() || app.calls.call.is_some();
-    let (fill, zone, label, zone_label) = match app.calls.level {
+    let (fill, zone, label, zone_label) = match app.calls.level.filter(|_| in_use) {
         Some(level) => {
             let (fill, label) = meter(level);
             let zone = meter_zone(level.rms_db);
-            (fill, zone, label, zone_words(zone))
+            let words = if is_silent(level) {
+                "No sound."
+            } else {
+                zone_words(zone)
+            };
+            (fill, zone, label, words)
         }
         None => (
             0.0,

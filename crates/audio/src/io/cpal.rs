@@ -267,25 +267,25 @@ impl Devices {
         Ok((side, info, reference))
     }
 
-    /// The configured device, else the default. Falling back is reported when
-    /// it happens, not again on each reopening while the stream stays there.
+    /// The configured device, else the default.
     fn pick(&self, input: bool) -> Result<(cpal::Device, Placement), AudioError> {
         let id = if input {
             self.config.input_device.as_deref()
         } else {
             self.config.output_device.as_deref()
         };
-        let (device, placement) = pick(&self.host, id, input)?;
+        pick(&self.host, id, input)
+    }
+
+    /// Falling back is reported when it happens, not again on each reopening while
+    /// the stream stays there.
+    fn placed(&mut self, input: bool, placement: Placement, info: &StreamInfo) {
         if placement == Placement::FellBack
             && self.reroute.placement(input) != Placement::FellBack
             && !self.failed[usize::from(input)]
         {
             let _ = self.events.send(IoEvent::FellBackToDefault { input });
         }
-        Ok((device, placement))
-    }
-
-    fn placed(&mut self, input: bool, placement: Placement, info: &StreamInfo) {
         self.reroute.placed(input, placement);
         self.open_on[usize::from(input)] = Some(info.device_id.clone());
     }

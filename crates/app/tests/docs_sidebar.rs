@@ -211,7 +211,7 @@ fn the_docs_say_the_flat_list_has_a_tag_card_and_the_narrow_rail_has_none() {
     let flat_sidebar = flat(&doc("sidebar.md"));
     for wanted in [
         "tags can be changed from the flat list too",
-        "right-click a room in home, in the list under a chip other than all, or in a search result",
+        "right-click a room in home, in the list under a filter other than all, or in a search result",
         "the same two tag entries, with the same words, and nothing else",
         "the narrow rail (a room list collapsed to icons) has no card",
     ] {
@@ -543,7 +543,7 @@ fn the_docs_say_the_empty_space_of_a_space_list_offers_new_section_and_is_pointe
     for wanted in [
         "empty space** under the last line of a space's list",
         "a small card with **new section** alone",
-        "not in home, under a chip other than all, in a search result or in the narrow rail",
+        "not in home, under a filter other than all, in a search result or in the narrow rail",
     ] {
         assert!(
             sidebar.contains(wanted),
@@ -565,7 +565,7 @@ fn the_docs_say_the_selected_space_is_remembered_on_this_device_per_account_and_
     let sidebar = flat(&doc("sidebar.md"));
     for wanted in [
         "reopens on **the space you had selected**",
-        "the room you had open, the filter chip and the scroll position are not kept",
+        "the room you had open, the filter and the scroll position are not kept",
         "on this device only**, per account",
         "`view-<digest>.json`",
         "never sent to your homeserver",

@@ -125,9 +125,18 @@ struct EnhancerState {
     /// `(gpu, attenuation limit)` of the filter loaded or loading.
     wanted: Option<(bool, f32)>,
     status: Option<(DeepFilterStatus, Option<GpuBackend>)>,
+    /// The load of `wanted` failed and was reported. Another GPU choice, or
+    /// choosing DeepFilterNet again, tries once more.
+    failed: bool,
 }
 
 impl EnhancerState {
+    /// Returns false for a load that newer settings replaced.
+    fn load_failed(&mut self, gpu: bool) -> bool {
+        self.failed = matches!(self.wanted, Some((wanted, _)) if wanted == gpu);
+        self.failed
+    }
+
     fn running(&self) -> Option<EnhancerBackend> {
         self.status
             .as_ref()
@@ -233,6 +242,10 @@ impl AudioSession {
             gpu,
         } = settings.processing.noise_suppression
         else {
+            let mut state = self.enhancer.lock().expect("enhancer lock");
+            if state.failed {
+                *state = EnhancerState::default();
+            }
             return;
         };
         {
@@ -249,6 +262,7 @@ impl AudioSession {
             }
             state.wanted = Some((gpu, attenuation_limit_db));
             state.status = None;
+            state.failed = false;
         }
         let control = self.control.clone();
         let state = self.enhancer.clone();
@@ -268,7 +282,9 @@ impl AudioSession {
                     .await;
                 }
                 Err(note) => {
-                    *state.lock().expect("enhancer lock") = EnhancerState::default();
+                    if !state.lock().expect("enhancer lock").load_failed(gpu) {
+                        return;
+                    }
                     let mut message = "DeepFilterNet's model could not be loaded \
                                        (scripts/fetch-models.sh installs it); RNNoise is used instead"
                         .to_owned();
@@ -630,6 +646,18 @@ mod tests {
             assert!(config.capture && !config.capture_optional);
             assert_eq!(config.playback, loopback);
         }
+    }
+
+    #[test]
+    fn a_failed_model_load_is_not_tried_again_for_the_same_choice() {
+        let mut state = EnhancerState {
+            wanted: Some((true, 100.0)),
+            ..EnhancerState::default()
+        };
+        assert!(!state.load_failed(false), "a newer choice is loading");
+        assert_eq!(state.wanted, Some((true, 100.0)));
+        assert!(state.load_failed(true));
+        assert_eq!(state.wanted, Some((true, 100.0)), "still remembered");
     }
 
     #[test]

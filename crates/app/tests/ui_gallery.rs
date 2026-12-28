@@ -4058,7 +4058,7 @@ mod audio {
         let on = labels("settings-audio-devices");
         for page in AudioPage::ALL {
             assert!(
-                on.iter().any(|t| *t == format!("Audio(Page({page:?}))")),
+                on.contains(&format!("Audio(OpenAt({page:?}))")),
                 "{page:?} is not in the list: {on:?}"
             );
         }
@@ -4070,7 +4070,8 @@ mod audio {
             .into_iter()
             .map(|(_, t)| t)
             .collect();
-        assert!(!off.iter().any(|t| t.starts_with("Audio(Page(")), "{off:?}");
+        let diagnostics = "Audio(OpenAt(Diagnostics))".to_owned();
+        assert!(!off.contains(&diagnostics), "{off:?}");
     }
 }
 
@@ -7105,7 +7106,7 @@ mod security_screens {
 
     fn width_of(name: &str) -> f32 {
         if name.starts_with("verification-") {
-            600.0
+            twicecat_app::screens::verification::WIDTH
         } else {
             520.0
         }
@@ -7480,7 +7481,7 @@ mod security_screens {
             let mut laid = Laid::new(&app, &renderer, size);
             laid.settle(&renderer, size);
             let shown = texts(&mut laid, &renderer);
-            let card = card_rect(&laid, 600.0);
+            let card = card_rect(&laid, twicecat_app::screens::verification::WIDTH);
             let mut symbols = Vec::new();
             for (symbol, name) in [
                 ("\u{1F436}", "Dog"),
@@ -7489,7 +7490,7 @@ mod security_screens {
                 ("\u{1F434}", "Horse"),
                 ("\u{1F984}", "Unicorn"),
                 ("\u{1F437}", "Pig"),
-                ("\u{1F418}", "Elephant"),
+                ("\u{1F3A7}", "Headphones"),
             ] {
                 let s = shown
                     .iter()
@@ -7514,6 +7515,9 @@ mod security_screens {
                 assert!((pair[0].y - pair[1].y).abs() < 0.5, "one row");
                 assert!(pair[0].x + pair[0].width <= pair[1].x + 0.5, "in order");
             }
+            // The longest name stays on one line.
+            let height = |name| shown.iter().find(|(t, _)| t == name).unwrap().1.height;
+            assert!((height("Headphones") - height("Dog")).abs() < 0.5);
             // The names are CAPTION size, the emoji 3x that or more.
             assert!(
                 symbols[0].height
@@ -7718,7 +7722,7 @@ mod security_screens {
                 let mut laid = Laid::new(&app, &renderer, size);
                 laid.settle(&renderer, size);
                 let shown = texts(&mut laid, &renderer);
-                let card = card_rect(&laid, 600.0);
+                let card = card_rect(&laid, twicecat_app::screens::verification::WIDTH);
                 let tail = "homeserver-name.example.org";
                 let ids: Vec<&(String, Rectangle)> =
                     shown.iter().filter(|(t, _)| t.ends_with(tail)).collect();

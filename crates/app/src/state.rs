@@ -327,6 +327,11 @@ pub enum Message {
         captured: bool,
     },
     Switcher(crate::switcher::SwitcherMessage),
+    AvatarDecoded {
+        id: AvatarId,
+        /// `None` when the bytes were refused.
+        picture: Option<iced::widget::image::Handle>,
+    },
     MediaDecoded {
         room_id: RoomId,
         item_id: String,
@@ -343,11 +348,13 @@ pub struct Startup {
 
 pub struct App {
     sink: Box<dyn CommandSink>,
-    events: EventsSlot,
+    pub(crate) events: EventsSlot,
     pub screen: Screen,
     pub rooms: Vec<RoomSummary>,
     /// `None` until the first load is done.
     pub total_rooms: Option<u32>,
+    /// `rooms` still answers the query before `query`: no reset came since.
+    list_of_old_query: bool,
     /// The query last sent to the core (its search is trimmed).
     pub query: RoomListQuery,
     /// As typed, untrimmed.
@@ -373,6 +380,8 @@ pub struct App {
     pub pending_open: Option<RoomId>,
     pub avatars: Avatars,
     pub selected: Option<RoomId>,
+    /// The open room as the list last showed it, for while a filter hides it.
+    open_summary: Option<RoomSummary>,
     pub timeline: TimelineView,
     /// The core does not say which room a `UserTrust` is for, and an aborted
     /// watcher can still report the previous peer after the new one, so the
@@ -458,6 +467,8 @@ pub struct App {
     pub link_bar: Option<LinkBar>,
     /// The name of an unknown `/command` waiting for "Send as message".
     pub command_bar: Option<String>,
+    /// This system cannot send the camera or the screen yet.
+    pub no_capture: bool,
     /// Counts composer changes, so only the last draft timer saves.
     pub draft_seq: u64,
     /// The composer changed since the room was opened: only then is its draft
@@ -531,6 +542,7 @@ impl App {
             screen: Screen::Starting,
             rooms: Vec::new(),
             total_rooms: None,
+            list_of_old_query: false,
             query: RoomListQuery::default(),
             search_input: String::new(),
             list_offset_y: 0.0,
@@ -544,6 +556,7 @@ impl App {
             pending_open: None,
             avatars: Avatars::default(),
             selected: None,
+            open_summary: None,
             timeline: TimelineView::default(),
             user_trust: Vec::new(),
             media: MediaModel::default(),
@@ -599,6 +612,7 @@ impl App {
             window_focused: true,
             link_bar: None,
             command_bar: None,
+            no_capture: false,
             draft_seq: 0,
             draft_dirty: false,
             security: SecurityModel::default(),
@@ -638,6 +652,7 @@ impl App {
             let (mut app, task) = App::new(startup);
             app.set_ui_settings(ui_settings.clone());
             app.set_crash_reports(crash.0.clone(), crash.1.clone());
+            app.no_capture = !twicecat_core::api::VIDEO_CAPTURE;
             app.updates.mechanism = twicecat_core::api::UpdateMechanism::current();
             let task = Task::batch([task, app.start_update_checks()]);
             app.set_settings_store(Box::new(store.clone()));
@@ -960,9 +975,13 @@ impl App {
             .map(|(user, trust)| (user, *trust))
     }
 
-    /// `None` for a room the list does not hold, which a filter may only hide.
+    /// `None` for a room the list does not hold, which a filter may only hide. The
+    /// open room is then as the list last showed it.
     pub fn room(&self, id: &RoomId) -> Option<&RoomSummary> {
-        self.rooms.iter().find(|room| room.id == *id)
+        self.rooms
+            .iter()
+            .chain(&self.open_summary)
+            .find(|room| room.id == *id)
     }
 
     pub fn selected_room(&self) -> Option<&RoomSummary> {
@@ -1025,9 +1044,8 @@ impl App {
     /// card and the draft timer.
     fn apply_message(&mut self, message: Message) -> Task<Message> {
         let touches_composer = matches!(
-            message,
-            Message::Composer(_)
-                | Message::ComposerKey(_)
+            &message,
+            Message::ComposerKey(_)
                 | Message::SuggestionPicked(_)
                 | Message::ReplyRequested(_)
                 | Message::EditRequested(_)
@@ -1035,7 +1053,7 @@ impl App {
                 | Message::EmojiRequested
                 | Message::Pasted(_)
                 | Message::PasteFallback(_)
-        );
+        ) || matches!(&message, Message::Composer(action) if action.0.is_edit());
         let panel_before = self.room_panel_shown();
         let call_before = self.calls.panel_shown(self.selected.as_ref());
         let resized = matches!(message, Message::WindowResized(_));
@@ -1195,7 +1213,7 @@ impl App {
             Message::CommandSendAnyway => self.send_command_as_text(),
             Message::CommandCancelled => {
                 self.command_bar = None;
-                Task::none()
+                operation::focus(composer::COMPOSER_ID)
             }
             Message::LinkOpened { ok } => {
                 if !ok {
@@ -1270,7 +1288,10 @@ impl App {
             Message::ModeCancelled => {
                 let was_edit = matches!(self.composer.mode, composer::Mode::Edit(_));
                 self.composer.cancel_mode();
-                self.after_edit_left(was_edit)
+                Task::batch([
+                    self.after_edit_left(was_edit),
+                    operation::focus(composer::COMPOSER_ID),
+                ])
             }
             Message::PickerOpened(id) => self.open_reaction_picker(id),
             Message::PickerQuery(query) => {
@@ -1447,19 +1468,16 @@ impl App {
                     self.show_notice_text("The file could not be opened.".to_owned())
                 }
             }
+            Message::AvatarDecoded { id, picture } => {
+                self.avatars.answer(&id, picture);
+                Task::none()
+            }
             Message::MediaDecoded {
                 room_id,
                 item_id,
                 size,
                 decoded,
-            } => {
-                let key = (room_id, item_id);
-                match size {
-                    MediaSize::Thumbnail => self.media.thumb_decoded(&key, decoded),
-                    MediaSize::Full => self.media.viewer_decoded(&key, decoded),
-                }
-                Task::none()
-            }
+            } => self.media_decoded(&(room_id, item_id), size, decoded),
             Message::SelectRoom(id) => self.select_room(id),
             Message::ChipClicked(tab) => {
                 let tab = if tab == self.query.tab {
@@ -1491,8 +1509,8 @@ impl App {
     }
 
     fn on_core_closed(&mut self) -> Task<Message> {
+        self.core_closed = true;
         if self.screen == Screen::ShuttingDown {
-            self.core_closed = true;
             self.exit_if_flushed(Task::none())
         } else {
             self.screen = Screen::Disconnected;
@@ -1596,6 +1614,7 @@ impl App {
             marker,
             save,
             close_thread,
+            timeline::scroll_to(timeline::TIMELINE_ID, 0.0),
             self.send(Command::SelectRoom(id)),
         ])
     }
@@ -1617,12 +1636,13 @@ impl App {
         let save = self.save_draft();
         let flush = self.drop_secrets();
         self.screen = Screen::ShuttingDown;
-        Task::batch([
+        let task = Task::batch([
             flush,
             save,
             self.send(Command::Shutdown),
             self.timer(SHUTDOWN_WAIT, Message::ShutdownDeadline),
-        ])
+        ]);
+        self.exit_if_flushed(task)
     }
 
     fn open_saved_file(&mut self) -> Task<Message> {
@@ -1686,6 +1706,7 @@ impl App {
             CoreEvent::RoomListChanged(diffs) => self.on_room_list_changed(&diffs),
             CoreEvent::RoomListLoaded { total_rooms } => {
                 self.total_rooms = total_rooms;
+                self.deselect_if_left(false);
                 if self.screen == Screen::Loading {
                     self.screen = Screen::Main;
                 }
@@ -1720,10 +1741,7 @@ impl App {
                 action,
                 error,
             } => self.on_action_failed(room_id, action, error),
-            CoreEvent::Avatar { id, image } => {
-                self.avatars.answer(&id, image);
-                Task::none()
-            }
+            CoreEvent::Avatar { id, image } => self.on_avatar(id, image),
             CoreEvent::Members {
                 room_id,
                 query,
@@ -1918,6 +1936,8 @@ impl App {
 
     fn on_room_list_changed(&mut self, diffs: &[ListDiff<RoomSummary>]) -> Task<Message> {
         let unread_before = self.rooms_with_unread_notifications();
+        let was_listed = !self.selected_missing();
+        self.open_summary = self.selected_room().cloned();
         room_list::apply_room_diffs(&mut self.rooms, diffs);
         self.list_drag.forget_seen();
         // Read elsewhere: the count dropped to zero. A room that is only
@@ -1931,27 +1951,44 @@ impl App {
             }
         }
         self.reconcile_room_modes();
-        // A search or tab filters the list, so an open room missing from it
-        // is only hidden: keep it and its draft.
-        let selection_gone = self.query == RoomListQuery::default()
-            && self
-                .selected
-                .as_ref()
-                .is_some_and(|id| !room_list::contains(&self.rooms, id));
-        if selection_gone {
-            self.deselect();
+        if diffs.iter().any(|d| matches!(d, ListDiff::Reset { .. })) {
+            self.list_of_old_query = false;
         }
+        let cut = diffs.iter().any(|d| {
+            matches!(
+                d,
+                ListDiff::Reset { .. }
+                    | ListDiff::Clear
+                    | ListDiff::Truncate { .. }
+                    | ListDiff::PopBack
+            )
+        });
+        self.deselect_if_left(was_listed && !cut);
         if self.rooms.is_empty() {
             self.list_offset_y = 0.0;
         }
         if self.screen == Screen::Loading && !self.rooms.is_empty() {
             self.screen = Screen::Main;
         }
-        Task::batch([
-            self.after_list_change(),
-            self.rooms_after_list_change(),
-            self.open_pending_room(),
-        ])
+        self.rooms_after_list_change();
+        Task::batch([self.after_list_change(), self.open_pending_room()])
+    }
+
+    /// An open room missing from the whole, unfiltered list was left, and so was one
+    /// taken out of it by name (`removed`). In a filtered list, or one with pages to
+    /// come, it is only not shown: it stays open and keeps its draft.
+    fn deselect_if_left(&mut self, removed: bool) {
+        let unfiltered = self.query == RoomListQuery::default() && !self.list_of_old_query;
+        let whole = !room_list::more_on_server(self.rooms.len(), self.total_rooms);
+        if unfiltered && (whole || removed) && self.selected_missing() {
+            self.deselect();
+        }
+    }
+
+    fn selected_missing(&self) -> bool {
+        self.selected
+            .as_ref()
+            .is_some_and(|id| !room_list::contains(&self.rooms, id))
     }
 
     /// A reply whose message is not loaded comes back as a plain draft; the text is
@@ -1997,6 +2034,14 @@ impl App {
             // room it was. Fixed words only: an error's text can name a room.
             ActionKind::RoomTag => {
                 self.show_notice_detail(ActionKind::RoomTag, actions::room_tag_reason(&error))
+            }
+            ActionKind::Paginate => {
+                let stopped = self.is_open(&room_id) && self.timeline.stop_jump();
+                if stopped {
+                    self.show_notice_text(JUMP_FAILED_TEXT.to_owned())
+                } else {
+                    Task::none()
+                }
             }
             ActionKind::Thread => {
                 self.show_open_room_notice(&room_id, "The thread could not be loaded.")
@@ -2159,6 +2204,7 @@ impl App {
         }
         self.query = query.clone();
         self.load_more_at = None;
+        self.list_of_old_query = true;
         self.send(Command::SetRoomListQuery(query))
     }
 
@@ -2312,8 +2358,16 @@ impl App {
         action: iced::widget::text_editor::Action,
         now: Instant,
     ) -> Task<Message> {
+        use iced::widget::text_editor::{Action, Motion};
         if self.selected.is_none() {
             return Task::none();
+        }
+        if matches!(action, Action::Move(Motion::Up))
+            && self.composer.is_empty()
+            && self.composer.mode == composer::Mode::Normal
+            && let Some(id) = self.last_editable()
+        {
+            return self.request_edit(id);
         }
         let effects = self.composer.apply(action, now);
         self.run_effects(effects.search, effects.typing)
@@ -2357,7 +2411,7 @@ impl App {
     fn composer_key_at(&mut self, key: ComposerKey, now: Instant) -> Task<Message> {
         // Something is over the room: the editor may still have the keyboard focus,
         // but its keys are not for it.
-        if self.any_overlay_open() || self.sidebar_menu_open() {
+        if self.room_covered() {
             return Task::none();
         }
         match key {
@@ -2471,6 +2525,16 @@ impl App {
             self.after_edit_left(was_edit),
             operation::focus(composer::COMPOSER_ID),
         ])
+    }
+
+    /// The user's newest message in the room that can be edited.
+    fn last_editable(&self) -> Option<String> {
+        self.timeline
+            .items
+            .iter()
+            .rev()
+            .find(|item| self.buttons_for(&item.id).is_some_and(|b| b.edit))
+            .map(|item| item.id.clone())
     }
 
     fn request_edit(&mut self, id: String) -> Task<Message> {
@@ -2693,6 +2757,7 @@ impl App {
 
     pub(crate) fn deselect(&mut self) {
         self.selected = None;
+        self.open_summary = None;
         self.room_panel.open = false;
         self.reset_threads();
         self.reset_room_state();
@@ -2774,13 +2839,7 @@ impl App {
     fn timeline_effects(&mut self, effects: Effects) -> Task<Message> {
         let mut tasks = Vec::new();
         if let Some(y) = effects.scroll_to {
-            tasks.push(operation::scroll_to(
-                timeline::TIMELINE_ID,
-                scrollable::AbsoluteOffset {
-                    x: None,
-                    y: Some(y),
-                },
-            ));
+            tasks.push(timeline::scroll_to(timeline::TIMELINE_ID, y));
         }
         if effects.paginate
             && let Some(room_id) = self.selected.clone()
@@ -2839,6 +2898,26 @@ impl App {
 
     /// The bytes are untrusted and decoding is CPU work: it runs in a blocking task,
     /// a couple at a time, and only if somebody still waits.
+    /// Decoded off the UI thread: the bytes come from other users.
+    fn on_avatar(
+        &mut self,
+        id: AvatarId,
+        image: Option<twicecat_core::api::AvatarImage>,
+    ) -> Task<Message> {
+        if !self.avatars.wants(&id) {
+            return Task::none();
+        }
+        let Some(image) = image else {
+            self.avatars.answer(&id, None);
+            return Task::none();
+        };
+        Task::future(async move {
+            let decode = move || crate::avatars::decode_avatar(image.as_bytes());
+            let picture = blocking::run(decode).await.flatten();
+            Message::AvatarDecoded { id, picture }
+        })
+    }
+
     fn on_media(
         &mut self,
         room_id: RoomId,
@@ -2855,11 +2934,7 @@ impl App {
             return Task::none();
         }
         let Ok(bytes) = result else {
-            match size {
-                MediaSize::Thumbnail => self.media.thumb_failed(&key),
-                MediaSize::Full => self.media.viewer_decoded(&key, None),
-            }
-            return Task::none();
+            return self.media_decoded(&key, size, None);
         };
         Task::perform(
             async move {
@@ -2877,6 +2952,29 @@ impl App {
                 decoded,
             },
         )
+    }
+
+    /// A thumbnail that arrives leaves room for one that had to wait: the pictures
+    /// in view are asked for again.
+    fn media_decoded(
+        &mut self,
+        key: &(RoomId, String),
+        size: MediaSize,
+        decoded: Option<Decoded>,
+    ) -> Task<Message> {
+        match size {
+            MediaSize::Thumbnail => {
+                self.media.thumb_decoded(key, decoded);
+                Task::batch([
+                    self.fetch_visible_media(),
+                    self.fetch_visible_thread_media(),
+                ])
+            }
+            MediaSize::Full => {
+                self.media.viewer_decoded(key, decoded);
+                Task::none()
+            }
+        }
     }
 
     /// Given by the sender: untrusted.
@@ -3287,6 +3385,15 @@ mod tests {
         assert!(!app.exit_requested);
         let _ = app.update(Message::CloseRequested);
         let _ = app.update(Message::ShutdownDeadline);
+        assert!(app.exit_requested);
+    }
+
+    #[test]
+    fn closing_the_window_after_the_core_stopped_exits_at_once() {
+        let (mut app, _rx) = app_with(8);
+        let _ = app.update(Message::CoreClosed);
+        assert!(!app.exit_requested);
+        let _ = app.update(Message::CloseRequested);
         assert!(app.exit_requested);
     }
 
@@ -5920,6 +6027,32 @@ mod tests {
     }
 
     #[test]
+    fn the_open_room_closes_when_left_not_when_the_list_is_cut() {
+        let list = |diffs| core(CoreEvent::RoomListChanged(diffs));
+        let total = |n| {
+            core(CoreEvent::RoomListLoaded {
+                total_rooms: Some(n),
+            })
+        };
+        let (mut app, _rx) = main_app();
+        let _ = app.update(total(50));
+        let _ = app.update(list(vec![ListDiff::Truncate { length: 0 }]));
+        assert!(app.selected.is_some(), "it is on a page to come");
+        let _ = app.update(core(room_event(&["a", "b"])));
+        let _ = app.update(list(vec![ListDiff::Remove { index: 0 }]));
+        assert!(
+            app.selected.is_none(),
+            "left, although there are more pages"
+        );
+
+        let (mut app, _rx) = main_app();
+        let _ = app.update(total(50));
+        let _ = app.update(list(vec![ListDiff::Truncate { length: 0 }]));
+        let _ = app.update(total(0));
+        assert!(app.selected.is_none(), "the list is whole and lacks it");
+    }
+
+    #[test]
     fn search_keeps_the_open_room_and_its_draft_when_the_filtered_list_lacks_it() {
         let (mut app, _rx) = main_app();
         type_in(&mut app, "unsent");
@@ -5929,6 +6062,11 @@ mod tests {
         assert_eq!(app.composer.text(), "unsent");
         // Emptied list, too.
         let _ = app.update(core(CoreEvent::RoomListChanged(vec![ListDiff::Clear])));
+        assert_eq!(
+            app.selected_room().map(|r| r.id.clone()),
+            Some(RoomId::from("!a:x")),
+            "the header and the composer stay"
+        );
         assert_eq!(app.selected, Some(RoomId::from("!a:x")));
         assert_eq!(app.composer.text(), "unsent");
     }
@@ -6133,7 +6271,7 @@ mod tests {
     fn a_room_pill_selects_a_listed_room_only() {
         let (mut app, mut rx) = main_app();
         let task = app.update(Message::LinkClicked(LinkTarget::Room("!b:x".into())));
-        assert_eq!(task.units(), 0);
+        assert_eq!(task.units(), 1, "only the list's scroll, no launcher");
         assert_eq!(app.selected, Some(RoomId::from("!b:x")));
         assert!(matches!(rx.try_recv(), Ok(Command::SelectRoom(id)) if id == RoomId::from("!b:x")));
         let _ = app.update(Message::LinkClicked(LinkTarget::Room("!nope:x".into())));
@@ -6291,6 +6429,36 @@ mod tests {
         assert_eq!(app.actions.hovered.as_deref(), Some("theirs"));
         let _ = app.update(Message::HoverExit("theirs".into()));
         assert_eq!(app.actions.hovered, None);
+    }
+
+    #[test]
+    fn up_in_an_empty_composer_edits_the_users_newest_message() {
+        use iced::widget::text_editor::{Action, Motion};
+        let up = || Message::Composer(composer::EditorAction(Action::Move(Motion::Up)));
+        let (mut app, _rx) = actions_app();
+        let _ = app.update(up());
+        assert_eq!(app.composer.mode, composer::Mode::Edit("mine".into()));
+        let _ = app.update(Message::ModeCancelled);
+        type_in(&mut app, "draft");
+        let _ = app.update(up());
+        assert_eq!(app.composer.mode, composer::Mode::Normal, "text to move in");
+        let (mut app, _rx) = actions_app();
+        let _ = app.update(Message::ReplyRequested("theirs".into()));
+        let _ = app.update(up());
+        assert_eq!(app.composer.mode, composer::Mode::Reply("theirs".into()));
+    }
+
+    #[test]
+    fn escape_closes_the_reaction_picker_and_the_delete_question() {
+        let (mut app, _rx) = actions_app();
+        let _ = app.update(Message::PickerOpened("theirs".into()));
+        assert!(app.actions.picker.is_some());
+        let _ = app.on_escape(true);
+        assert!(app.actions.picker.is_none(), "also from its search field");
+        let _ = app.update(Message::DeleteRequested("mine".into()));
+        assert!(app.actions.confirm_delete.is_some());
+        let _ = app.on_escape(false);
+        assert!(app.actions.confirm_delete.is_none());
     }
 
     #[test]
@@ -6698,6 +6866,18 @@ mod tests {
         let (mut app, mut rx) = main_app();
         let _ = drain(&mut rx);
         let _ = app.update(Message::SelectRoom(RoomId::from("!b:x")));
+        let _ = app.update(Message::CloseRequested);
+        assert!(saved_drafts(&drain(&mut rx)).is_empty());
+    }
+
+    #[test]
+    fn a_click_in_an_empty_composer_leaves_the_stored_draft_alone() {
+        let (mut app, mut rx) = main_app();
+        let _ = app.update(Message::SelectRoom(RoomId::from("!b:x")));
+        let _ = drain(&mut rx);
+        let _ = app.update(Message::Composer(EditorAction(Action::Click(
+            iced::Point::ORIGIN,
+        ))));
         let _ = app.update(Message::CloseRequested);
         assert!(saved_drafts(&drain(&mut rx)).is_empty());
     }
@@ -10518,7 +10698,7 @@ mod tests {
         }
 
         #[test]
-        fn send_carries_the_reply_target_and_the_thread_root() {
+        fn send_carries_the_reply_target_or_the_thread_root() {
             let (mut app, mut rx, _, _) = rig();
             let mut target = media_item("m1", MediaKind::File, "f.bin", 1, 1);
             target.event_id = Some(EventId::from("$target:x"));
@@ -10529,16 +10709,18 @@ mod tests {
                 }],
             }));
             app.composer.mode = composer::Mode::Reply("m1".into());
-            app.uploads.thread_root = Some(EventId::from("$root:x"));
-            two_ready(&mut app);
-            let _ = drain(&mut rx);
-            let _ = app.update(Message::UploadConfirmed);
-            let commands = drain(&mut rx);
-            let sent = attachments(&commands);
-            assert_eq!(sent.len(), 2);
-            for a in &sent {
-                assert_eq!(a.reply_to.as_ref().map(EventId::as_str), Some("$target:x"));
-                assert_eq!(a.thread_root.as_ref().map(EventId::as_str), Some("$root:x"));
+            for (root, target) in [(Some("$root:x"), None), (None, Some("$target:x"))] {
+                app.uploads.thread_root = root.map(EventId::from);
+                two_ready(&mut app);
+                let _ = drain(&mut rx);
+                let _ = app.update(Message::UploadConfirmed);
+                let commands = drain(&mut rx);
+                let sent = attachments(&commands);
+                assert_eq!(sent.len(), 2);
+                for a in &sent {
+                    assert_eq!(a.reply_to.as_ref().map(EventId::as_str), target);
+                    assert_eq!(a.thread_root.as_ref().map(EventId::as_str), root);
+                }
             }
             assert_eq!(
                 app.composer.mode,
@@ -11474,7 +11656,7 @@ mod tests {
                 "{sent:?}"
             );
             assert_eq!(app.selected, Some(id("!new:x")));
-            assert_eq!(app.rooms_ui.select_when_listed, None);
+            assert_eq!(app.pending_open, None);
             // A later list change does not select it again.
             let _ = app.update(core(CoreEvent::RoomListChanged(vec![ListDiff::Clear])));
             assert!(
@@ -11762,12 +11944,21 @@ mod tests {
             open_settings(&mut app, &mut rx, all(true));
             rooms(&mut app, R::ChooseAvatar);
             assert_eq!(*dialogs.images.lock().expect("mutex"), 1);
-            rooms(&mut app, R::AvatarPicked(None));
+            rooms(
+                &mut app,
+                R::AvatarPicked {
+                    room: id("!a:x"),
+                    path: None,
+                },
+            );
             assert!(!app.rooms_ui.settings.as_ref().expect("open").avatar_busy);
             // A path starts the read; the scaled picture arrives as a message.
             rooms(
                 &mut app,
-                R::AvatarPicked(Some(PathBuf::from("/nonexistent/p.png").into())),
+                R::AvatarPicked {
+                    room: id("!a:x"),
+                    path: Some(PathBuf::from("/nonexistent/p.png").into()),
+                },
             );
             assert!(app.rooms_ui.settings.as_ref().expect("open").avatar_busy);
             let upload = AvatarUpload {
@@ -11804,7 +11995,10 @@ mod tests {
             open_settings(&mut app, &mut rx, all(true));
             rooms(
                 &mut app,
-                R::AvatarPicked(Some(PathBuf::from("/nonexistent/p.png").into())),
+                R::AvatarPicked {
+                    room: id("!a:x"),
+                    path: Some(PathBuf::from("/nonexistent/p.png").into()),
+                },
             );
             rooms(
                 &mut app,
@@ -12668,7 +12862,10 @@ mod tests {
                 R::NameInput(t("sentinel-msg")),
                 R::CreateInvitees(t("sentinel-msg")),
                 R::InviteInput(t("sentinel-msg")),
-                R::AvatarPicked(Some(PathBuf::from("/sentinel-msg/p.png").into())),
+                R::AvatarPicked {
+                    room: id("!a:x"),
+                    path: Some(PathBuf::from("/sentinel-msg/p.png").into()),
+                },
             ] {
                 assert!(!format!("{message:?}").contains("sentinel"));
             }
@@ -13251,6 +13448,29 @@ mod tests {
         }
 
         #[test]
+        fn an_unknown_command_in_a_thread_is_kept_not_sent() {
+            let (mut app, mut rx) = thread_app();
+            let _ = app.update(Message::Threads(ThreadsMessage::Draft(MessageText::from(
+                "/nope",
+            ))));
+            let _ = app.update(Message::Threads(ThreadsMessage::Submit));
+            assert!(drain(&mut rx).is_empty());
+            assert_eq!(open_panel(&app).draft, "/nope");
+        }
+
+        #[test]
+        fn the_panel_composer_sends_nothing_from_behind_a_dialog() {
+            let (mut app, mut rx) = thread_app();
+            let _ = app.update(Message::Threads(ThreadsMessage::Draft(MessageText::from(
+                "unsent",
+            ))));
+            app.settings_ui.open = true;
+            let _ = app.update(Message::Threads(ThreadsMessage::Submit));
+            assert!(drain(&mut rx).is_empty());
+            assert_eq!(open_panel(&app).draft, "unsent");
+        }
+
+        #[test]
         fn actions_on_panel_items_carry_their_thread_ids() {
             let (mut app, mut rx) = thread_app();
             let r = root("r");
@@ -13346,6 +13566,7 @@ mod tests {
             app.uploads.dialog = Some(crate::upload::UploadDialog {
                 room_id: room(),
                 entries: Vec::new(),
+                left_out: false,
             });
             let _ = app.update(Message::Threads(ThreadsMessage::Close));
             assert!(app.uploads.dialog.is_none() && app.uploads.thread_root.is_none());
@@ -14120,6 +14341,28 @@ mod tests {
         }
 
         #[test]
+        fn an_audio_page_opens_from_any_other_settings_page() {
+            use crate::audio_settings::AudioPage;
+            use crate::screens::settings::NavEntry;
+            use crate::settings::SettingsPage;
+            for from in SettingsPage::ALL {
+                let mut rig = rig();
+                st(&mut rig, S::Advanced(true));
+                open(&mut rig);
+                st(&mut rig, S::Page(from));
+                let _ = rig
+                    .app
+                    .update(NavEntry::Audio(AudioPage::MicTest).message());
+                assert_eq!(
+                    rig.app.settings_ui.page,
+                    SettingsPage::AudioDetail,
+                    "{from:?}"
+                );
+                assert_eq!(rig.app.audio_ui.page, AudioPage::MicTest);
+            }
+        }
+
+        #[test]
         fn switching_between_audio_sub_pages_keeps_the_mic_test_and_leaving_stops_it() {
             use crate::audio_settings::{AudioMessage as A, AudioPage};
             use crate::settings::SettingsPage;
@@ -14131,7 +14374,7 @@ mod tests {
             assert!(rig.app.audio_ui.mic_test.is_some());
             drain(&mut rig.rx);
             for page in AudioPage::ALL {
-                let _ = rig.app.update(Message::Audio(A::Page(page)));
+                let _ = rig.app.update(Message::Audio(A::OpenAt(page)));
                 assert_eq!(rig.app.audio_ui.page, page);
                 assert_eq!(rig.app.settings_ui.page, SettingsPage::AudioDetail);
                 assert!(rig.app.audio_ui.mic_test.is_some(), "{page:?}");
@@ -14254,6 +14497,17 @@ mod tests {
             // Closing Settings leaves the page.
             st(&mut rig, S::Close);
             assert!(!rig.app.calls.video.ui.inline);
+            // A system that cannot send video is not asked for its cameras.
+            rig.app.no_capture = true;
+            let _ = rig.app.video_inline(true);
+            let sent = drain(&mut rig.rx);
+            assert!(
+                matches!(
+                    sent.as_slice(),
+                    [Command::GetVideoSettings, Command::ProbeVideoEncoders]
+                ),
+                "{sent:?}"
+            );
         }
 
         #[test]
@@ -15589,6 +15843,7 @@ mod tests {
             app.uploads.dialog = Some(crate::upload::UploadDialog {
                 room_id: id("alpha"),
                 entries: Vec::new(),
+                left_out: false,
             });
             let _ = key(&mut app, Shortcut::Escape);
             assert!(app.uploads.dialog.is_none());
@@ -15611,6 +15866,7 @@ mod tests {
             app.uploads.dialog = Some(crate::upload::UploadDialog {
                 room_id: RoomId::from("!a:x"),
                 entries: Vec::new(),
+                left_out: false,
             });
             assert!(app.media.viewer.is_some() && app.uploads.dialog.is_some());
             let _ = key(&mut app, Shortcut::Escape);
@@ -15721,6 +15977,7 @@ mod tests {
                     app.uploads.dialog = Some(crate::upload::UploadDialog {
                         room_id: id("alpha"),
                         entries: Vec::new(),
+                        left_out: false,
                     });
                 },
                 |app| {

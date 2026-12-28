@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::api::{CoreError, CoreEvent, EventId, PaginationState, RoomId};
-use crate::engine::{PAGINATION_BATCH, PaginationPermit, forward_timeline};
+use crate::engine::{PAGINATION_BATCH, PaginationPermit, forward_timeline, load_quotes};
 
 /// Prefix of the thread timeline's item IDs, which tells the core where an item
 /// lives.
@@ -119,7 +119,8 @@ pub(crate) async fn open(
         root: event_id.clone(),
         state: PaginationState::Idle,
     };
-    let task = tokio::spawn(forward_timeline(
+    let timeline = Arc::new(timeline);
+    let forward = forward_timeline(
         items,
         stream,
         events.clone(),
@@ -130,11 +131,15 @@ pub(crate) async fn open(
             diffs,
         },
         vec![idle],
-    ));
+    );
+    let quotes = load_quotes(timeline.clone());
+    let task = tokio::spawn(async move {
+        tokio::join!(forward, quotes);
+    });
     Ok(OpenThread {
         root,
         prefix,
-        timeline: Arc::new(timeline),
+        timeline,
         task,
         cancel: watch::channel(false).0,
         paginating: Arc::new(AtomicBool::new(false)),

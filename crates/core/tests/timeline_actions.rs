@@ -340,6 +340,40 @@ async fn reply_round_trip() {
     p.finish().await;
 }
 
+/// The quoted message is older than what the room opens with, so the core asks
+/// for it.
+#[tokio::test]
+#[ignore = "needs local homeserver: docker compose up -d --wait"]
+async fn a_reply_shows_an_old_message_it_quotes() {
+    use matrix_sdk::ruma::events::relation::{InReplyTo, Reply};
+    use matrix_sdk::ruma::events::room::message::{Relation, RoomMessageEventContent};
+
+    let mut p = pair().await;
+    logout(&mut p.alice).await;
+    let marker = unique_marker();
+    let old = send_text(&p.carol_raw, &p.room_id, &marker).await;
+    for n in 0..60 {
+        send_text(&p.carol_raw, &p.room_id, &format!("filler {n}")).await;
+    }
+    let mut reply = RoomMessageEventContent::text_plain("the late answer");
+    reply.relates_to = Some(Relation::Reply(Reply::new(InReplyTo::new(old))));
+    common::send_content(&p.carol_raw, &p.room_id, &reply).await;
+
+    login_and_run(&mut p.alice, &p.env, 1).await;
+    open_room(&mut p.alice, &p.room).await;
+    p.alice_items.clear();
+    apply_until(&mut p.alice, &p.room, &mut p.alice_items, |items| {
+        received(items, "the late answer")
+            .is_some_and(|(_, d)| d.reply_to.as_ref().is_some_and(|r| r.body == marker))
+    })
+    .await;
+    assert!(
+        received(&p.alice_items, &marker).is_none(),
+        "the old message itself is not loaded"
+    );
+    p.finish().await;
+}
+
 #[tokio::test]
 #[ignore = "needs local homeserver: docker compose up -d --wait"]
 async fn mention_highlights_for_the_mentioned_user() {

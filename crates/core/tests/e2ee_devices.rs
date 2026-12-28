@@ -177,6 +177,9 @@ async fn trust_in_the_list_follows_a_self_verification() {
     };
     let list = devices_eventually(&mut first, other_unverified).await;
     assert_eq!(list[0].trust, DeviceTrust::Verified, "the first device");
+    let own = devices_eventually(&mut second, |d| d.len() == 2).await;
+    let current = own.iter().find(|d| d.current).expect("listed");
+    assert_eq!(current.trust, DeviceTrust::Unverified, "not signed yet");
 
     // The Task 6 self-verification flow.
     send(&mut second, Command::RequestSelfVerification).await;

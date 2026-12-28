@@ -311,6 +311,16 @@ async fn sees(core: &mut CoreHandle, who: &str) {
         .expect("timed out waiting for the participant");
 }
 
+/// Waits until `core`, not in the call, knows that someone is in it. Joining
+/// earlier, it would take them for a new arrival, whose blip cuts its own chime.
+async fn knows_of_call(core: &mut CoreHandle, room_id: &str) {
+    expect_event(core, |e| {
+        matches!(e, CoreEvent::ActiveCall { room_id: r, participants, .. }
+            if r.as_str() == room_id && *participants > 0)
+    })
+    .await;
+}
+
 /// Lets members at power level 0 publish call memberships (as Element does).
 async fn allow_calls(admin: &matrix_sdk::Client, room_id: &str) {
     use matrix_sdk::ruma::api::client::state::{get_state_event_for_key, send_state_event};
@@ -655,6 +665,7 @@ async fn the_cue_never_reaches_the_room() {
 
     join(&mut carol, &room_id).await;
     settle().await;
+    knows_of_call(&mut alice, &room_id).await;
     let mark = c.len();
     join(&mut alice, &room_id).await;
     sees(&mut carol, &env.user_id(1)).await;
@@ -694,6 +705,7 @@ async fn other_joins_play_one_blip_to_the_others_only() {
     join(&mut carol, &room_id).await;
     settle().await;
     assert_eq!(bursts(&c.since(0)), [Burst::Rising], "carol's own cue");
+    knows_of_call(&mut alice, &room_id).await;
     let carol_mark = c.len();
 
     join(&mut alice, &room_id).await;

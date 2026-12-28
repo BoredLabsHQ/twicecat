@@ -27,6 +27,7 @@ use super::now_ms;
 use crate::api::{CallIntent, CoreError};
 
 const REFRESH_MARGIN: Duration = Duration::from_secs(10 * 60);
+const REFRESH_RETRY: Duration = Duration::from_secs(30);
 
 /// Schedules the empty membership that fires if we stop restarting it.
 /// `Ok(None)` when the server has no delayed events: the call still works, but
@@ -38,7 +39,21 @@ pub(super) async fn schedule_delayed_leave(
 ) -> Result<Option<String>, CoreError> {
     try_schedule_delayed_leave(client, room, state_key)
         .await
-        .map_err(|_| CoreError::Call("could not schedule the call leave".into()))
+        .map_err(|e| {
+            refused(
+                e.client_api_error_kind(),
+                "could not schedule the call leave",
+            )
+        })
+}
+
+/// A join the server refused: a room whose power levels reserve call memberships
+/// refuses the first of the two requests already. `otherwise` says what failed.
+fn refused(kind: Option<&ErrorKind>, otherwise: &str) -> CoreError {
+    CoreError::Call(match kind {
+        Some(ErrorKind::Forbidden) => "you are not allowed to join calls in this room".into(),
+        _ => otherwise.to_owned(),
+    })
 }
 
 /// [`schedule_delayed_leave`], with the error as the server sent it.
@@ -110,12 +125,11 @@ pub(super) async fn send_membership(
 ) -> Result<String, CoreError> {
     send_membership_raw(room, state_key, content)
         .await
-        .map_err(|e| match e.client_api_error_kind() {
-            // The room's power levels reserve call memberships.
-            Some(ErrorKind::Forbidden) => {
-                CoreError::Call("you are not allowed to join calls in this room".into())
-            }
-            _ => CoreError::Call("could not publish the call membership".into()),
+        .map_err(|e| {
+            refused(
+                e.client_api_error_kind(),
+                "could not publish the call membership",
+            )
         })
 }
 
@@ -364,12 +378,15 @@ pub(super) async fn keep_membership(own: OwnMembership, joined_ms: u64) {
                 }
             }
             () = tokio::time::sleep_until(refresh_at) => {
-                validity += MEMBERSHIP_EXPIRES;
-                // `validity` counts from the first join, so the next refresh
-                // comes a whole period later.
-                refresh_at = refresh_after(MEMBERSHIP_EXPIRES);
-                if own.refresh(created_ts, validity, RESTART_LIMIT).await.is_err() {
-                    tracing::warn!("could not refresh the call membership");
+                let longer = validity + MEMBERSHIP_EXPIRES;
+                if own.refresh(created_ts, longer, RESTART_LIMIT).await.is_ok() {
+                    // `validity` counts from the first join, so the next refresh
+                    // comes a whole period later.
+                    validity = longer;
+                    refresh_at = refresh_after(MEMBERSHIP_EXPIRES);
+                } else {
+                    tracing::warn!("could not refresh the call membership; retrying");
+                    refresh_at = Instant::now() + REFRESH_RETRY;
                 }
             }
             () = own.gone.notified() => {
@@ -708,6 +725,9 @@ mod tests {
     fn only_token_and_permission_errors_are_fatal() {
         assert_eq!(failure_of(Some(&ErrorKind::MissingToken)), Failure::Fatal);
         assert_eq!(failure_of(Some(&ErrorKind::Forbidden)), Failure::Fatal);
+        let words = |kind| refused(kind, "could not schedule").to_string();
+        assert!(words(Some(&ErrorKind::Forbidden)).contains("not allowed to join calls"));
+        assert!(words(Some(&ErrorKind::NotFound)).contains("could not schedule"));
         assert_eq!(
             failure_of(Some(&ErrorKind::UnknownToken(Default::default()))),
             Failure::Fatal

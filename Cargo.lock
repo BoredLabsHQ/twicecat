@@ -8757,12 +8757,13 @@ dependencies = [
 
 [[package]]
 name = "twicecat-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "chrono",
  "emojis",
  "iced",
+ "iced_runtime",
  "image",
  "notify-rust",
  "open",
@@ -8779,7 +8780,7 @@ dependencies = [
 
 [[package]]
 name = "twicecat-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "audio_thread_priority",
  "cpal",
@@ -8803,7 +8804,7 @@ dependencies = [
 
 [[package]]
 name = "twicecat-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cargo-packager-updater",
  "directories",
@@ -8833,11 +8834,11 @@ dependencies = [
 
 [[package]]
 name = "twicecat-perf"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "twicecat-ptt"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ashpd",
  "block2 0.6.2",
@@ -8856,7 +8857,7 @@ dependencies = [
 
 [[package]]
 name = "twicecat-video"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ash",
  "ashpd",

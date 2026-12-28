@@ -5,7 +5,7 @@ after the UI/UX rework, and what it does not do yet. Checked against iced
 0.14.0 (pinned). The sections are: the keyboard map, Settings and Sessions,
 Calls, Screen readers, Drag and drop on Wayland, Theme and contrast,
 Zoom, Icons and tooltips, Narrow windows, How calls show state, The sidebar,
-Room dialogs, and the Known limits of iced 0.14.
+the Known limits of iced 0.14, and Room dialogs.
 
 ## Keyboard map
 
@@ -594,7 +594,7 @@ existing shortcut keeps its meaning.
   keyboard.
 - **The room list's filter is a drop-down, and "+" is a card.** The header row
   of the expanded list holds a filter drop-down (All, Unreads, Mentions, DMs,
-  Rooms, Favourites, Low priority, Invites, Spaces; it replaces the chips), the
+  Rooms, Favourites, Low priority, Invites, Spaces), the
   search field, **Sort** and a **+** button. iced 0.14 buttons and pick lists
   take no keyboard focus, so Tab does not visit them; the chosen filter is
   named in the closed drop-down, which Ctrl + wheel cannot change (it goes
@@ -633,7 +633,7 @@ existing shortcut keeps its meaning.
   and a section header there are a box that answers the pointer, not a button,
   so opening a room and collapsing or expanding a header need a click. Buttons
   took no focus in iced 0.14 either, so no keyboard access was lost, only the
-  button's own look states. The flat list (a search, a filter chip other than All,
+  button's own look states. The flat list (a search, a filter other than All,
   Home, the narrow rail) and the rail keep their buttons. A person listed
   under a voice room is a click target too.
 - **The space tree on the rail is mouse only, and not saved.** The arrow at the
@@ -673,7 +673,7 @@ existing shortcut keeps its meaning.
   start; nothing about it is a control, and no shortcut was added or changed.
   Ctrl+K and the room-stepping keys work from there as before.
 - **The card of a row in the flat list is pointer-only too.** A right-click on
-  a room in Home, under a chip other than All, or in a search result opens a
+  a room in Home, under a filter other than All, or in a search result opens a
   card with the two tag entries only, worded after the room's tags. Like the
   other cards it needs a pointer: buttons and rows take no keyboard focus in
   iced 0.14, and no chord opens it, so a keyboard-only user cannot tag from

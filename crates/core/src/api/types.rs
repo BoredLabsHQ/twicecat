@@ -148,7 +148,7 @@ pub enum RoomListTab {
     Invites,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct RoomListQuery {
     pub tab: RoomListTab,
     /// A name filter, insensitive to case and diacritics; blank means none.
@@ -156,6 +156,17 @@ pub struct RoomListQuery {
     /// Only the rooms inside this space and its sub-spaces. An unknown space
     /// shows an empty list.
     pub space: Option<RoomId>,
+}
+
+/// Hides what the user searches for.
+impl fmt::Debug for RoomListQuery {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RoomListQuery")
+            .field("tab", &self.tab)
+            .field("search", &hide(&self.search))
+            .field("space", &self.space)
+            .finish()
+    }
 }
 
 /// A password. `Debug` never shows the value, and the memory is zeroized on

@@ -12,12 +12,13 @@ use matrix_sdk_ui::room_list_service::filters::{
     new_filter_read_receipts, new_filter_space,
 };
 use matrix_sdk_ui::room_list_service::{RoomListItem, RoomListLoadingState};
-use matrix_sdk_ui::timeline::{LatestEventValue, RoomExt, TimelineDetails};
+use matrix_sdk_ui::timeline::{LatestEventValue, RoomExt, TimelineDetails, TimelineItemContent};
 use tracing::warn;
 
 use crate::api::input::is_bidi_control;
 use crate::security;
 use crate::spaces::SpaceChildren;
+use crate::timeline::{body_without_spoilers, quote_line};
 
 use crate::api::{
     AvatarId, CoreEvent, ListDiff, MessagePreview, RoomEncryption, RoomId, RoomListQuery,
@@ -156,12 +157,11 @@ pub(crate) fn highlights_of(mentions: u64, server_highlights: u64) -> u64 {
     mentions.max(server_highlights)
 }
 
-/// Whether `c` could reorder or disguise the text around it.
-/// The first line without control and bidirectional characters, at most
+/// The first line with something in it, without control and bidirectional characters, at most
 /// [`PREVIEW_MAX_CHARS`] long. Untrusted user content: never log the result.
 pub(crate) fn preview_body(raw: &str) -> String {
     raw.lines()
-        .next()
+        .find(|line| !line.trim().is_empty())
         .unwrap_or_default()
         .chars()
         .filter(|c| !c.is_control() && !is_bidi_control(*c))
@@ -292,7 +292,22 @@ pub(crate) fn peer_field(peer: Option<matrix_sdk::ruma::OwnedUserId>) -> Option<
     peer.map(|peer| UserId::from(peer.as_str()))
 }
 
-/// `None` for invites and non-message content (state events, redactions, ...).
+/// The last event of a room in one line. `None` for one that is neither a message
+/// nor a call (a state event).
+fn preview_line(content: &TimelineItemContent) -> Option<String> {
+    if let Some(message) = content.as_message() {
+        return Some(preview_body(&body_without_spoilers(message.msgtype())));
+    }
+    match content {
+        TimelineItemContent::MsgLike(_) => Some(quote_line(content)),
+        TimelineItemContent::CallInvite | TimelineItemContent::RtcNotification { .. } => {
+            Some("Call".to_owned())
+        }
+        _ => None,
+    }
+}
+
+/// `None` for invites and state events.
 async fn last_message(room: &Room) -> Option<MessagePreview> {
     let (timestamp, sender, is_own, profile, content) = match RoomExt::latest_event(room).await {
         LatestEventValue::Remote {
@@ -311,7 +326,7 @@ async fn last_message(room: &Room) -> Option<MessagePreview> {
         } => (timestamp, sender, true, profile, content),
         LatestEventValue::None | LatestEventValue::RemoteInvite { .. } => return None,
     };
-    let message = content.as_message()?;
+    let body = preview_line(&content)?;
     let sender_name = match profile {
         TimelineDetails::Ready(profile) => profile.display_name,
         _ => None,
@@ -319,7 +334,7 @@ async fn last_message(room: &Room) -> Option<MessagePreview> {
     Some(MessagePreview {
         sender: UserId::from(sender.to_string()),
         sender_name,
-        body: preview_body(message.body()),
+        body,
         timestamp_ms: u64::from(timestamp.get()),
         is_own,
     })
@@ -610,6 +625,7 @@ mod tests {
     fn preview_takes_the_first_line_only() {
         assert_eq!(preview_body("hello\nsecond"), "hello");
         assert_eq!(preview_body("hello\r\nsecond"), "hello");
+        assert_eq!(preview_body("\n \nhello"), "hello");
         assert_eq!(preview_body(""), "");
     }
 

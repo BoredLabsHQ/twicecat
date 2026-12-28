@@ -67,7 +67,9 @@ use crate::session::{
 use crate::spaces::SpaceChildren;
 use crate::sync::{CancelTrigger, SdkTarget, SyncControl, SyncPause, cancel_pair, run_supervised};
 use crate::threads::{self, OpenThread, Route, route_item};
-use crate::timeline::{map_item, normalize_reaction_key, parse_room_id, rank_members};
+use crate::timeline::{
+    map_item, normalize_reaction_key, parse_room_id, rank_members, reply_to_load,
+};
 use crate::upload;
 use typing::TypingWatch;
 
@@ -524,8 +526,37 @@ pub(crate) async fn forward_timeline(
     }
 }
 
+/// Loads the message each reply quotes when the timeline does not hold it: the SDK
+/// only does so when asked. It reports the result as a change of the reply.
+pub(crate) async fn load_quotes(timeline: Arc<Timeline>) {
+    let (items, stream) = timeline.subscribe().await;
+    let mut wanted: Vec<_> = items.iter().filter_map(|i| reply_to_load(i)).collect();
+    pin_mut!(stream);
+    loop {
+        // Newest first: that is what is on the screen.
+        while let Some(reply) = wanted.pop() {
+            let _ = timeline.fetch_details_for_event(&reply).await;
+        }
+        let Some(diffs) = stream.next().await else {
+            return;
+        };
+        for diff in diffs {
+            let _ = map_diff(diff, |item| wanted.extend(reply_to_load(&item)));
+        }
+    }
+}
+
 /// How long shutdown waits for a pending OAuth task, and for a logout.
 const OAUTH_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Bounded: the SDK retries server errors for up to 15 minutes, and the engine
+/// handles nothing else meanwhile.
+async fn server_logout(client: &Client) -> bool {
+    matches!(
+        tokio::time::timeout(OAUTH_STOP_TIMEOUT, client.logout()).await,
+        Ok(Ok(()))
+    )
+}
 
 /// Lets the device's own buffers drain after a leave cue.
 const CUE_TAIL: Duration = Duration::from_millis(50);
@@ -1021,6 +1052,10 @@ impl Engine {
                     Change::Closed => watch_changes = false,
                 },
             }
+        }
+        // Holds a sender: the front end waits for the event channel to close.
+        if let Some(task) = self.update_checks.take() {
+            task.abort();
         }
         self.leave_call().await;
         self.finish_closing().await;
@@ -1626,13 +1661,16 @@ impl Engine {
             .ok()
             .and_then(|id| active.client.get_room(&id));
         let sent = match room {
-            Some(room) => room
-                .send_raw(
+            Some(room) => {
+                let send = room.send_raw(
                     crate::call::ringing::DECLINE_EVENT,
                     crate::call::ringing::decline_content(&notification),
+                );
+                matches!(
+                    tokio::time::timeout(crate::call::CALL_STEP_LIMIT, send).await,
+                    Ok(Ok(_))
                 )
-                .await
-                .is_ok(),
+            }
             None => false,
         };
         self.emit(CoreEvent::RingingStopped {
@@ -2100,9 +2138,8 @@ impl Engine {
     /// Logs out a client whose login was cancelled after it succeeded (best
     /// effort, bounded). Nothing was persisted.
     async fn discard_client(&self, client: Client) {
-        match tokio::time::timeout(OAUTH_STOP_TIMEOUT, client.logout()).await {
-            Ok(Ok(())) => {}
-            _ => warn!("best-effort logout of a cancelled login did not succeed"),
+        if !server_logout(&client).await {
+            warn!("best-effort logout of a cancelled login did not succeed");
         }
     }
 
@@ -2193,6 +2230,7 @@ impl Engine {
             timeline.clone(),
             self.events.clone(),
         ));
+        forwarders.spawn(load_quotes(timeline.clone()));
         if let Some(typing) = typing {
             forwarders.spawn(forward_typing(
                 room_id.clone(),
@@ -2472,7 +2510,7 @@ impl Engine {
             Err(e) if matches!(&e, CoreError::Login(m) if m == WRONG_ACCOUNT) => Err(e),
             Err(e) => {
                 // Do not leave a device behind that we cannot restore.
-                if client.logout().await.is_err() {
+                if !server_logout(&client).await {
                     warn!("best-effort logout after a failed login did not succeed");
                 }
                 let secrets = self.secrets.clone();
@@ -2768,7 +2806,7 @@ impl Engine {
             return;
         };
         active.stop_tasks().await;
-        if active.client.logout().await.is_err() {
+        if !server_logout(&active.client).await {
             warn!("server logout failed; deleting local session anyway");
         }
         let record = active.record.clone();
@@ -3130,6 +3168,21 @@ mod tests {
             "the cue is not changed by the close, ratio {ratio}"
         );
         drain.abort();
+    }
+
+    #[tokio::test]
+    async fn the_events_end_after_shutdown_with_update_checks_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut engine, mut rx) = oauth_engine(dir.path());
+        let last_checked_at = crate::updates::unix_now();
+        engine
+            .update_command(Command::ScheduleUpdateChecks { last_checked_at })
+            .await;
+        let (commands, inbox) = mpsc::channel(1);
+        commands.send(Command::Shutdown).await.unwrap();
+        engine.run(inbox).await;
+        let end = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+        assert!(matches!(end, Ok(None)), "the event channel is closed");
     }
 
     #[tokio::test]

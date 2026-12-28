@@ -434,8 +434,15 @@ pub struct Composer {
     pub suggestions: Suggestions,
     pub search: SearchGate,
     pub typing: TypingGate,
-    /// The text an edit replaced in the buffer. In memory only, never logged.
-    saved_draft: Option<String>,
+    /// What an edit replaced in the buffer. In memory only, never logged.
+    saved_draft: Option<SetAside>,
+}
+
+struct SetAside {
+    text: String,
+    mentions: Vec<MentionRef>,
+    /// `Normal` or `Reply`.
+    mode: Mode,
 }
 
 // Manual impl: `Content`'s `Debug` dumps the whole buffer.
@@ -559,8 +566,7 @@ impl Composer {
         if self.mentions.is_empty() {
             return;
         }
-        let text = self.text();
-        self.mentions.retain(|m| text.contains(&m.label));
+        self.mentions = mentions_in(&self.text(), &self.mentions);
     }
 
     /// Re-reads the token at the cursor. The old members stay until the answer for the
@@ -707,9 +713,12 @@ impl Composer {
     /// Keeps the current draft for later. Editing another message while an edit is
     /// open keeps the first draft.
     pub fn begin_edit(&mut self, item_id: String, body: &str) {
-        let draft = self.text();
         if !matches!(self.mode, Mode::Edit(_)) {
-            self.saved_draft = Some(draft);
+            self.saved_draft = Some(SetAside {
+                text: self.text(),
+                mentions: std::mem::take(&mut self.mentions),
+                mode: self.mode.clone(),
+            });
         }
         self.set_text(body);
         self.mentions.clear();
@@ -733,7 +742,9 @@ impl Composer {
         let draft = self.saved_draft.take();
         self.clear();
         if let Some(draft) = draft {
-            self.set_text(&draft);
+            self.set_text(&draft.text);
+            self.mentions = draft.mentions;
+            self.mode = draft.mode;
         }
     }
 
@@ -748,18 +759,21 @@ impl Composer {
     /// replied to. During an edit it is the draft the edit set aside, so the edit
     /// cannot come back as a new message. `None` for blank text.
     pub fn draft_parts(&self) -> Option<(String, Vec<MentionRef>, Option<&str>)> {
-        let (text, mentions, reply) = match &self.mode {
-            Mode::Edit(_) => (self.saved_draft.clone()?, Vec::new(), None),
-            Mode::Reply(id) => (self.text(), self.mentions.clone(), Some(id.as_str())),
-            Mode::Normal => (self.text(), self.mentions.clone(), None),
+        let (text, mentions, mode) = match &self.mode {
+            Mode::Edit(_) => {
+                let draft = self.saved_draft.as_ref()?;
+                (draft.text.clone(), &draft.mentions, &draft.mode)
+            }
+            mode => (self.text(), &self.mentions, mode),
         };
         if text.trim().is_empty() {
             return None;
         }
-        let mentions = mentions
-            .into_iter()
-            .filter(|m| text.contains(&m.label))
-            .collect();
+        let reply = match mode {
+            Mode::Reply(id) => Some(id.as_str()),
+            Mode::Normal | Mode::Edit(_) => None,
+        };
+        let mentions = mentions_in(&text, mentions);
         Some((text, mentions, reply))
     }
 
@@ -884,47 +898,57 @@ fn parse_command(text: &str) -> Parsed<'_> {
     }
 }
 
-pub fn outgoing(composer: &Composer, room_id: &RoomId) -> Outgoing {
-    let text = composer.text();
-    let parsed = parse_command(text.trim_end());
+/// What a typed text asks to send.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Typed {
+    Message(MessageKind, TextFormat, String),
+    UnknownCommand(String),
+    /// A known command without the text it needs.
+    CommandError(String),
+    Blank,
+}
+
+/// Applies the commands and the `//` escape.
+pub(crate) fn typed(text: &str) -> Typed {
+    let text = text.trim_end();
+    let parsed = parse_command(text);
     let command = !matches!(parsed, Parsed::Markdown(_));
     let (kind, format, body) = match parsed {
-        Parsed::Markdown(body) => (MessageKind::Text, TextFormat::Markdown, body),
-        Parsed::Emote(body) => (MessageKind::Emote, TextFormat::Markdown, body),
-        Parsed::Plain(body) => (MessageKind::Text, TextFormat::Plain, body),
-        Parsed::Html(body) => (MessageKind::Text, TextFormat::Html, body),
-        Parsed::Spoiler(body) => (MessageKind::Text, TextFormat::Spoiler, body),
-        Parsed::Rainbow(body) => (MessageKind::Text, TextFormat::Rainbow, body),
-        Parsed::RainbowEmote(body) => (MessageKind::Emote, TextFormat::Rainbow, body),
-        Parsed::Emoticon(prefix, args) => {
-            let body = if args.is_empty() {
-                prefix.to_owned()
-            } else {
-                format!("{prefix} {args}")
-            };
-            return build(
-                composer,
-                room_id,
-                MessageKind::Text,
-                TextFormat::Plain,
-                &body,
-            )
-            .map_or(Outgoing::Nothing, Outgoing::Send);
-        }
-        Parsed::Unknown(name) => return Outgoing::UnknownCommand(name.to_owned()),
+        Parsed::Markdown(body) => (MessageKind::Text, TextFormat::Markdown, body.to_owned()),
+        Parsed::Emote(body) => (MessageKind::Emote, TextFormat::Markdown, body.to_owned()),
+        Parsed::Plain(body) => (MessageKind::Text, TextFormat::Plain, body.to_owned()),
+        Parsed::Html(body) => (MessageKind::Text, TextFormat::Html, body.to_owned()),
+        Parsed::Spoiler(body) => (MessageKind::Text, TextFormat::Spoiler, body.to_owned()),
+        Parsed::Rainbow(body) => (MessageKind::Text, TextFormat::Rainbow, body.to_owned()),
+        Parsed::RainbowEmote(body) => (MessageKind::Emote, TextFormat::Rainbow, body.to_owned()),
+        Parsed::Emoticon(prefix, args) => (
+            MessageKind::Text,
+            TextFormat::Plain,
+            format!("{prefix} {args}").trim_end().to_owned(),
+        ),
+        Parsed::Unknown(name) => return Typed::UnknownCommand(name.to_owned()),
     };
-    match build(composer, room_id, kind, format, body) {
-        Some(message) => Outgoing::Send(message),
-        None if command => {
-            let name = text
-                .trim_end()
-                .trim_start_matches('/')
-                .split(char::is_whitespace)
-                .next()
-                .unwrap_or_default();
-            Outgoing::CommandError(name.to_owned())
+    if !body.trim().is_empty() {
+        return Typed::Message(kind, format, body);
+    }
+    if !command {
+        return Typed::Blank;
+    }
+    let name = text
+        .trim_start_matches('/')
+        .split(char::is_whitespace)
+        .next();
+    Typed::CommandError(name.unwrap_or_default().to_owned())
+}
+
+pub fn outgoing(composer: &Composer, room_id: &RoomId) -> Outgoing {
+    match typed(&composer.text()) {
+        Typed::Message(kind, format, body) => {
+            build(composer, room_id, kind, format, &body).map_or(Outgoing::Nothing, Outgoing::Send)
         }
-        None => Outgoing::Nothing,
+        Typed::UnknownCommand(name) => Outgoing::UnknownCommand(name),
+        Typed::CommandError(name) => Outgoing::CommandError(name),
+        Typed::Blank => Outgoing::Nothing,
     }
 }
 
@@ -941,6 +965,23 @@ pub fn as_text(composer: &Composer, room_id: &RoomId) -> Option<OutgoingMessage>
     )
 }
 
+/// Those whose label is still in `text`. A label that is only there as the start
+/// of a longer one does not count: "@Al" is not in "@Alice".
+fn mentions_in(text: &str, mentions: &[MentionRef]) -> Vec<MentionRef> {
+    let stands_alone = |label: &str| {
+        text.match_indices(label).any(|(at, _)| {
+            !mentions
+                .iter()
+                .any(|m| m.label.len() > label.len() && text[at..].starts_with(&m.label))
+        })
+    };
+    mentions
+        .iter()
+        .filter(|m| stands_alone(&m.label))
+        .cloned()
+        .collect()
+}
+
 /// Sends only the mentions still in the text; the core links them in markdown and
 /// lists them in `m.mentions` for every format, as Element does. `None` for blank
 /// text.
@@ -954,12 +995,7 @@ fn build(
     if body.trim().is_empty() {
         return None;
     }
-    let mentions = composer
-        .mentions
-        .iter()
-        .filter(|m| body.contains(&m.label))
-        .cloned()
-        .collect();
+    let mentions = mentions_in(body, &composer.mentions);
     let reply_to = match &composer.mode {
         Mode::Reply(id) => Some(id.clone()),
         Mode::Normal | Mode::Edit(_) => None,
@@ -1906,6 +1942,41 @@ mod tests {
         assert_eq!(c.mode, Mode::Normal);
         assert_eq!(c.text(), "my draft");
         assert!(!c.escape());
+    }
+
+    #[test]
+    fn an_edit_gives_back_the_reply_and_the_mentions_of_the_draft() {
+        let mention = MentionRef {
+            label: "@Alice".into(),
+            user_id: "@alice:x".into(),
+        };
+        let mut c = composer_with("hi @Alice");
+        c.mentions = vec![mention.clone()];
+        c.mode = Mode::Reply("answered".into());
+        c.begin_edit("item".into(), "old text");
+        let kept = c.draft_parts().expect("the draft set aside");
+        assert_eq!(kept.0, "hi @Alice");
+        assert_eq!(kept.1, vec![mention.clone()]);
+        assert_eq!(kept.2, Some("answered"));
+        c.finish_send();
+        assert_eq!(c.mode, Mode::Reply("answered".into()));
+        assert_eq!(c.mentions, vec![mention]);
+    }
+
+    #[test]
+    fn a_label_inside_a_longer_one_is_not_a_mention() {
+        let mention = |label: &str| MentionRef {
+            label: label.into(),
+            user_id: format!("{label}:x").as_str().into(),
+        };
+        let both = [mention("@Al"), mention("@Alice")];
+        let labels = |text: &str| -> Vec<String> {
+            let kept = mentions_in(text, &both);
+            kept.into_iter().map(|m| m.label).collect()
+        };
+        assert_eq!(labels("hi @Alice"), ["@Alice"]);
+        assert_eq!(labels("hi @Alice and @Al"), ["@Al", "@Alice"]);
+        assert_eq!(labels("hi @Al, all"), ["@Al"]);
     }
 
     #[test]

@@ -16,7 +16,8 @@ pub(super) struct MediaThread {
 
 /// Moves call audio between LiveKit and our voice engine.
 pub(super) static AUDIO: MediaThread = MediaThread::new("twicecat-call-audio");
-/// Copies received frames out of libwebrtc.
+/// Copies received frames out of libwebrtc, and sends a shared screen that
+/// does not change again (`capture`).
 pub(super) static VIDEO: MediaThread = MediaThread::new("twicecat-call-video");
 
 impl MediaThread {

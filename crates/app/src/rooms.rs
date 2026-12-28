@@ -631,8 +631,6 @@ pub struct RoomsModel {
     pub member_search: String,
     pub card: Option<UserCard>,
     pub join_bar: Option<JoinBar>,
-    /// A room just created or joined, to select once the list has it.
-    pub select_when_listed: Option<RoomId>,
     /// Invitations whose answer was sent and not yet seen.
     pub invite_busy: HashSet<RoomId>,
 }
@@ -648,7 +646,6 @@ impl fmt::Debug for RoomsModel {
             .field("member_search", &self.member_search.chars().count())
             .field("card", &self.card.is_some())
             .field("join_bar", &self.join_bar)
-            .field("select_when_listed", &self.select_when_listed.is_some())
             .field("invite_busy", &self.invite_busy.len())
             .finish()
     }
@@ -723,7 +720,10 @@ pub enum RoomsMessage {
     SaveTopic,
     ChooseAvatar,
     /// The path is redacted in `Debug`.
-    AvatarPicked(Option<SavePath>),
+    AvatarPicked {
+        room: RoomId,
+        path: Option<SavePath>,
+    },
     AvatarReady {
         /// The room it was meant for.
         room: RoomId,
@@ -754,7 +754,9 @@ pub fn failure_text(error: &CoreError) -> &'static str {
         CoreError::NotAllowed => "Not allowed: check the details and your permissions.",
         CoreError::Busy => "Another room action is still running. Try again in a moment.",
         CoreError::Network(_) => "The server could not be reached.",
-        CoreError::UnknownRoom(_) | CoreError::NoRoomSelected => "That room is not available.",
+        CoreError::UnknownRoom(_) | CoreError::NoRoomSelected => {
+            "There is no such room, or the server does not know it."
+        }
         _ => "That did not work. The server may have refused it.",
     }
 }
@@ -818,7 +820,7 @@ impl App {
             R::SaveName => self.save_name(),
             R::SaveTopic => self.save_topic(),
             R::ChooseAvatar => self.choose_avatar(),
-            R::AvatarPicked(path) => self.avatar_picked(path),
+            R::AvatarPicked { room, path } => self.avatar_picked(room, path),
             R::AvatarReady { room, result } => self.avatar_ready(&room, result),
             R::EncryptAsk => {
                 let allowed = self.encryption_allowed();
@@ -1098,7 +1100,6 @@ impl App {
         }
         match check_name(&panel.name) {
             Ok(name) => {
-                panel.name_edited = false;
                 panel.error = None;
                 let room_id = panel.room.clone();
                 self.send(Command::SetRoomName { room_id, name })
@@ -1122,7 +1123,6 @@ impl App {
         }
         match check_topic(&panel.topic) {
             Ok(topic) => {
-                panel.topic_edited = false;
                 panel.error = None;
                 let room_id = panel.room.clone();
                 self.send(Command::SetRoomTopic { room_id, topic })
@@ -1146,14 +1146,24 @@ impl App {
         }
         panel.avatar_busy = true;
         panel.error = None;
-        self.dialogs
-            .pick_image()
-            .map(|path| Message::Rooms(RoomsMessage::AvatarPicked(path.map(SavePath::from))))
+        let room = panel.room.clone();
+        self.dialogs.pick_image().map(move |path| {
+            Message::Rooms(RoomsMessage::AvatarPicked {
+                room: room.clone(),
+                path: path.map(SavePath::from),
+            })
+        })
     }
 
-    /// Reads and scales the picture off the UI thread.
-    fn avatar_picked(&mut self, path: Option<SavePath>) -> Task<Message> {
-        let Some(panel) = &mut self.rooms_ui.settings else {
+    /// Reads and scales the picture off the UI thread. Ignored when another room's
+    /// settings were opened while the file dialog was up.
+    fn avatar_picked(&mut self, room: RoomId, path: Option<SavePath>) -> Task<Message> {
+        let Some(panel) = self
+            .rooms_ui
+            .settings
+            .as_mut()
+            .filter(|panel| panel.room == room)
+        else {
             return Task::none();
         };
         let Some(path) = path else {
@@ -1161,7 +1171,6 @@ impl App {
             return Task::none();
         };
         panel.avatar_busy = true;
-        let room = panel.room.clone();
         let path = path.as_path().to_path_buf();
         Task::future(async move {
             let result = match blocking::run(move || read_avatar_file(&path)).await {
@@ -1345,7 +1354,7 @@ impl App {
             self.rooms_ui.dialog = None;
         }
         self.rooms_ui.card = None;
-        self.select_when_listed(room)
+        self.open_room(room)
     }
 
     pub(crate) fn on_room_joined(&mut self, room: RoomId) -> Task<Message> {
@@ -1354,17 +1363,7 @@ impl App {
         }
         self.rooms_ui.join_bar = None;
         self.rooms_ui.invite_busy.remove(&room);
-        self.select_when_listed(room)
-    }
-
-    fn select_when_listed(&mut self, room: RoomId) -> Task<Message> {
-        if crate::room_list::contains(&self.rooms, &room) {
-            self.rooms_ui.select_when_listed = None;
-            self.update(Message::SelectRoom(room))
-        } else {
-            self.rooms_ui.select_when_listed = Some(room);
-            Task::none()
-        }
+        self.open_room(room)
     }
 
     pub(crate) fn on_room_details(&mut self, details: RoomDetailsView) -> Task<Message> {
@@ -1379,11 +1378,16 @@ impl App {
             return Task::none();
         }
         if let Some(panel) = &mut self.rooms_ui.settings {
+            // An edit stays until the server reports it: until then, and after a
+            // refusal, the old value comes back.
+            let topic = details.topic.as_deref().unwrap_or_default();
+            panel.name_edited &= panel.name.trim() != details.name.trim();
+            panel.topic_edited &= panel.topic.trim() != topic.trim();
             if !panel.name_edited {
                 panel.name.clone_from(&details.name);
             }
             if !panel.topic_edited {
-                panel.topic = details.topic.clone().unwrap_or_default();
+                panel.topic = topic.to_owned();
             }
         }
         let avatar = details.avatar.clone();
@@ -1476,31 +1480,28 @@ impl App {
             bar.busy = false;
             return self.show_notice_text(text.to_owned());
         }
-        if let Some(panel) = &mut ui.settings {
+        if let Some(panel) = ui.settings.as_mut().filter(|panel| panel.room == *room) {
             panel.avatar_busy = false;
             panel.error = Some(text);
             return Task::none();
         }
-        if let Some(panel) = &mut ui.members_panel {
+        if let Some(panel) = ui
+            .members_panel
+            .as_mut()
+            .filter(|panel| panel.room == *room)
+        {
             panel.status = Some(text);
             return Task::none();
         }
         self.show_notice_text(text.to_owned())
     }
 
-    /// Selects a room just created or joined, and forgets answered invitations.
-    pub(crate) fn rooms_after_list_change(&mut self) -> Task<Message> {
+    /// Forgets the answered invitations.
+    pub(crate) fn rooms_after_list_change(&mut self) {
         let rooms = &self.rooms;
         self.rooms_ui
             .invite_busy
             .retain(|id| rooms.iter().any(|r| r.id == *id && r.is_invite));
-        match self.rooms_ui.select_when_listed.clone() {
-            Some(room) if crate::room_list::contains(&self.rooms, &room) => {
-                self.rooms_ui.select_when_listed = None;
-                self.update(Message::SelectRoom(room))
-            }
-            _ => Task::none(),
-        }
     }
 
     /// Nothing for the user's own pill.

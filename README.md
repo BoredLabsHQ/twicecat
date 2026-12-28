@@ -1,104 +1,111 @@
 # Twicecat
 
 [![CI](https://github.com/BoredLabsHQ/twicecat/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BoredLabsHQ/twicecat/actions/workflows/ci.yml)
+[![Licence: GPL-3.0-or-later](https://img.shields.io/badge/licence-GPL--3.0--or--later-8e5cff)](LICENSE)
 
-A native desktop [Matrix](https://matrix.org) client, written in Rust with [iced](https://iced.rs). It talks to the same rooms, encryption and calls as Element, without a webview. It runs on Linux (Wayland and X11), Windows and macOS:
+A native desktop client for [Matrix](https://matrix.org), written in Rust with [iced](https://iced.rs). It shares rooms, encryption and calls with Element, without a webview, on Linux (Wayland and X11), Windows and macOS.
 
-- **Chat:** rooms and direct messages, replies, edits, reactions, mentions and markdown, files and images, notifications.
-- **End-to-end encryption:** device verification, cross-signing, key backup and recovery, sessions.
-- **Calls:** voice and video calls (MatrixRTC on a LiveKit SFU, compatible with Element Call), screen sharing, push-to-talk with a global key or a gamepad button, and noise suppression on the CPU or the GPU.
+![The main window: a space with its channels, a conversation with a picture and reactions, and a voice call in the corner](docs/images/room.png)
 
-![The main window with a room open](docs/images/room.png)
+> [!NOTE]
+> Twicecat is alpha software, and calls and video are its youngest parts. See [Status](#status).
 
-| Logging in | A call | Voice & audio settings |
-| --- | --- | --- |
-| ![The login screen](docs/images/login.png) | ![A voice call with the participants panel open](docs/images/call.png) | ![The Voice & audio page of Settings, in push-to-talk mode](docs/images/settings.png) |
+## Features
 
-The screenshots come from the headless UI gallery (below), drawn by tiny-skia, not by the window's wgpu renderer.
+**Chat**
+- Rooms, direct messages, threads, replies, edits, reactions, mentions and markdown
+- Pictures and files, desktop notifications and a tray icon
+- Spaces with folders, and a room list you arrange in your own sections
 
-## Status
+**Encryption**
+- End-to-end encryption, device verification and cross-signing
+- Key backup and recovery, and a page to manage your sessions
 
-Twicecat is in early development. The first pre-release, [v0.1.0-alpha](https://github.com/BoredLabsHQ/twicecat/releases/tag/v0.1.0-alpha), has packages for Linux on x86_64 and aarch64 (AppImage, `.deb`, `.rpm`, Flatpak, `.tar.zst`), Windows (MSI) and macOS on Apple Silicon (DMG). They are not signed yet. It is built in phases. Each phase has a plan in [`docs/plans/`](docs/plans/), and [`PROGRESS.md`](PROGRESS.md) records what was done, what was checked and what is left.
+**Calls**
+- Voice and video calls that work with Element Call, and voice rooms you drop into
+- Push-to-talk on a global key, a mouse button or a gamepad button
+- Echo cancellation, and noise reduction on the CPU or the GPU
+- Screen and camera sharing (sending is Linux only for now; watching works everywhere)
 
-| Phase | What | Where it stands |
-| --- | --- | --- |
-| 0–2 | Workspace and CI; the headless core and `twicecat-cli`; the iced shell | Done |
-| 3–4 | Timeline and composer; end-to-end encryption | Done |
-| 5 | Media and notifications | Done; some human checks open |
-| 6 | Calls, call UI, push-to-talk | Merged; experimental |
-| 9 | Video: cameras and screen sharing | Merged; experimental |
-| — | UI/UX rework: new screens, colour sets, accessibility | Merged |
-| 7 | Packages and releases | In progress: the first pre-release is out; install notes and package repositories are next |
+**Yours to adjust**
+- Every shortcut can be changed, the text can be made larger, and colour themes are small JSON files
 
-Still experimental: calls, video, and voice cleaning on the GPU. Rendering, audio devices, hotkeys on Wayland, OS dialogs and real accounts cannot be checked by tests; they are human checkpoints in `PROGRESS.md`, and some of them are still open.
-
-## Workspace
-
-| Path | What |
+| A call with a shared screen | The same call in a custom light theme |
 | --- | --- |
-| `crates/core` | The headless Matrix client and calls (matrix-sdk, LiveKit), and the `twicecat-cli` binary |
-| `crates/app` | The iced desktop app, `twicecat`. It talks to the core only through the core's commands and events, and never depends on matrix-sdk directly; `scripts/check-app-deps.sh` enforces this |
-| `crates/audio` | Audio devices and the voice engine: mixing, echo cancelling, noise suppression (WebRTC, RNNoise, DeepFilterNet3), gain and gate |
-| `crates/video` | Video frames, colour conversion on the CPU or the GPU, screen capture and the quality ladder |
-| `crates/ptt` | Push-to-talk: global keys and gamepad buttons |
-| `crates/perf` | Recording performance indicators in tests |
-| `packaging/` | Icons, the desktop entry, AppStream data, the Flatpak and the package configs |
-| `dev/` | Configuration for the local stack and the build images |
-| `scripts/` | Fetching pinned downloads, the local stack, checks, packaging |
+| ![A voice room with a shared screen, three people and the chat below](docs/images/call.png) | ![The same window in the Daylight example theme](docs/images/light.png) |
 
-## Building
+| Voice & audio settings | Keyboard settings |
+| --- | --- |
+| ![Settings, Voice & audio: devices, volume, how you talk and noise reduction](docs/images/settings.png) | ![Settings, Keyboard: each shortcut with its keys and Reset and Clear buttons](docs/images/keyboard.png) |
 
-You need Rust 1.97.1 (pinned in `rust-toolchain.toml`, rustup installs it), and on Linux clang 21 or newer (`CC=clang-22 CXX=clang++-22`; Ubuntu 24.04's clang 18 is too old), `lld` and the glib, Wayland, X11 and audio development packages. libwebrtc comes only from a script that checks its pinned hash; run it once before the first build:
+## Install
+
+Download a package from the [Releases page](https://github.com/BoredLabsHQ/twicecat/releases):
+
+| System | Packages |
+| --- | --- |
+| Linux, x86_64 and arm64 | AppImage, `.deb`, `.rpm`, Flatpak, `.tar.zst` |
+| Windows, x64 | MSI |
+| macOS, Apple Silicon | DMG |
+
+- The packages are not signed yet, so Windows and macOS warn when you open them. `SHA256SUMS.txt` on the release page lets you check a download.
+- On x86_64, Twicecat needs a CPU with AVX2 (x86-64-v3, most since 2015). It says so at start if yours is older.
+- The `.deb`, `.rpm`, `.tar.zst` and AppImage need glibc 2.39: Ubuntu 24.04, Debian 13, Fedora 43 or newer. The Flatpak brings its own.
+
+## Run from source
+
+You need Rust (rustup picks the pinned version) and a C++ toolchain; on Linux, clang 21 or newer and a few development packages. [Building](docs/building.md) lists them per system.
+
+Fetch libwebrtc once. The script checks it against a pinned hash:
 
 ```bash
 scripts/fetch-libwebrtc.sh
 ```
 
-On Windows, export the path it prints as `LK_CUSTOM_WEBRTC`. [`docs/building.md`](docs/building.md) has the full list per OS, the light and full (GPU) builds, the models and runtimes the GPU build loads, and packaging.
-
-## Running
+Then build and start the app. `--release` matters for calls, because the audio chain is much slower in a debug build:
 
 ```bash
 cargo run --release -p twicecat-app
 ```
 
-`--release` matters for calls: the audio chain is much slower in a debug build. The app takes:
+| Option | What it does |
+| --- | --- |
+| `--homeserver <url>` | Uses this homeserver instead of finding it from the user ID |
+| `--ephemeral` | Keeps secrets in memory and the data in a temporary folder, deleted on exit |
+| `--data-dir <path>` | Keeps the data in this folder instead of the system's usual one |
 
-- `--homeserver <url>`: use this homeserver instead of discovering it from the user ID;
-- `--ephemeral`: keep secrets in memory and use a temporary data directory, deleted on exit;
-- `--data-dir <path>`: keep the session somewhere other than the OS data directory.
+`twicecat-cli` is a text client on the same core, for scripts and tests: `cargo run -p twicecat-core --bin twicecat-cli -- --help`. Don't run it and the app on the same data folder at once.
 
-`twicecat-cli` is a text client on the same core, for scripts and tests. It takes the same flags, and more (`--help`):
+## Documentation
 
-```bash
-cargo run -p twicecat-core --bin twicecat-cli -- --help
-```
+| To | Read |
+| --- | --- |
+| Arrange spaces, folders and rooms | [The sidebar](docs/sidebar.md) |
+| Make a colour theme | [Custom colour themes](docs/themes.md) |
+| Look up shortcuts, contrast, zoom and known limits | [Accessibility](docs/accessibility.md) |
+| Build, package and release | [Building](docs/building.md) |
+| Understand how the code fits together | [Architecture](docs/architecture.md) |
+| Run the tests and the local homeserver | [Testing](docs/testing.md) |
 
-The app and the CLI share their data directory and keychain entry. Don't run both on the same data directory at once.
+[docs/](docs/README.md) has the full index.
 
-## Testing against a local homeserver
+## Status
 
-Tests and manual checks run against a local Synapse and LiveKit in Docker, with the throwaway accounts in `.env.test`. Never use a real account. To start the stack and register the test users (this needs Docker, `curl` and `jq`):
+| Area | State |
+| --- | --- |
+| Chat, spaces, threads, notifications | In place |
+| End-to-end encryption, verification, recovery | In place |
+| Voice calls, push-to-talk | Experimental |
+| Video and screen sharing | Experimental; sending on Linux only |
+| Noise reduction on the GPU | Experimental |
+| Packages | Published as pre-releases, not signed |
+| Screen readers | [Not supported](docs/accessibility.md#screen-readers-not-supported): iced has no accessibility tree yet |
 
-```bash
-scripts/stack.sh up -d --wait
-```
-
-```bash
-scripts/create-test-users.sh
-```
-
-Then point the app at it, for example `cargo run --release -p twicecat-app -- --ephemeral --homeserver http://127.0.0.1:8008`. `scripts/run-integration-tests.sh` runs the tests that need the stack, and `scripts/stack.sh down -v` removes it. `scripts/linux-container.sh` lints and tests the Linux code from any OS with Docker. [`docs/testing.md`](docs/testing.md) explains the test tiers and what runs where.
-
-To regenerate the screenshots, run the UI gallery. It writes a PNG of every screen, in every colour set, mode and density, and an `index.html`, without a window:
-
-```bash
-TWICECAT_GALLERY_DIR=target/ui-gallery cargo test -p twicecat-app --test ui_gallery -- --ignored
-```
+Tests cannot check rendering, audio devices, Wayland hotkeys or system dialogs. Those are checked by hand, and [`PROGRESS.md`](PROGRESS.md) lists what was checked and what is still open.
 
 ## Contributing
 
-Every commit passes this gate:
+Every commit passes these checks:
 
 ```bash
 cargo fmt --all
@@ -112,24 +119,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-```bash
-cargo check --workspace --lib --bins --locked
-```
-
-CI also runs the `scripts/check-*.sh` checks (for example `check-app-deps.sh`, `check-core-api.sh` and `check-no-webrtc-download.sh`) and `cargo deny check`. Commits are [Conventional Commits](https://www.conventionalcommits.org) with a `Step:` trailer, one per step. [`AGENTS.md`](AGENTS.md) has the rules for maintainers and coding agents: pinned versions, the core and app boundary, and what needs a human check.
-
-## Accessibility
-
-[`docs/accessibility.md`](docs/accessibility.md) covers the keyboard map, colour sets and contrast, zoom, screen readers, and the known limits of iced.
-
-## Licence
-
-Twicecat is under the GNU General Public License, version 3 or later: see [`LICENSE`](LICENSE).
-
-It bundles the Inter typeface under the SIL Open Font License 1.1; [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) has the details, and every installer must ship the notices. The DeepFilterNet3 models, ONNX Runtime, libwebrtc and NVIDIA's CUDA files are not in the repository: the `scripts/fetch-*.sh` scripts download them, each checked against a pinned SHA-256, under their own licences. The packages carry the generated notices for everything they bundle.
+Commits are [Conventional Commits](https://www.conventionalcommits.org), one per step. [`AGENTS.md`](AGENTS.md) has the rules for people and coding agents, and [Testing](docs/testing.md) explains what CI runs. Test only against the [local homeserver](docs/testing.md#the-local-homeserver), never with a real account.
 
 ## Security
 
-Please report a vulnerability privately, through **Report a vulnerability** on the repository's [Security tab](https://github.com/BoredLabsHQ/twicecat/security), not in a public issue. [`SECURITY.md`](SECURITY.md) has the details.
+Please report a vulnerability privately, through **Report a vulnerability** on the [Security tab](https://github.com/BoredLabsHQ/twicecat/security), not in a public issue. Twicecat must never log access tokens, keys or message bodies, so a secret in a log is a vulnerability too. [`SECURITY.md`](SECURITY.md) has the details.
 
-Twicecat must never log access tokens, keys or message bodies, at any log level, and tests check for it. A secret in a log is a vulnerability: report it the same way.
+## Licence
+
+GNU General Public License, version 3 or later: see [`LICENSE`](LICENSE).
+
+Twicecat bundles the Inter typeface under the SIL Open Font License 1.1 ([`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)). The noise reduction models, ONNX Runtime, libwebrtc and NVIDIA's CUDA files are not in the repository: the `scripts/fetch-*.sh` scripts download them under their own licences, each checked against a pinned SHA-256. The packages carry the notices for everything they bundle.

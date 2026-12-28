@@ -439,7 +439,12 @@ async fn execute(client: &Client, dms: &StartedDms, job: Job) -> Done {
             let room = client
                 .join_room_by_id_or_alias(&target.id, &target.via)
                 .await
-                .map_err(|e| sdk_failure(&e, "could not join the room"))?;
+                .map_err(|e| match e.client_api_error_kind() {
+                    Some(ErrorKind::NotFound) => {
+                        CoreError::UnknownRoom(RoomId::from(target.id.as_str()))
+                    }
+                    kind => failure(kind, "could not join the room"),
+                })?;
             event(CoreEvent::RoomJoined {
                 room_id: joined_id(&room),
             })

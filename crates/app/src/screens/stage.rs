@@ -66,8 +66,10 @@ pub fn slot(app: &App) -> Element<'_, Message> {
 pub fn camera_button(app: &App) -> Element<'_, Message> {
     let video = &app.calls.video;
     let on = video.camera_on();
-    let press = (!video.camera_busy).then(|| msg(VideoMessage::ToggleCamera));
-    let words = if on {
+    let press = (!video.camera_busy && !app.no_capture).then(|| msg(VideoMessage::ToggleCamera));
+    let words = if app.no_capture {
+        "Your camera cannot be sent on this system yet"
+    } else if on {
         "Turn the camera off"
     } else {
         "Turn the camera on"
@@ -78,9 +80,11 @@ pub fn camera_button(app: &App) -> Element<'_, Message> {
 pub fn share_button(app: &App) -> Element<'_, Message> {
     let video = &app.calls.video;
     let on = video.sharing();
-    let press =
-        (!video.share_busy && video.picker.is_none()).then(|| msg(VideoMessage::ToggleShare));
-    let words = if on {
+    let press = (!video.share_busy && video.picker.is_none() && !app.no_capture)
+        .then(|| msg(VideoMessage::ToggleShare));
+    let words = if app.no_capture {
+        "Your screen cannot be shared on this system yet"
+    } else if on {
         "Stop sharing your screen"
     } else {
         "Share your screen"
@@ -294,6 +298,7 @@ fn tile_picture<'a>(app: &'a App, tile: &Tile, height: f32) -> Element<'a, Messa
                 feed,
                 app.scale_factor() * app.window_scale,
                 video.gpu.clone(),
+                video.drawn.clone(),
             )
             .mirrored(tile.is_local && tile.kind == Some(VideoKind::Camera))
             .on_size(move |size| {
@@ -431,20 +436,20 @@ pub fn layers<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Messa
 /// the one in the top bar. Always a stack of two, so the widgets under it keep
 /// their place.
 pub fn sharing_layer<'a>(base: Element<'a, Message>, app: &'a App) -> Element<'a, Message> {
-    let covered = app.any_overlay_open()
-        || app.sidebar_menu_open()
-        || app.calls.video.fullscreen.is_some()
-        || app.calls.video.picker.is_some();
-    let over = covered.then(|| sharing_bar(app)).flatten().map_or_else(
-        || space().into(),
-        |pill| {
-            container(pill)
-                .center_x(Fill)
-                .center_y(crate::screens::main_view::TOP_BAR_HEIGHT)
-                .width(Fill)
-                .into()
-        },
-    );
+    let over = app
+        .room_covered()
+        .then(|| sharing_bar(app))
+        .flatten()
+        .map_or_else(
+            || space().into(),
+            |pill| {
+                container(pill)
+                    .center_x(Fill)
+                    .center_y(crate::screens::main_view::TOP_BAR_HEIGHT)
+                    .width(Fill)
+                    .into()
+            },
+        );
     stack([base, over]).into()
 }
 
@@ -506,6 +511,7 @@ fn fullscreen(app: &App) -> Option<Element<'_, Message>> {
         feed,
         app.scale_factor() * app.window_scale,
         video.gpu.clone(),
+        video.drawn.clone(),
     )
     .mirrored(
         tile.as_ref()
