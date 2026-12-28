@@ -119,6 +119,23 @@ When `Cargo.lock` changes, regenerate the crate list with `scripts/flatpak.sh so
 
 The "Release" workflow (`.github/workflows/release.yml`) builds every package on GitHub's runners:
 
+```mermaid
+flowchart LR
+    tag([Tag v*]) --> version["<b>version</b><br/>tag matches the workspace"]
+    tag --> model["<b>stateful-graph</b><br/>noise reduction model"]
+    version --> linux["<b>linux</b><br/>x86_64 and arm64"]
+    model --> linux
+    linux --> flatpak["<b>flatpak</b>"]
+    version --> windows["<b>windows</b><br/>MSI"]
+    model --> windows
+    version --> macos["<b>macos</b><br/>DMG"]
+    linux --> release["<b>release</b><br/>checksums, attestations"]
+    flatpak --> release
+    windows --> release
+    macos --> release
+    release --> draft([Draft release:<br/>a person publishes it])
+```
+
 - **Linux x86_64 and aarch64:** `scripts/package.sh` and its smoke test, then the Flatpak in Flathub's CI image.
 - **Windows x64:** the MSI.
 - **macOS on Apple Silicon:** the DMG.
